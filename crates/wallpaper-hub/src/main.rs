@@ -4,8 +4,12 @@ mod app;
 mod color_wheel;
 mod config;
 mod i18n;
+mod kernel;
 mod promo;
+mod single;
+mod tray;
 mod we_ui;
+mod win_activate;
 mod wp;
 
 fn main() -> cosmic::iced::Result {
@@ -16,6 +20,30 @@ fn main() -> cosmic::iced::Result {
             "--version" | "-V" => {
                 println!("wallpaper-hub {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
+            }
+            // 内部辅助：托盘「显示主窗口」用它起一个**没有窗口的子进程**去请求合成器
+            // 激活主窗口（COSMIC 会忽略窗口属主自己激活自己的请求，外部客户端才生效）。
+            "--activate-window" => {
+                let code = match win_activate::activate(win_activate::APP_ID) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("[window] 激活失败：{e}");
+                        1
+                    }
+                };
+                std::process::exit(code);
+            }
+            // 诊断：列出合成器里所有 toplevel（app_id / 标题 / 状态）。
+            // 验收"关窗口=最小化、再启动=唤醒同一个窗口"用它，不靠肉眼。
+            "--toplevels" => {
+                let code = match win_activate::dump_toplevels() {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("[window] 列 toplevel 失败：{e}");
+                        1
+                    }
+                };
+                std::process::exit(code);
             }
             "--help" | "-h" => {
                 println!(
@@ -28,6 +56,27 @@ fn main() -> cosmic::iced::Result {
                 std::process::exit(0);
             }
             _ => {}
+        }
+    }
+
+    // ★ 单实例：任务栏/启动器图标再点一次 ≠ 开第二个窗口。
+    //   抢不到 socket 就说明已经有一个在跑 —— 给它发一条 `show`（它走托盘「显示主窗口」
+    //   同一条路把窗口从最小化里叫回来），本进程**立刻退出**，绝不叠第二个窗口。
+    //   放在 i18n / 主题 / 事件循环之前：第二实例的开销就是一次 connect + 一行文本。
+    match single::claim() {
+        single::Startup::Primary(listener) => single::serve(listener),
+        single::Startup::AlreadyRunning => {
+            eprintln!("[single] 已有实例在运行，已请求它显示主窗口 ⇒ 本进程退出（不开第二个窗口）");
+            std::process::exit(0);
+        }
+        single::Startup::AlreadyRunningSilent => {
+            eprintln!(
+                "[single] 已有实例占着 socket 但没回话（可能正在启动）⇒ 本进程退出，避免开出第二个窗口"
+            );
+            std::process::exit(0);
+        }
+        single::Startup::Failed(e) => {
+            eprintln!("[single] {e} ⇒ 继续启动（这次可能有两个窗口）");
         }
     }
 
@@ -52,7 +101,11 @@ fn main() -> cosmic::iced::Result {
             cosmic::iced::Limits::NONE
                 .min_width(900.0)
                 .min_height(560.0),
-        );
+        )
+        // ★ 关窗口 ≠ 退出：X 只产生一条 close_request（app 里把它变成"隐藏窗口"），
+        //   窗口不会被 winit 直接销毁，事件循环也不会因为主窗口没了而退出。
+        //   真正退出只有一条路：托盘「退出」或 SIGTERM/SIGINT（见 app::quit）。
+        .exit_on_close(false);
 
     // --win-w / --win-h <像素>：只给**截图**用 —— 把窗口放到想要的尺寸再截
     // （本机没有输入模拟工具，改不了窗口大小）。两个都省 = 用默认尺寸。
@@ -90,6 +143,13 @@ fn main() -> cosmic::iced::Result {
     let res = cosmic::app::run::<app::AppModel>(settings, flags);
     // 事件循环**返回**是"静默退出"的唯一看不见的出口：run 正常返回 ⇒ 进程退出码 0、
     // 没有任何 panic/error（journal 里只剩 systemd 的 Consumed 行）。这里把它钉出来。
+    //
+    // 退出闸门：AppModel::drop 已经调过 `kernel::shutdown()`（只停本次由本程序启动的
+    // 内核）；这里再调一次是因为 `run` 返回的路径上 Drop 的时机依赖实现，而 shutdown
+    // 是幂等的 —— 多这一下不会重复停，只会保证"进程走之前内核一定处理完"。
+    kernel::shutdown();
+    tray::shutdown();
+    single::cleanup();
     eprintln!(
         "[exit] cosmic::app::run 返回 {:?} · 存活 {:.1}s",
         res.as_ref().map(|_| ()).map_err(|e| e.to_string()),

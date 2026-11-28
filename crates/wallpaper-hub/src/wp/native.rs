@@ -1474,7 +1474,7 @@ mod throttle_tests {
         let mut pushed: Vec<String> = Vec::new();
         let t0 = Instant::now();
         let mut probe_pushed: Option<Instant> = None;
-        let mut probe_seen: Option<Instant> = None;
+        let probe_seen: Option<Instant>;
         for i in 0..180u32 {
             // 一次"拖动"里的值：RGB 各分量都随帧变（和色盘/滑块一样）
             let v = format!("{:.3} {:.3} {:.3}", i as f32 / 180.0, 0.5, 1.0 - i as f32 / 180.0);

@@ -9,13 +9,18 @@
 use crate::color_wheel;
 use crate::config::{self, Config};
 use crate::fl;
+use crate::kernel;
 use crate::promo;
+use crate::single;
+use crate::tray;
 use crate::we_ui;
+use crate::win_activate;
 use crate::wp::{library, local, native, proto, workshop};
 use cosmic::app::context_drawer;
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
 use cosmic::iced::alignment::{Horizontal, Vertical};
 use cosmic::iced::widget::container::Style as ContStyle;
+use cosmic::iced::window;
 use cosmic::iced::{Alignment, Border, Color, Length, Subscription};
 use cosmic::prelude::*;
 use cosmic::theme::Theme as CTheme;
@@ -30,6 +35,20 @@ const APP_ICON: &[u8] = include_bytes!("../resources/icons/hicolor/scalable/apps
 
 /// Steam 创意工坊（Wallpaper Engine）的 appid —— 发现页要用
 const WE_APPID: u32 = 431960;
+
+/// 内核服务的启动阶段（UI 据此显示"启动中 / 就绪 / 起不来"）。
+///
+/// 这不是装饰：内核起不来时界面**照样能用**（浏览、改设置都行），
+/// 但必须在界面上明说"壁纸无法显示"，不能装作一切正常。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KernelBoot {
+    /// 正在后台 `systemctl start` + 等 socket（不卡 UI）
+    Starting,
+    /// 已 active 且 socket 可连
+    Ready,
+    /// 起不来（GPU 被占、二进制缺失、socket 连不上……）—— 原文给用户看
+    Failed(String),
+}
 
 /// 设置页的标签数（行为 / 显示器 / 状态 / 性能）
 
@@ -272,6 +291,8 @@ pub struct AppModel {
     promo_out: Option<String>,
     /// 正在后台下宣传图的那条 id（防重复起线程）
     promo_fetching: Option<String>,
+    /// 内核服务的启动阶段（见 [`KernelBoot`]）
+    kernel_boot: KernelBoot,
 }
 
 /// 一张已经能上屏的宣传图：句柄 + 原始像素尺寸。
@@ -460,6 +481,21 @@ pub enum Message {
 
     // 设置页：切换标签
 
+    // ── 生命周期：内核 ⇄ app 绑定 ──────────────────────────────────────────
+    /// 启动阶段：确保内核服务在跑（后台线程 + 有界等待 socket，不卡 UI）
+    KernelBoot,
+    /// 内核启动结果（`Ok` = 已在跑/本次启动；`Err` = 起不来，原文给用户看）
+    KernelReady(Result<kernel::BootOutcome, String>),
+    /// 内核起不来时横幅上的「重试」
+    RetryKernel,
+    /// 主窗口收到关闭请求（X）⇒ **隐藏窗口**，进程与内核都不动
+    WindowClose(window::Id),
+    /// 托盘「显示主窗口」（或左键点托盘图标）
+    ShowWindow,
+    /// 托盘「退出」：唯一退出口（先停内核，再退事件循环）
+    Quit,
+    /// SIGTERM / SIGINT：与托盘「退出」走**同一条** `quit()`
+    Signal(String),
 }
 
 // ── 调试：每秒统计各类 Message（`WPHUB_MSG_STATS=1` 打开；默认关、零开销）──────
@@ -606,18 +642,15 @@ impl cosmic::Application for AppModel {
         &mut self.core
     }
 
-    /// ★ 2026-10-21：窗口"被请求关闭"必须留下**证据**。
+    /// ★ 2026-11-28：关窗口 = **藏窗口**，不是退出。
     ///
-    /// 背景：应用曾经"每 ~10 秒静默退出一次"（journal 里只有 systemd 的
-    /// `Consumed ... over 10.186s wall clock time`，没有 panic、没有 error、退出码 0）。
-    /// 代码里没有任何 `std::process::exit`，说明当时唯一的出口是 **iced 事件循环正常返回**
-    /// —— 也就是"最后一个窗口被关掉了"。到底是谁要关它（合成器发 `xdg_toplevel.close`、
-    /// 还是用户点 X）以前完全看不见；这里把它打成一行日志，
-    /// 配合 main.rs 里 "[exit] cosmic::app::run 返回 ..." 一起看，静默退出就再也藏不住。
-    ///
-    /// 返回 `None` = 照旧允许关闭（不改变用户点 X 的行为）。
+    /// 真正的关闭请求由 `iced::window::close_requests()` 送进
+    /// [`Message::WindowClose`]（因为 `Settings::exit_on_close(false)` 让 winit 不销毁窗口）；
+    /// 这里只处理"窗口**真的**没了"（SurfaceClosed）的情况。`core.exit_on_main_window_closed`
+    /// 也已经是 false（同一条设置），所以即使窗口被合成器销毁，事件循环与内核都继续活着 ——
+    /// 退出只走托盘「退出」/ SIGTERM 那一条 `quit()`。
     fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Self::Message> {
-        eprintln!("[close] 窗口 {id:?} 收到关闭请求（若这条日志出现在'自己退出'之前，就是它导致的）");
+        eprintln!("[close] 窗口 {id:?} 已被销毁（不是 X：X 只会隐藏）；进程与内核继续运行");
         None
     }
 
@@ -979,6 +1012,7 @@ impl cosmic::Application for AppModel {
             promo_img: HashMap::new(),
             promo_out: None,
             promo_fetching: None,
+            kernel_boot: KernelBoot::Starting,
         };
 
         // 「宣传图」**默认开**（见 `Config::show_promo`：用户要"放回来/默认展示"）。
@@ -1185,6 +1219,13 @@ impl cosmic::Application for AppModel {
             spawn_msg_stats_printer();
         }
 
+        // ★ 内核绑定（本次改动的核心）：
+        //   1) 托盘先注册 —— 窗口一藏起来，它就是找回来的唯一入口；
+        //   2) 内核启动放到后台（`KernelBoot` 的 update 分支里起线程），UI 立刻可交互。
+        tray::spawn();
+        let boot = app.update(Message::KernelBoot);
+        command = Task::batch(vec![command, boot]);
+
         (app, command)
     }
 
@@ -1267,8 +1308,12 @@ impl cosmic::Application for AppModel {
 
         let mut col = widget::column::with_capacity(4)
             .push(top)
-            .push(we_ui::divider())
-            .push(body);
+            .push(we_ui::divider());
+        // 内核横幅：启动中给一句，起不来时**明说**"壁纸无法显示"（界面其余部分照常可用）
+        if let Some(banner) = self.view_kernel_banner() {
+            col = col.push(banner);
+        }
+        col = col.push(body);
         // 底部只有状态条了：原来那行「播放列表」（读取/保存/配置/+添加壁纸 + 条数摘要）已按用户要求去掉
         // （本程序不做壁纸、也没有播放列表这个功能；详情面板的 [应用]/[确认] 仍在下发链路里）。
         col = col.push(self.view_status_bar());
@@ -1301,6 +1346,16 @@ impl cosmic::Application for AppModel {
             native::subscription(),
             // 窗口尺寸：方块缩略图按它自动决定每行放几个
             cosmic::iced::window::resize_events().map(|(_id, size)| Message::WindowResized(size.width, size.height)),
+            // ★ 关窗口（X）= 藏到后台：`exit_on_close(false)` 让 winit 把关闭请求交给 app，
+            //   这里把它接住 —— 不销毁窗口、不退出进程、内核照常跑。Wayland 没有真正的
+            //   "隐藏"，最小化就是它的等价物（winit 的 set_visible 在 Wayland 是空实现）。
+            cosmic::iced::window::close_requests().map(Message::WindowClose),
+            // 托盘（显示主窗口 / 退出）
+            tray::subscription(),
+            // 单实例：任务栏/启动器图标再点一次 ⇒ 第二个进程发 show，这里唤醒原窗口
+            single::subscription(),
+            // SIGTERM / SIGINT：与托盘「退出」同一条 quit()
+            kernel::signal_subscription(),
         ];
         // 脚本化拖动（验收）：10 ms 一拍 ⇒ 100 Hz 喂值，和真拖动同一个频率量级。
         // 等连上内核再开始（否则前几拍会落在"后台没起来"上，白丢值）。
@@ -1372,6 +1427,84 @@ impl cosmic::Application for AppModel {
         match message {
             Message::WinEvent(s) => eprintln!("[win-event] {s}"),
             Message::Pointer(s) => eprintln!("[pointer] {s}"),
+
+            // ── 生命周期：启动即起内核（后台线程，UI 不卡）────────────────────
+            Message::KernelBoot => {
+                self.kernel_boot = KernelBoot::Starting;
+                eprintln!("[kernel] 启动：确保内核服务在跑（后台线程，最多等 12 秒 socket）");
+                return Task::perform(
+                    async {
+                        // 阻塞的 systemctl / socket 等待放进**独立线程**：
+                        // 既不能堵 UI 线程，也不该占满 tokio 的 worker。
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        let spawned = std::thread::Builder::new()
+                            .name("kernel-boot".into())
+                            .spawn(move || {
+                                let _ = tx.send(kernel::ensure_running());
+                            });
+                        if let Err(e) = spawned {
+                            return Err(format!("起不了内核启动线程：{e}"));
+                        }
+                        rx.await
+                            .unwrap_or_else(|_| Err("内核启动线程意外结束".into()))
+                    },
+                    Message::KernelReady,
+                )
+                .map(cosmic::Action::App);
+            }
+            Message::RetryKernel => {
+                eprintln!("[kernel] 用户点了「重试」");
+                return self.update(Message::KernelBoot);
+            }
+            Message::KernelReady(res) => match res {
+                Ok(outcome) => {
+                    self.kernel_boot = KernelBoot::Ready;
+                    eprintln!("[kernel] 就绪：{}", outcome.note());
+                    // 立刻催一次 status：不等 3 秒轮询。连上内核之后
+                    // `NativeStatus` 才会走"启动同步 / 自动应用上次壁纸"那一段。
+                    native::request_async(native::cmd_status());
+                }
+                Err(e) => {
+                    // 起不来也要能浏览/设置 —— 只把真相摆出来，不拦着用户。
+                    eprintln!("[kernel] 启动失败：{e}");
+                    self.kernel_boot = KernelBoot::Failed(e);
+                }
+            },
+
+            // ── 关窗口 = 藏窗口 ────────────────────────────────────────────
+            Message::WindowClose(id) => {
+                // ⚠ Wayland 上**没有"隐藏窗口"这个动作**：winit 的 `set_visible(false)`
+                // 在 Wayland 后端是空实现（`Not possible on Wayland`）。能真正让它从
+                // 桌面上消失、又能原样拿回来的只有**最小化** —— 这就是 Wayland 的"隐藏"。
+                // 进程、内核、壁纸都不受影响（只是窗口不再映射到屏幕上）。
+                eprintln!("[window] 窗口 {id:?} 关闭请求 → 最小化（Wayland 的隐藏；进程/内核/壁纸都继续）");
+                return window::minimize::<cosmic::Action<Message>>(id, true);
+            }
+            Message::ShowWindow => {
+                let Some(id) = self.core.main_window_id() else {
+                    eprintln!("[window] 托盘「显示主窗口」：没有主窗口可显示");
+                    return Task::none();
+                };
+                eprintln!("[window] 托盘「显示主窗口」→ 还原并聚焦 {id:?}");
+                // Wayland 的 `set_minimized(false)` 是空实现 ⇒ 真正把它拿回来的是
+                // 合成器那条 activate（和任务栏点一下同一请求）；它必须从**子进程**发，
+                // 否则 COSMIC 会把"属主自己置前"的请求忽略掉。
+                win_activate::request_activate();
+                return Task::batch([
+                    window::minimize::<cosmic::Action<Message>>(id, false),
+                    window::gain_focus::<cosmic::Action<Message>>(id),
+                ]);
+            }
+
+            // ── 唯一退出路径 ───────────────────────────────────────────────
+            Message::Quit => {
+                eprintln!("[quit] 托盘「退出」");
+                return self.quit();
+            }
+            Message::Signal(sig) => {
+                eprintln!("[quit] 收到 {sig}");
+                return self.quit();
+            }
             Message::LaunchUrl(url) => {
                 if let Err(err) = open::that_detached(&url) {
                     eprintln!("failed to open {url:?}: {err}");
@@ -2573,6 +2706,15 @@ impl cosmic::Application for AppModel {
     }
 }
 
+/// 最后一道闸：事件循环以**任何**方式结束（托盘退出 / 信号 / 意外返回）时，
+/// 内核都由这里收尾。`kernel::shutdown()` 幂等，且只停"本次由我们启动的"。
+impl Drop for AppModel {
+    fn drop(&mut self) {
+        kernel::shutdown();
+        tray::shutdown();
+    }
+}
+
 impl AppModel {
     /// 排一次 300ms 的**防抖放行**：每勾一下就把代数 +1，然后排一条"睡 300ms 再带
     /// 我的代数回来"的消息。到点时代数已被别人改掉 ⇒ 那一拍自己作废（不发请求）。
@@ -2606,6 +2748,28 @@ impl AppModel {
         if let Err(err) = self.config.write_entry(ctx) {
             eprintln!("[filter] 筛选状态没写进配置（{err}）—— 重启后会回到上次成功保存的状态");
         }
+    }
+
+    /// **唯一**的退出路径：托盘「退出」、SIGTERM、SIGINT 都走到这里。
+    ///
+    /// 顺序是硬要求：**先把内核收尾，再退事件循环**。反过来的话进程先没了，
+    /// 内核就成了没人管的孤儿（systemd 不会因此停它，它只会在会话里一直渲染）。
+    ///
+    /// `kernel::shutdown()` 自己只停"本次由本程序启动的"内核，并且幂等 ——
+    /// `Drop`/`main` 里再调也不会重复 stop。
+    fn quit(&mut self) -> Task<cosmic::Action<Message>> {
+        eprintln!("[quit] 退出程序：先停内核（只停本次由本程序启动的），再退出事件循环");
+        kernel::shutdown();
+        // 托盘图标先摘掉：进程还要退一小会儿，别在面板上留个点不动的死图标。
+        tray::shutdown();
+        // 单实例 socket 也摘掉：下次启动是干净的；留着也能被认成死文件接管。
+        single::cleanup();
+        // 收尾已经**同步**做完了（内核 stop 返回、托盘 shutdown 请求发出）。
+        // 这里直接结束进程：`iced::exit()` 的 Exit 动作在这个 libcosmic 版本里
+        // 实测只把内核停了、事件循环还挂在最小化的窗口上（进程不退）—— 退出必须
+        // 是确定性的，不能赌事件循环。退出码 0（unit 里 SuccessExitStatus=0）。
+        eprintln!("[quit] 收尾完成 ⇒ 退出进程");
+        std::process::exit(0);
     }
 
     pub fn update_title(&mut self) -> Task<cosmic::Action<Message>> {
@@ -5700,6 +5864,53 @@ impl AppModel {
         .into()
     }
 
+    /// 内核状态横幅：`None` = 就绪（不占地方，状态条里有资源占用）。
+    ///
+    /// 起不来时**必须**把"壁纸无法显示"写在明面上：界面其余部分（浏览/设置/应用按钮）
+    /// 照常可用，所以更不能让用户以为"点了应用只是没反应"。
+    fn view_kernel_banner(&self) -> Option<Element<'_, Message>> {
+        match &self.kernel_boot {
+            KernelBoot::Ready => None,
+            KernelBoot::Starting => Some(
+                widget::container(we_ui::label(
+                    "内核启动中…（壁纸稍后上屏）",
+                    11.5,
+                    we_ui::ink_dim(),
+                ))
+                .width(Length::Fill)
+                .padding([2.0, 4.0])
+                .into(),
+            ),
+            KernelBoot::Failed(err) => {
+                let line = widget::row::with_capacity(3)
+                    .push(we_ui::label(
+                        "内核未启动，壁纸无法显示",
+                        12.5,
+                        we_ui::ink_danger(),
+                    ))
+                    .push(
+                        widget::container(we_ui::label(err, 11.5, we_ui::ink_dim()))
+                            .width(Length::Fill),
+                    )
+                    .push(
+                        widget::button::custom(we_ui::label("重试", 11.5, we_ui::ink_text()))
+                            .class(we_ui::ghost_class())
+                            .padding([2, 8])
+                            .on_press_down(Message::RetryKernel),
+                    )
+                    .spacing(12.0)
+                    .align_y(Alignment::Center);
+                Some(
+                    widget::container(line)
+                        .width(Length::Fill)
+                        .padding([4.0, 6.0])
+                        .style(we_ui::card_style)
+                        .into(),
+                )
+            }
+        }
+    }
+
     /// 底部状态条：选中壁纸的分辨率/大小 + 内核资源占用（+ 真出错了才多一句）。
     fn view_status_bar(&self) -> Element<'_, Message> {
         let mut bits: Vec<String> = Vec::new();
@@ -5743,7 +5954,11 @@ impl AppModel {
                     .unwrap_or_else(|| "—".to_string());
                 bits.push(format!("场景 内核={kernel_id} · 界面上次应用={app_id}"));
             }
-            None => bits.push("内核未连接".into()),
+            None => bits.push(match &self.kernel_boot {
+                KernelBoot::Starting => "内核启动中…".into(),
+                KernelBoot::Failed(_) => "内核未启动".to_string(),
+                KernelBoot::Ready => "内核未连接".to_string(),
+            }),
         }
         if let Some(err) = &self.error {
             bits.push(format!("⚠ {err}"));

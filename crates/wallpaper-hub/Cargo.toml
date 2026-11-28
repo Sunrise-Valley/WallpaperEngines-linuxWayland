@@ -13,6 +13,11 @@ i18n-embed = { version = "0.16", features = [
 ] }
 i18n-embed-fl = "0.10"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif"] }
+ksni = { version = "0.3", features = ["blocking"] }
+# 托盘「显示主窗口」要把最小化的窗口拿回来：Wayland 里 winit 的 unminimize 是空实现，
+# 只能走合成器的 zcosmic_toplevel_manager_v1.activate（和任务栏点一下同一条请求）。
+cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols", rev = "c0cff4d", default-features = false, features = ["client"] }
+wayland-client = "0.31"
 open = "5.3.2"
 prost = "0.14.4"
 rust-embed = "8.8.0"
