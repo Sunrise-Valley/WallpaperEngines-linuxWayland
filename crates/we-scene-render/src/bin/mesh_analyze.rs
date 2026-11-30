@@ -96,8 +96,8 @@ fn main() {
             if mn > 1e-6 && mx / mn > 8.0 {
                 thin += 1;
             }
-            let mut idx = [i0, i1, i2];
-            let mut j = [(0usize, 1usize), (1, 2), (2, 0)];
+            let idx = [i0, i1, i2];
+            let j = [(0usize, 1usize), (1, 2), (2, 0)];
             // 记录该三角的最长边
             let mut best = 0usize;
             for k in 1..3 {
@@ -107,8 +107,6 @@ fn main() {
             }
             let (a, b) = j[best];
             edges.push((e[best], idx[a], idx[b]));
-            idx = [0, 0, 0];
-            j = [(0, 0), (0, 0), (0, 0)];
         }
         let mut lens: Vec<f32> = edges.iter().map(|e| e.0).collect();
         lens.sort_by(|a, b| a.partial_cmp(b).unwrap());

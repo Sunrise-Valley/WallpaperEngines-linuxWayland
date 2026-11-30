@@ -42,6 +42,7 @@ const US: char = 95u8 as char;
 const LP: char = 40u8 as char;
 const RP: char = 41u8 as char;
 const COM: char = 44u8 as char;
+#[allow(dead_code)]
 const SEMI: char = 59u8 as char;
 const NL: char = 10u8 as char;
 const SP: char = 32u8 as char;

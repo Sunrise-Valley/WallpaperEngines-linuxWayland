@@ -79,6 +79,56 @@ fn legacy() -> bool {
     std::env::var("WE_PARTICLE_LEGACY").ok().as_deref() == Some("1")
 }
 
+/// 粒子**方向向量**所在的空间口径（`WE_PARTICLE_DIR_SPACE`）。
+///
+/// WE 的粒子预设里，`emitter.directions` / `velocityrandom` / `turbulentvelocityrandom`
+/// 的 `forward`·`right` 都是**对象局部空间**的向量；粒子对象自己还有 `angles`
+/// （父链上也可能有）和 `scale` 的符号。渲染时整台粒子过模型矩阵 `T·R·S`
+/// （`genericparticle.vert` 的 `mul(vec4(position,1), MVP)`），所以局部方向必须
+/// **先过 R 再过 S 的符号**，否则：
+///   · 有 `angles` 的对象（Ice Princess 的碎屑 z=2.065 rad）方向会留在局部系
+///     —— 静态看是"上下/左右翻了"，本质是**少转了一个 Rz**；
+///   · 负 scale 的对象（镜像）方向不翻 —— 位移的展布翻了、速度没翻。
+///
+/// * `world`（默认）：局部方向 × `R(angles)·diag(sign(sx),sign(sy),1)`；
+///   重力按**场景空间加速度**积分（不乘对象 scale 的绝对值，见 `step()`）。
+/// * `local`：方向按"已经是世界空间"用（不过 R），重力仍按场景空间。
+/// * `legacy`：完全旧行为（不过 R、重力乘 `|scale|`）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirSpace {
+    World,
+    Local,
+    Legacy,
+}
+
+fn dir_space() -> DirSpace {
+    match std::env::var("WE_PARTICLE_DIR_SPACE").ok().as_deref() {
+        Some("legacy") => DirSpace::Legacy,
+        Some("local") => DirSpace::Local,
+        _ => DirSpace::World,
+    }
+}
+
+/// 精灵表帧号推进口径（`WE_PARTICLE_FRAME_MODE`）。
+///
+/// * `loop`（默认）：`frac(age × sequencemultiplier / duration)` —— `duration` 是
+///   `.tex-json` 里 `spritesheetsequences[0].duration`（**整张序列一圈的秒数**）。
+///   于是雾/火/烟的 64 帧按素材作者标定的 1 秒一圈**连续循环**，与粒子寿命无关。
+/// * `legacy`：`frac(age/life × sequencemultiplier)` —— 旧行为，把整张序列拉长到
+///   粒子的 3–5 秒寿命里只播一遍。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameMode {
+    Loop,
+    Legacy,
+}
+
+fn frame_mode() -> FrameMode {
+    match std::env::var("WE_PARTICLE_FRAME_MODE").ok().as_deref() {
+        Some("legacy") => FrameMode::Legacy,
+        _ => FrameMode::Loop,
+    }
+}
+
 /// **本次（第二轮）新算子的独立开关**：`WE_PARTICLE_OPS_OFF=1` 只关掉**本次**加的语义
 /// （`oscillatesize` / `vortex` / `controlpointattract` / `boids` / `collisionquad` /
 /// `mapsequencearoundcontrolpoint` / 音频响应），**保留上次**已确认的那批
@@ -438,6 +488,21 @@ where
     })
 }
 
+/// `children` 的宽容解析：`null` / 缺失 / 类型不对 ⇒ 空表（见 `ParticlePreset::children`）。
+pub fn de_children_lenient<'de, D>(d: D) -> Result<Vec<ParticleChild>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v {
+        serde_json::Value::Array(a) => a
+            .iter()
+            .filter_map(|x| serde_json::from_value::<ParticleChild>(x.clone()).ok())
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
 /// 从 `serde_json::Value` 里取一个标量（数字 / "0.5" / "0.5 0.5" 取首项）。
 fn num_of(v: &serde_json::Value, d: f32) -> f32 {
     match v {
@@ -774,6 +839,32 @@ pub struct Renderer {
     pub minlength: f32,
 }
 
+/// 预设的 `children[]` 条目（WE 的**子粒子系统**）。
+///
+/// `type` 缺省 = `static`：在**父对象原点**建一个子实例、按子预设自己的 `rate` 持续发射
+/// （OWE `SceneParticleObjectParser.cpp:328` 的 `type{"static"}` + `ParticleRuntime.cpp:700`
+/// 的 STATIC 分支只建 1 个实例）。`eventspawn` / `eventfollow` / `eventdeath`（每颗父粒子
+/// 生成一个子实例并跟随/死亡释放）**尚未实现** —— 见 `lib.rs` 里建子层处的注释。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct ParticleChild {
+    #[serde(default, deserialize_with = "de_f32_lenient")]
+    pub id: f32,
+    pub name: String,
+    /// `"static"` / `"eventspawn"` / `"eventfollow"` / `"eventdeath"`（空 = static）。
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    pub r#type: String,
+    #[serde(default, deserialize_with = "de_f32_lenient")]
+    pub maxcount: f32,
+}
+
+impl ParticleChild {
+    /// 本实现只支持 `static`（缺省也算 static）；`event*` 型返回 false。
+    pub fn is_static(&self) -> bool {
+        matches!(self.r#type.as_str(), "" | "static")
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct ParticlePreset {
@@ -781,6 +872,12 @@ pub struct ParticlePreset {
     pub initializer: Vec<Init>,
     pub operator: Vec<Operator>,
     pub renderer: Vec<Renderer>,
+    /// 子粒子系统（静态型在本仓已实现，见 [`ParticleChild`]）。
+    /// ⚠ 必须走宽容解析：WE 的预设里 `"children": null` 是**常态**（`fog1.json` /
+    /// `emberglow_small.json` 都写了 null）—— 直接用 `Vec` + `#[serde(default)]` 会在 null
+    /// 上硬错，整条预设解析失败（实测：Gaze 的 `Fog 1` 整层消失）。
+    #[serde(default, deserialize_with = "de_children_lenient")]
+    pub children: Vec<ParticleChild>,
     /// 预设级控制点（最多 8 个槽位，按 `id` 索引）。
     #[serde(default, deserialize_with = "de_cp_list")]
     pub controlpoint: Vec<ControlPoint>,
@@ -820,6 +917,15 @@ impl ParticlePreset {
     /// `animationmode == "randomframe"` ⇒ 每颗粒子固定在一帧（OWE `ParticleAnimationMode::RANDOMONE`）。
     pub fn random_frame(&self) -> bool {
         self.animationmode.as_deref() == Some("randomframe")
+    }
+
+    /// 第一个 emitter 的**局部** origin（未乘对象 scale）。`lib.rs` 用它做
+    /// `WE_PARTICLE_EMITTER_SCALE` 的作用域判断（乘 scale 会不会把发射点推出画布）。
+    pub fn first_emitter_origin(&self) -> [f32; 3] {
+        self.emitter
+            .first()
+            .map(|e| v3(&e.origin, [0.0, 0.0, 0.0]))
+            .unwrap_or([0.0, 0.0, 0.0])
     }
 }
 
@@ -1446,6 +1552,46 @@ pub struct ParticleSystem {
     time: f32,
     /// `preset.starttime`：延迟出场（秒）。
     start_delay: f32,
+    /// ★ emitter **局部偏移**（`emitter.origin` + `distance*` 展布）要乘的缩放。
+    ///
+    /// 默认 `[1,1]` = **发射点局部偏移不乘对象的 sprite scale**（WE 语义：对象 `scale`
+    /// 只是精灵尺寸倍率；OWE `SceneParticleObjectParser.cpp:337-346` 把
+    /// `ParticleChild::origin` 注释成 "a WE world-pixel offset"，子粒子还要**预除**父 scale
+    /// 才能抵消节点缩放）。旧行为（乘 `self.scale`）用 `WE_PARTICLE_EMITTER_SCALE=0` 回退。
+    ///
+    /// ⚠ 与 `self.scale` 的分工：`self.scale` 继续只给 `set_quad_scale`/`set_trail_scale`
+    /// （精灵四边的对象缩放）用 —— 这正是本字段存在的原因（两件事以前共用一份 scale）。
+    emit_scale: [f32; 2],
+    /// ★ **局部运动 → 世界运动**的倍率（= 四边形缩放的**绝对值**，与 `emit_scale` 无关）。
+    ///
+    /// WE 的粒子模拟跑在对象**局部空间**，渲染时整台粒子过模型矩阵 `T·R·S`
+    /// （`genericparticle.vert`：`gl_Position = mul(vec4(position,1), MVP)`）⇒
+    /// **世界速度 = 局部速度 × |scale|**。本仓以前只把 scale 乘在精灵四边上
+    /// （`quad_scale`），`pos += vel·dt` 用的却是未缩放的局部速度 ⇒ 尺寸与速度不在
+    /// 同一个空间，叶子/火星只有 WE 的 1/3.6~1/4.3（证据：
+    /// `artifacts/particles-motion-20261130/REPORT.md` §2.4/§3.4）。
+    ///
+    /// 默认 `[1,1]`（构造时）。`set_quad_scale` / `set_trail_scale` 会把**四边形缩放
+    /// 的绝对值**写进来 —— 两者必须同源，否则又会分裂成两套空间。负 scale 是镜像，
+    /// 速度方向**不能**跟着翻 ⇒ 统一取 `abs`。
+    ///
+    /// 作用点只有一处：`step()` 的位置积分（`pos += vel·dt·motion_scale`）。
+    /// 这样**所有**力项（重力/阻力/湍流/涡旋/向心/boids）都统一跟着缩放，且 `p.vel`
+    /// 始终是**局部**速度 —— `spritetrail` 的 `|v|×length` 和 WE 的 shader 一样在局部
+    /// 空间算，不会被对象缩放**二次**放大。`WE_PARTICLE_MOTION_SCALE=0` ⇒ `lib.rs`
+    /// 显式写回 `[1,1]`（旧行为，逐字节）。
+    motion_scale: [f32; 2],
+    /// ★ **方向空间**矩阵（`WE_PARTICLE_DIR_SPACE=world`，默认）：`R(angles)·diag(sign(s))`。
+    /// `Some` ⇒ 出顶点前把整台粒子绕 `origin` 做一次刚性旋转（中心与速度一起转）；
+    /// `None`（`local`/`legacy`）⇒ 一个字节都不碰。见 [`DirSpace`] 与 `lib.rs::build`。
+    dir_m3: Option<[f32; 9]>,
+    /// 方向口径（见 [`DirSpace`]）：决定 `dir_m3` 是否生效、重力是否按场景空间积分。
+    dir_space: DirSpace,
+    /// 精灵表帧号口径（见 [`FrameMode`]）。
+    frame_mode: FrameMode,
+    /// 精灵表一圈的秒数（`.tex-json` 的 `spritesheetsequences[0].duration`）。
+    /// `loop` 口径下帧号 = `frac(age × seq_mult / frame_duration)`；`0` ⇒ 退回寿命口径。
+    frame_duration: f32,
     rng: Rng,
     gravity: [f32; 3],
     drag: f32,
@@ -1915,6 +2061,15 @@ impl ParticleSystem {
             // 结果延迟**没生效**——粒子照样从第 0 秒开始铺）。
             time: 0.0,
             start_delay: preset.starttime.max(0.0),
+            // 默认 = 新语义（局部偏移不乘对象 sprite scale）；见字段注释。
+            emit_scale: [1.0, 1.0],
+            // 默认 [1,1] = 旧行为；`set_quad_scale`/`set_trail_scale` 会按对象 scale 覆盖。
+            motion_scale: [1.0, 1.0],
+            // 方向空间：默认 world（`lib.rs` 建层时传 `R·sign(s)`）；`local`/`legacy` ⇒ None。
+            dir_m3: None,
+            dir_space: dir_space(),
+            frame_mode: frame_mode(),
+            frame_duration: 0.0,
             rng,
             gravity,
             drag,
@@ -1974,6 +2129,11 @@ impl ParticleSystem {
     fn frame_value(&self, p: &Particle) -> f32 {
         if self.random_frame {
             p.rand.min(1.0 - f32::EPSILON).max(0.0)
+        } else if self.frame_mode == FrameMode::Loop && self.frame_duration > 1e-4 {
+            // ★ 帧号按**素材时间**推进：`duration` = 整张序列一圈的秒数。
+            //   旧口径 `age/life` 把整张序列拉长到粒子寿命（雾 64 帧被拉成 3–5 秒一圈），
+            //   既慢又只播一遍 ⇒ 用户看到的"卡卡/a-b-a/被裁掉一段"。
+            (p.age * self.seq_mult / self.frame_duration).fract().max(0.0)
         } else {
             let t = p.age / p.life.max(1e-6);
             (t * self.seq_mult).fract().max(0.0)
@@ -1991,6 +2151,9 @@ impl ParticleSystem {
     /// ⇒ 用来验证旋转/尺寸代数没写反。
     pub fn set_quad_scale(&mut self, scale: [f32; 2], tex_ratio: f32) {
         self.quad_scale = Some(scale);
+        // ★ 运动缩放与四边形缩放**同源**（同一个对象 scale）：尺寸与速度必须在一个空间。
+        //   `abs`：负 scale 是镜像，只该翻转展布，不该把速度方向也翻过来。
+        self.motion_scale = [scale[0].abs(), scale[1].abs()];
         self.tex_ratio = tex_ratio;
     }
 
@@ -2001,6 +2164,8 @@ impl ParticleSystem {
         if let Some(t) = self.preset.trail() {
             self.trail_cfg = Some(t);
             self.quad_scale = Some(scale);
+            // 同 `set_quad_scale`：运动缩放跟四边形缩放同源（取绝对值）。
+            self.motion_scale = [scale[0].abs(), scale[1].abs()];
             self.tex_ratio = tex_ratio;
         }
     }
@@ -2021,6 +2186,38 @@ impl ParticleSystem {
     /// `linux-wallpaperengine` 只翻 y、不旋转（旧实现的来源）。本开关默认走 OWE 语义。
     pub fn set_emit_xform(&mut self, m3: [f32; 9]) {
         self.emit_xform = Some(m3);
+    }
+
+    /// 发射点**局部偏移**的缩放（见 [`ParticleSystem::emit_scale`]）。
+    /// 默认 `[1,1]`；`WE_PARTICLE_EMITTER_SCALE=0` 时由 `lib.rs` 传对象 `scale` 回旧语义。
+    pub fn set_emitter_scale(&mut self, s: [f32; 2]) {
+        self.emit_scale = s;
+    }
+
+    /// **运动缩放**的显式覆盖（见 [`ParticleSystem::motion_scale`]）。
+    /// `WE_PARTICLE_MOTION_SCALE=0` ⇒ `lib.rs` 传 `[1,1]` 回旧行为；默认值由
+    /// `set_quad_scale`/`set_trail_scale` 按对象 scale 写入。
+    pub fn set_motion_scale(&mut self, s: [f32; 2]) {
+        self.motion_scale = s;
+    }
+
+    /// ★ **方向空间**：对象/父链的纯旋转 + `scale` 符号（行主序 `M[r][c]`）。
+    /// 只在 `WE_PARTICLE_DIR_SPACE=world` 时由 `lib.rs` 传入；`local`/`legacy` 不传。
+    pub fn set_dir_xform(&mut self, m3: [f32; 9]) {
+        if self.dir_space == DirSpace::World {
+            self.dir_m3 = Some(m3);
+        }
+    }
+
+    /// 精灵表一圈的秒数（`.tex-json` 的 `duration`）。`WE_PARTICLE_FRAME_MODE=loop` 时
+    /// 帧号 = `frac(age × seq_mult / duration)`；`0`/未设 ⇒ 退回寿命口径。
+    pub fn set_frame_duration(&mut self, secs: f32) {
+        self.frame_duration = secs.max(0.0);
+    }
+
+    /// 当前窗口实际使用的帧号序列（诊断打印用）。
+    pub fn frame_count(&self) -> u32 {
+        self.seq_frames
     }
 
     /// 诊断用（`WE_PARTICLE_GEOM=1`）：把「配置推出的落点」需要的参数一次性交出 ——
@@ -2198,6 +2395,30 @@ impl ParticleSystem {
         (self.preset.maxcount * self.count_mul).clamp(1.0, 4096.0) as usize
     }
 
+    /// 把一粒子的局部 `(pos, vel)` 过 [`Self::dir_m3`]（方向空间）后的**场景**值。
+    /// 诊断/探针必须看这个 —— 否则 `WE_PARTICLE_DIR_SPACE=world` 转过去的方向在 dump
+    /// 里仍是局部的（Ice 的碎屑会被误读成"还在往下掉"）。
+    fn world_pv(&self, p: &Particle) -> ([f32; 3], [f32; 3]) {
+        match self.dir_m3 {
+            None => (p.pos, p.vel),
+            Some(m) => {
+                let o = self.origin;
+                let r = [p.pos[0] - o[0], p.pos[1] - o[1], p.pos[2] - o[2]];
+                let pos = [
+                    o[0] + m[0] * r[0] + m[1] * r[1] + m[2] * r[2],
+                    o[1] + m[3] * r[0] + m[4] * r[1] + m[5] * r[2],
+                    o[2] + m[6] * r[0] + m[7] * r[1] + m[8] * r[2],
+                ];
+                let vel = [
+                    m[0] * p.vel[0] + m[1] * p.vel[1] + m[2] * p.vel[2],
+                    m[3] * p.vel[0] + m[4] * p.vel[1] + m[5] * p.vel[2],
+                    m[6] * p.vel[0] + m[7] * p.vel[1] + m[8] * p.vel[2],
+                ];
+                (pos, vel)
+            }
+        }
+    }
+
     /// 诊断聚合量（`WE_PARTICLE_PROBE`，只读、不改物理）：一行 = 一个系统**本帧后**的状态。
     /// 用来回答 那种「慢帧下粒子是不是丢了物理时间」——判据必须是位置/寿命/速度的
     /// 数值对比，不是"看起来慢"。默认不设环境变量 ⇒ 调用方一行都不写。
@@ -2206,10 +2427,11 @@ impl ParticleSystem {
         let (mut px, mut py, mut pz) = (0.0f64, 0.0f64, 0.0f64);
         let (mut sp2, mut age, mut life) = (0.0f64, 0.0f64, 0.0f64);
         for p in &self.particles {
-            px += p.pos[0] as f64;
-            py += p.pos[1] as f64;
-            pz += p.pos[2] as f64;
-            sp2 += (p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2]) as f64;
+            let (pos, vel) = self.world_pv(p);
+            px += pos[0] as f64;
+            py += pos[1] as f64;
+            pz += pos[2] as f64;
+            sp2 += (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]) as f64;
             age += p.age as f64;
             life += p.life as f64;
         }
@@ -2292,6 +2514,9 @@ impl ParticleSystem {
 
         let life_mul = self.life_mul;
         let speed = self.speed_mul;
+        // ★ **运动缩放**：局部速度 → 世界位移的倍率（见 `motion_scale` 字段）。
+        //   默认 [1,1]（乘 1.0 在 IEEE 下精确）⇒ 与改动前逐字节相同。
+        let motion = self.motion_scale;
         // 湍流噪声场：相位随**绝对时间**推进（OWE `position.x += phase + timescale * frame->time`）。
         // 湍流速度区间再乘它的音频响应（同为恒等，除非喂了 `WE_PARTICLE_AUDIO`）。
         let turb = self.turb.map(|(sc, ts, sp, ph, mask)| {
@@ -2545,9 +2770,28 @@ impl ParticleSystem {
                 }
             }
             let y_before = p.pos[1];
-            p.pos[0] += p.vel[0] * dt;
-            p.pos[1] += p.vel[1] * dt;
+            // ★ 位置积分：**世界位移 = 局部速度 × |对象 scale|**（WE 的模型矩阵在渲染时乘 S，
+            //   见 `motion_scale` 字段）。放在这一步而不是在 `spawn` 里乘 `vel`：
+            //   ① 重力/阻力/湍流/涡旋/向心/boids 只通过 `vel` 影响位移 ⇒ 一次覆盖全部力项，
+            //      不会留下"半套语义"；② `p.vel` 保持局部空间 ⇒ `spritetrail` 的
+            //      `|v|×length`（WE shader 也在局部空间算）不会被对象缩放二次放大。
+            p.pos[0] += p.vel[0] * dt * motion[0];
+            p.pos[1] += p.vel[1] * dt * motion[1];
             p.pos[2] += p.vel[2] * dt;
+            // ★ **重力是场景空间加速度**（`WE_PARTICLE_DIR_SPACE=world` 默认）：
+            //   上面那三行把 `vel`（含重力增量）整体乘了 `motion = |scale|`，各轴倍率
+            //   不同时会把重力的**方向**也拧歪（Doge 的 Sakura：scale=(3.585,4.316)、
+            //   gravity=(40,0,0) ⇒ x 加速度被放大 3.6 倍，花瓣先向左下再被甩成右下）。
+            //   重力这一项是"物理加速度"、不是局部速度 ⇒ 按世界单位补回差额。
+            //   每步重力位移 = `g·age·dt`（`vel` 里的累计项），差额乘 `(1−motion)`：
+            //   逐轴相加后重力的**方向**不再被缩放；`motion==1` 时严格加 0（逐字节不变）。
+            if self.dir_space != DirSpace::Legacy {
+                let age = p.age;
+                for i in 0..3 {
+                    let m = if i < 2 { motion[i] } else { 1.0 };
+                    p.pos[i] += self.gravity[i] * age * dt * (1.0 - m);
+                }
+            }
             // `collisionquad`：有限矩形、**只从 +y 一面**碰（见 `CollideCfg` 的依据说明与
             // 坐标读法）。放在位置积分之后 —— 它是位置约束，不是力。
             // 判据用"**积分前**在前脸侧（`dy_before >= 0`）且本帧跨进了矩形"，
@@ -2830,8 +3074,8 @@ impl ParticleSystem {
                 ]
             }
             None => [
-                self.origin[0] + local[0] * self.scale[0],
-                self.origin[1] + local[1] * self.scale[1],
+                self.origin[0] + local[0] * self.emit_scale[0],
+                self.origin[1] + local[1] * self.emit_scale[1],
                 self.origin[2] + local[2],
             ],
         };
@@ -3036,6 +3280,25 @@ impl ParticleSystem {
             }
             // oscillateposition：按 mask 方向做正弦位移（简化）
             let mut pos = p.pos;
+            let mut vel = p.vel;
+            // ★ 方向空间：整台粒子绕发射器原点做一次刚性旋转（+ scale 符号镜像）。
+            //   模拟仍在对象局部空间（所有算子、控制点、碰撞都不动），只在出顶点前把
+            //   **中心与速度**一起转到场景方向 ⇒ 发射点的局部偏移也一起转（OWE 的
+            //   `SceneNode(T·R·S)` 语义）。`None`（local/legacy）⇒ 一个字节都不碰。
+            if let Some(m) = self.dir_m3 {
+                let o = self.origin;
+                let rel = [pos[0] - o[0], pos[1] - o[1], pos[2] - o[2]];
+                pos = [
+                    o[0] + m[0] * rel[0] + m[1] * rel[1] + m[2] * rel[2],
+                    o[1] + m[3] * rel[0] + m[4] * rel[1] + m[5] * rel[2],
+                    o[2] + m[6] * rel[0] + m[7] * rel[1] + m[8] * rel[2],
+                ];
+                vel = [
+                    m[0] * vel[0] + m[1] * vel[1] + m[2] * vel[2],
+                    m[3] * vel[0] + m[4] * vel[1] + m[5] * vel[2],
+                    m[6] * vel[0] + m[7] * vel[1] + m[8] * vel[2],
+                ];
+            }
             if let Some((_, _, mask, smin, smax)) = self.osc {
                 let amp0 = smin + (smax - smin) * 0.5;
                 // blend-in/out：位移幅度按权重从 0 插进来。
@@ -3077,14 +3340,14 @@ impl ParticleSystem {
                     .unwrap_or(1.0e6);
                 let sx = self.quad_scale.map(|s| s[0]).unwrap_or(1.0);
                 let sy = self.quad_scale.map(|s| s[1]).unwrap_or(1.0);
-                let vlen = len3(p.vel);
+                let vlen = len3(vel);
                 // 速度为 0 ⇒ GPU 侧 `normalize(cross(...,0)) = normalize(0)`（未定义/NaN），
                 // 本来就是一个像素都画不出来 ⇒ CPU 侧同样整颗跳过（不是"丢掉一颗星"）。
                 if vlen > 1e-6 {
                     // eyeDirection = localPosition − mul(vec4(g_EyePosition,1), g_ModelMatrixInverse)
                     // （单位阵）—— 与 `gl_ctx::draw_batch` 里设的 `g_EyePosition` **同一个值**。
                     let ed = [pos[0], pos[1], pos[2] - eye];
-                    let r = cross3(ed, p.vel);
+                    let r = cross3(ed, vel);
                     let rl = len3(r);
                     if rl > 1e-9 {
                         let right = [r[0] / rl, r[1] / rl, r[2] / rl];
@@ -3094,9 +3357,9 @@ impl ParticleSystem {
                         // 而 shader 的写法只是取 minlength）
                         let l = tmin.max((vlen * tlen).min(tmax));
                         let up = [
-                            p.vel[0] / vlen * l,
-                            p.vel[1] / vlen * l,
-                            p.vel[2] / vlen * l,
+                            vel[0] / vlen * l,
+                            vel[1] / vlen * l,
+                            vel[2] / vlen * l,
                         ];
                         for q in corners.iter() {
                             let (du, dv) = (q[0] - 0.5, q[1] - 0.5);
@@ -3488,6 +3751,74 @@ mod tests {
         }
         let p1 = qs.particles[0];
         assert!(qs.frame_value(&p1) > qs.frame_value(&p0), "寿命内帧值必须前进");
+    }
+
+    /// ★ `WE_PARTICLE_FRAME_MODE`：`loop`（默认）按**素材一圈的秒数**推进
+    /// `frac(age × seq_mult / duration)`，与粒子寿命无关；`legacy` 仍按寿命比例。
+    /// 这也是雾 64 帧"卡卡/像被裁掉一段"的根因：旧口径把整张序列拉长到 3–5 s 只播一遍。
+    #[test]
+    fn frame_mode_loop_uses_duration_and_legacy_uses_lifetime() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","origin":"0 0 0","directions":"1 1 0","distancemin":0,"distancemax":1,"rate":600}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10},{"name":"sizerandom","min":10,"max":10}],
+            "renderer":[{"name":"sprite"}],"maxcount":8
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(preset, [0.0, 0.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 8);
+        ps.set_frame_duration(2.0);
+        for _ in 0..90 {
+            ps.update(1.0 / 30.0);
+        }
+        assert!(!ps.particles.is_empty());
+        for p in &ps.particles {
+            let want = (p.age * 1.0 / 2.0).fract();
+            assert!(
+                (ps.frame_value(p) - want).abs() < 1e-4,
+                "loop ⇒ frame_value 应 = frac(age/duration)，age={} 实际 {} 期望 {}",
+                p.age,
+                ps.frame_value(p),
+                want
+            );
+        }
+        // legacy：同样的粒子，帧值回到 age/life
+        ps.frame_mode = FrameMode::Legacy;
+        for p in &ps.particles {
+            let want = (p.age / p.life).fract();
+            assert!(
+                (ps.frame_value(p) - want).abs() < 1e-4,
+                "legacy ⇒ frame_value 应 = frac(age/life)"
+            );
+        }
+    }
+
+    /// ★ 方向空间：`set_dir_xform` 的矩阵要作用在**中心与速度**上（`world_pv`）；
+    /// 默认 `world` 口径下 Rz(90°) 把"向下"的初速转成"向右"。
+    #[test]
+    fn dir_xform_rotates_velocity_and_keeps_the_emitter_anchor() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","origin":"0 0 0","directions":"1 1 0","distancemin":0,"distancemax":1,"rate":600}],
+            "initializer":[{"name":"lifetimerandom","min":5,"max":5},
+                           {"name":"sizerandom","min":10,"max":10},
+                           {"name":"velocityrandom","min":"0 -100 0","max":"0 -100 0"}],
+            "renderer":[{"name":"sprite"}],"maxcount":4
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(preset, [10.0, 20.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 1);
+        ps.set_dir_xform([0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+        for _ in 0..3 {
+            ps.update(1.0 / 30.0);
+        }
+        let p = &ps.particles[0];
+        let (_, vel) = ps.world_pv(p);
+        assert!(vel[0].abs() > 50.0, "Rz(90°) 后速度应转到 ±x，实际 {vel:?}");
+        assert!(vel[1].abs() < 1e-3, "Rz(90°) 后不应再有 y 速度，实际 {vel:?}");
+        // 出生点 (0,0) 在原点，旋转后仍贴原点：pos − origin 的 x 分量由 dx 贡献
+        let (pos, _) = ps.world_pv(p);
+        assert!(pos[0] >= 10.0 - 1e-3, "绕发射器原点旋转，x 只会向右增加");
     }
 
     /// `turbulence`：Perlin curl noise 只沿 `mask` 推速度，且不能出 NaN/Inf。
@@ -4203,6 +4534,31 @@ mod tests {
         assert_eq!(ps2.emitter_origin_debug(), [0.0, 0.0, 0.0]);
     }
 
+    /// `children` 的解析必须宽容：WE 的预设普遍写 `"children": null`（`fog1.json`、
+    /// `emberglow_small.json`），用普通 `Vec` 会在 null 上硬错 ⇒ 整条预设解析失败
+    /// （实测把 Gaze 的 `Fog 1` 整层弄没了）。同时 `type` 缺省 = `static`。
+    #[test]
+    fn children_null_is_empty_and_type_defaults_to_static() {
+        let base = r#"{"emitter":[],"initializer":[],"renderer":[],"maxcount":10"#;
+        let p: ParticlePreset =
+            serde_json::from_str(&format!("{base},\"children\":null}}")).unwrap();
+        assert!(p.children.is_empty(), "children:null ⇒ 空表");
+        let p2: ParticlePreset = serde_json::from_str(&format!("{base}}}")).unwrap();
+        assert!(p2.children.is_empty(), "缺键 ⇒ 空表");
+        let p3: ParticlePreset = serde_json::from_str(&format!(
+            "{base},\"children\":[{{\"id\":12,\"name\":\"p/emberglow_small.json\"}}]}}"
+        ))
+        .unwrap();
+        assert_eq!(p3.children.len(), 1);
+        assert!(p3.children[0].is_static(), "type 缺省 ⇒ static");
+        assert_eq!(p3.children[0].name, "p/emberglow_small.json");
+        let p4: ParticlePreset = serde_json::from_str(&format!(
+            "{base},\"children\":[{{\"id\":12,\"name\":\"p/trail.json\",\"type\":\"eventfollow\"}}]}}"
+        ))
+        .unwrap();
+        assert!(!p4.children[0].is_static(), "event* 型本轮不实现");
+    }
+
     /// 发射器自带初速：`velocity = normalize(局部偏移) × random(speedmin, speedmax)`
     /// （OWE `ParticleEmitter.cpp:203/259` 与 linux-WE `CParticle.cpp:632-640`）。
     /// 官方 `spritetrail` 预览场景只有这一个速度来源 —— 少了它，粒子一动不动、
@@ -4279,10 +4635,75 @@ mod tests {
         assert!((l2 / l1 - 2.0).abs() < 1e-3, "长度应随缩放 ×2，实际 {:.4}", l2 / l1);
     }
 
+    /// ★ **运动缩放**（`motion_scale`）：世界位移 = 局部速度 × |对象 scale|。
+    ///
+    /// 判据：同一份预设、只改对象 scale，逐帧位移必须**严格成比例**（Doge 叶子 2.3→9.9 px/帧
+    /// 的离线复现就是这条）。负 scale 取 `abs` —— 镜像只该翻转展布，不该把速度方向也翻过来。
+    #[test]
+    fn motion_scale_scales_world_displacement_by_abs_object_scale() {
+        fn preset() -> ParticlePreset {
+            serde_json::from_str(
+                r#"{
+                "emitter":[{"name":"sphererandom","directions":"1 1 0","distancemax":0,"rate":60}],
+                "initializer":[{"name":"lifetimerandom","min":9,"max":10},
+                               {"name":"velocityrandom","min":"10 20 0","max":"10 20 0"}],
+                "operator":[{"name":"movement","gravity":"0 0 0","drag":0}],
+                "renderer":[{"name":"sprite"}],
+                "maxcount":1
+            }"#,
+            )
+            .unwrap()
+        }
+        // 一帧的世界位移（局部速度 =(10,20,0) 恒定；maxcount=1 ⇒ 第二帧不会再生成）
+        fn drift(scale: [f32; 2]) -> (f32, f32) {
+            let mut ps = ParticleSystem::new(
+                preset(),
+                [0.0, 0.0, 0.0],
+                [1.0, 1.0],
+                &InstanceOverride::default(),
+                1,
+            );
+            ps.set_quad_scale(scale, 1.0);
+            ps.update(1.0 / 30.0);
+            assert_eq!(ps.particles.len(), 1, "第一帧应生成且只生成 1 颗");
+            let p0 = ps.particles[0].pos;
+            ps.update(1.0 / 30.0);
+            let p1 = ps.particles[0].pos;
+            (p1[0] - p0[0], p1[1] - p0[1])
+        }
+        let (dx1, dy1) = drift([1.0, 1.0]);
+        assert!(dx1 > 0.0 && dy1 > 0.0, "基准位移必须非零：({dx1},{dy1})");
+        // (10,20) 单位/s × 1/30 s = (0.333, 0.667)
+        assert!((dx1 - 10.0 / 30.0).abs() < 1e-5, "scale=1 时 x 位移应=vel×dt，实际 {dx1}");
+        assert!((dy1 - 20.0 / 30.0).abs() < 1e-5, "scale=1 时 y 位移应=vel×dt，实际 {dy1}");
+        // 乘 scale：x×2、y×3（逐轴，不是取平均）
+        let (dx2, dy2) = drift([2.0, 3.0]);
+        assert!((dx2 / dx1 - 2.0).abs() < 1e-4, "x 位移应 ×2，实际 {:.6}", dx2 / dx1);
+        assert!((dy2 / dy1 - 3.0).abs() < 1e-4, "y 位移应 ×3，实际 {:.6}", dy2 / dy1);
+        // 负 scale ⇒ abs（方向不翻）
+        let (dx_neg, dy_neg) = drift([-2.0, -3.0]);
+        assert!((dx_neg / dx1 - 2.0).abs() < 1e-4, "负 scale 的 x 位移应 ×2，实际 {:.6}", dx_neg / dx1);
+        assert!((dy_neg / dy1 - 3.0).abs() < 1e-4, "负 scale 的 y 位移应 ×3，实际 {:.6}", dy_neg / dy1);
+        // 显式覆盖回旧行为（`WE_PARTICLE_MOTION_SCALE=0` 走这条）
+        let mut ps = ParticleSystem::new(
+            preset(),
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.set_quad_scale([4.0, 4.0], 1.0);
+        ps.set_motion_scale([1.0, 1.0]);
+        ps.update(1.0 / 30.0);
+        let p0 = ps.particles[0].pos;
+        ps.update(1.0 / 30.0);
+        let dx = ps.particles[0].pos[0] - p0[0];
+        assert!((dx - dx1).abs() < 1e-5, "覆盖为 [1,1] 后应回到未缩放位移，实际 {dx}");
+    }
+
     // ══════════════════════════════════════════════════════════════════════════
     // 本次（遗留三件）新增单测 —— 判据统一为「对象实际位置/形状 == 配置推出的位置/形状」
     // ══════════════════════════════════════════════════════════════════════════
-
     // ── 遗留 3-a：发射器缺省 `rate` = 10（WE；linux-WE `ObjectParser.cpp:601`）────────
     #[test]
     fn emitter_rate_absent_defaults_to_we_ten_but_explicit_zero_stays_zero() {

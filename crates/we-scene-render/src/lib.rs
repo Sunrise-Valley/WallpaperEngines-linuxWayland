@@ -2281,6 +2281,7 @@ void main() {
 /// 症状 = 用户的"滑板尖端水波/果冻"（特效本来该作用在她头发那一侧）。
 /// 做法：只改**遮罩槽**的采样坐标（`v_TexCoord.zw` ⇒ `vec2(z, 1-w)`），
 /// 不碰内容采样、不碰其它 uniform；`mask_units` 为空 ⇒ 一个字节都不动。
+#[allow(dead_code)] // 诊断档（WE_MASK_VFLIP）的入口，默认路径走 mask_axis_rewrite
 fn mask_vflip_rewrite(fs: &str, mask_units: &[u32]) -> (String, usize) {
     mask_axis_rewrite(fs, mask_units, true, false)
 }
@@ -2885,6 +2886,10 @@ struct ParticleInstance {
     /// 见 [`crate::propscript`]）。默认（`WE_SCRIPT_AUDIO` 未设）恒为 `None` ⇒ 发射率仍取静态
     /// `ov.rate` ⇒ 与改动前逐字节相同。打开后每帧调一次 `update` 拿新的发射率乘子。
     rate_script: Option<propscript::NumScript>,
+    /// ★ 子粒子层（`preset.children[]` 的 `static` 型）= 父层在 `particle_systems` 里的下标。
+    /// `Some(i)` ⇒ **父层有存活粒子时**才出顶点（"父粒子存活期间挂子层"）；父层一颗都没有
+    /// （还没到 `starttime` / 被 rate 0 掐掉）时子层不画。`None` = 普通对象层。
+    gate_parent: Option<usize>,
 }
 
 /// 一盏**场景灯**（`objects[]` 里带 `"light"` 的那个对象）—— 渲染侧需要的全部输入。
@@ -4358,6 +4363,214 @@ impl SceneRenderer {
         self.skipped_passes.push(msg);
     }
 
+    /// 建**一路**粒子的渲染资源（父对象层与 `children[]` 的 static 子层共用）：
+    /// 材质 → shader → combos → 贴图/TEX0FORMAT → 精灵四边/拖尾缩放 → batch。
+    ///
+    /// 返回 `(batch, sys, additive, shader_name, tex_name, 精灵帧数, 顶点上限)`；
+    /// `None` = 这层建不起来（调用方跳过，原因已按需打日志）。
+    ///
+    /// ⚠ 这段以前整块写在 `build()` 的粒子循环里；抽出来是为了让子层走**同一套**语义
+    /// （材质 combo / RGBA 通道格式 / 精灵表 / 尺寸量纲任一处分叉都会变成两套行为）。
+    #[allow(clippy::too_many_arguments)]
+    fn build_particle_layer(
+        &mut self,
+        pkg: &we_scene::pkg::Pkg,
+        pkg_bytes: &[u8],
+        assets: &Path,
+        name: &str,
+        preset: particles::ParticlePreset,
+        ov: &particles::InstanceOverride,
+        origin: [f32; 3],
+        sc: [f32; 3],
+        emit_scale: [f32; 2],
+        emit_m3: Option<[f32; 9]>,
+        dir_m3: Option<[f32; 9]>,
+    ) -> Option<(
+        gl_ctx::GlBatch,
+        particles::ParticleSystem,
+        bool,
+        String,
+        String,
+        u32,
+        usize,
+    )> {
+        let pdbg = std::env::var_os("WE_DEBUG_PARTICLES_BUILD").is_some();
+        let particle_legacy = std::env::var("WE_PARTICLE_LEGACY").ok().as_deref() == Some("1");
+        // 材质 → shader + 贴图 + 混合
+        let (shader_name, tex_name, additive, pmat_combos) = match pkg
+            .get(pkg_bytes, &preset.material)
+            .and_then(|b| we_scene::json::from_slice::<shader::MaterialFile>(b).ok())
+            .and_then(|m| m.passes.into_iter().next())
+        {
+            Some(p) => (
+                p.shader,
+                p.textures.first().cloned().unwrap_or_default(),
+                p.blending.as_deref() == Some("additive"),
+                p.combos,
+            ),
+            None => {
+                if pdbg {
+                    let mat = &preset.material;
+                    let in_pkg = pkg.get(pkg_bytes, mat).is_some();
+                    eprintln!("[粒子跳过] {name}：材质 {mat} 取不到（在包里={in_pkg}）");
+                }
+                return None;
+            }
+        };
+        let v_raw = match shader::load_shader(pkg, pkg_bytes, assets, &shader_name, "vert") {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[场景] 粒子 shader 取不到（{shader_name}）：{e}");
+                return None;
+            }
+        };
+        let f_raw = match shader::load_shader(pkg, pkg_bytes, assets, &shader_name, "frag") {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[场景] 粒子 shader 取不到（{shader_name}）：{e}");
+                return None;
+            }
+        };
+        // combo：关掉光照 / 折射 / 抠图 / 雾；精灵表与"厚顶点格式"按需打开
+        // （THICKFORMAT 必须开，`a_TexCoordVec4C1`（速度+寿命）才会存在 ——
+        //  精灵表就是靠它选帧的）
+        let (frames_raw, frame_duration) = Self::sprite_sheet(assets, &tex_name);
+        // 对照开关：强制关掉精灵表（`WE_NO_SPRITESHEET=1`）。用来判定
+        // "64 帧选帧失效导致糊块"，还是"尺寸/贴图坐标"的问题：
+        // 关掉后每个粒子会采样**整张** 1024² 精灵表 ⇒ 应该看到 8×8 的火苗网格。
+        let no_sheet = std::env::var_os("WE_NO_SPRITESHEET").is_some();
+        let frames = if no_sheet { 1 } else { frames_raw };
+        // TEX0FORMAT：喂 WE 的贴图**通道格式码**，shader 里的 `ConvertTexture0Format`
+        // 才会把 rg88/r8 这类"强度掩膜"贴图转成 (r,r,r,g) / (1,1,1,r)。不喂 = 硬边实心块。
+        // 不变量（**本轮根因修复**）：RG88/R8 的通道语义必须**恰好应用一次**。
+        // · `particle_tex0_format` 解析出 8/9 ⇒ **shader 负责**（`_sample.rrrg`），CPU 一个像素都不碰；
+        // · 解析不出（0）⇒ shader 的转换是**恒等映射**，由 CPU 侧 `apply_channel_fmt*` 补上。
+        // 两边同时作用 = 语义**复合**：`(r,r,r,g).rrrg = (r,r,r,1.0)`（改写后的 `.g` 已是 255）
+        // ⇒ alpha 从 `a·g` 塌成 `a` ⇒ 加性项 `rgb·a` 直接放大 `1/ḡ` 倍
+        // ⇒ **实测 4.402 / 4.173 / 5.103（R/G/B）≈ 4.3× 过曝**。
+        // 开关（**默认开**，因为是正语义）：
+        // · `WE_TEX_RGBA_FMT=0` ⇒ **整条语义关掉**（shader 与 CPU 都不动）⇒ 回到"硬边实心块"的
+        // 旧对照行为，用来复现/排除。不设或 `=1` ⇒ 开。
+        // · `WE_PARTICLE_TEX0FORMAT=<n>`（诊断）⇒ 强行覆盖本趟的 TEX0FORMAT。
+        let rgba_fmt_on = std::env::var("WE_TEX_RGBA_FMT").ok().as_deref() != Some("0");
+        let mut tex0_format = if rgba_fmt_on {
+            Self::particle_tex0_format(pkg, pkg_bytes, assets, &tex_name)
+        } else {
+            0
+        };
+        if let Some(v) = std::env::var("WE_PARTICLE_TEX0FORMAT")
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
+            tex0_format = v;
+        }
+        // CPU 侧补位：**只有语义开着、而 shader 这趟不做转换时**才允许改像素
+        // —— 不变量就在这里落地（开着时 shader 与 CPU **必有一个且只有一个**在做事）。
+        // 诊断 `WE_PARTICLE_CPU_FMT=<0|1>`：强行指定。
+        let cpu_fmt = match std::env::var("WE_PARTICLE_CPU_FMT").ok().as_deref() {
+            Some("1") => true,
+            Some("0") => false,
+            _ => rgba_fmt_on && tex0_format == 0,
+        };
+        let mut combos: Vec<(String, i32)> = [
+            ("SPRITESHEET", i32::from(frames > 1)),
+            ("THICKFORMAT", 1),
+            ("TEX0FORMAT", tex0_format),
+            ("LIGHTING", 0),
+            ("REFRACT", 0),
+            ("CUTOUT", 0),
+            ("FOG", 0),
+            ("GS_ENABLED", 0),
+            ("TRAILRENDERER", i32::from(preset.trail().is_some() && !particle_legacy)),
+        ]
+        .iter()
+        .map(|(n, v)| (n.to_string(), *v))
+        .collect();
+        // 粒子材质自己声明的 `passes[].combos`。**并在这张硬编码表之后** ⇒
+        // 材质里写了就赢，没写才用上面的默认值。
+        // 开关 `WE_MAT_COMBOS=1`，默认关。
+        if mat_combos_on() {
+            let n = merge_pass_combos(&mut combos, &pmat_combos, &[&f_raw, &v_raw]);
+            if n > 0 && pdbg {
+                eprintln!("[材质combo] 粒子材质 {} 趟：{} 条 ⇒ {:?}", shader_name, n, combos);
+            }
+        }
+        let (vs, fs) = shader::compose_stages_with(&v_raw, &f_raw, &combos);
+        if let Ok(p) = std::env::var("WE_DUMP_SHADER") {
+            let _ = std::fs::write(format!("{p}.particle.{}.frag", name), &fs);
+        }
+        let tex = self.particle_texture(pkg, pkg_bytes, assets, &tex_name, cpu_fmt);
+        let cols = (frames as f32).sqrt().ceil().max(1.0) as u32;
+        let rows = (frames as f32 / cols as f32).ceil().max(1.0) as u32;
+        let sheet = [
+            1.0 / cols as f32,
+            1.0 / rows as f32,
+            frames as f32,
+            tex.2 as f32 / tex.1.max(1) as f32,
+        ];
+        // ⚠ 必须在 `preset` 被 move 进 `ParticleSystem::new` **之前**算。
+        let rv0 = match preset.trail() {
+            Some([len, maxlen, minlen]) if !particle_legacy => [len, maxlen, minlen, 0.0],
+            _ => [0.0; 4],
+        };
+        // `spritetrail`：顶点 shader 用**速度 + g_RenderVar0** 算 up（不吃尺寸展开的那一套），
+        // 这一趟保持旧口径（size 仍由 GPU 撑开）。
+        let trail_on = preset.trail().is_some() && !particle_legacy;
+        let mut sys = particles::ParticleSystem::new(preset, origin, [sc[0], sc[1]], ov, frames);
+        // ★ 精灵表一圈的秒数（`WE_PARTICLE_FRAME_MODE=loop` 用它推进帧号）。
+        sys.set_frame_duration(frame_duration);
+        // ★ 方向空间：局部方向 → 场景方向的 R·sign(scale)（`WE_PARTICLE_DIR_SPACE=world`）。
+        if let Some(m3) = dir_m3 {
+            sys.set_dir_xform(m3);
+        }
+        // size 量纲：默认按参照实现把 sizerandom 结果 ÷2（`WE_PARTICLE_SIZE_LEGACY=1` 回旧行为）
+        sys.set_half_size(std::env::var("WE_PARTICLE_SIZE_LEGACY").ok().as_deref() != Some("1"));
+        // 精灵四边过**对象缩放**（见 `particles.rs::quad_scale` 的三方依据）。
+        // `WE_PARTICLE_SIZE_SCALE=0` 回旧行为（size 原样，覆盖面积少 `sx·sy` 倍）；
+        // `WE_PARTICLE_SIZE_SCALE=1x` 用缩放 (1,1) 做**自证**：应与旧行为逐像素一致。
+        let size_scale_env = std::env::var("WE_PARTICLE_SIZE_SCALE").ok();
+        if size_scale_env.as_deref() != Some("0") {
+            let s2 = if size_scale_env.as_deref() == Some("1x") {
+                [1.0f32, 1.0f32]
+            } else {
+                [sc[0], sc[1]]
+            };
+            if trail_on {
+                // `spritetrail`：四边的 right/up 来自**速度 + 眼位**
+                //（`particles.rs` 的 `trail_cfg` 分支），同样要过对象缩放。
+                sys.set_trail_scale(s2, tex.2 as f32 / tex.1.max(1) as f32);
+            } else {
+                sys.set_quad_scale(s2, tex.2 as f32 / tex.1.max(1) as f32);
+            }
+        }
+        // ★ 发射点局部偏移的缩放（`WE_PARTICLE_EMITTER_SCALE`；默认 [1,1] = 不乘 sprite scale）
+        sys.set_emitter_scale(emit_scale);
+        // ★ 运动缩放（`WE_PARTICLE_MOTION_SCALE`）：默认 **1 = 新语义** —— 世界位移乘
+        //   |四边形缩放|（见 `particles.rs::ParticleSystem::motion_scale`）。`0` = 旧行为
+        //   （局部速度直接积分），逐字节复现改动前。
+        //   ⚠ 与 `WE_PARTICLE_SIZE_SCALE` 的成套关系：`=0` 时 `set_quad_scale` 根本没被调、
+        //   `=1x` 时传的是 (1,1) ⇒ `motion_scale` 自然也是 1。不会出现"尺寸旧语义、速度新语义"。
+        if std::env::var("WE_PARTICLE_MOTION_SCALE").ok().as_deref() == Some("0") {
+            sys.set_motion_scale([1.0, 1.0]);
+        }
+        if let Some(m3) = emit_m3 {
+            sys.set_emit_xform(m3);
+        }
+        // 批的容量必须与**模拟用的上限**完全一致：模拟是 maxcount × count override，
+        // 而这里以前只用了 maxcount ⇒ 萤火多长一颗就成了 66 > 60 顶点 ⇒ 画不下 ⇒ `Err`
+        // ⇒ 内核把整个渲染器丢掉重建（每 ~22 秒一次，白花 200ms+ 还打断动画）。
+        // 现在直接从模拟器取上限，杜绝两处公式漂移。
+        let maxc = sys.capacity().min(4096);
+        let batch = match self.gl.make_batch(&vs, &fs, tex, maxc, sheet, rv0) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[场景] 粒子程序建不起来（{shader_name}）：{e}");
+                return None;
+            }
+        };
+        Some((batch, sys, additive, shader_name, tex_name, frames, maxc))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build(
         &mut self,
@@ -4630,6 +4843,66 @@ impl SceneRenderer {
         // 也没管 `parent` ⇒ 这类图层的尺寸/角度/位置一直是错的。
         let by_id: std::collections::HashMap<i64, &we_scene::scene::Object> =
             scene.objects.iter().map(|o| (o.id, o)).collect();
+        // ★ 粒子方向空间（`WE_PARTICLE_DIR_SPACE=world`，默认）：把对象**局部**的方向
+        //   向量（emitter 锥、velocityrandom、turbulent 初速、重力以外的力）转到场景系。
+        //   矩阵 = `Rz(a.z)·Ry(a.y)·Rx(a.x) · diag(sign(sx),sign(sy),1)`，角度沿父链**求和**
+        //   （与 `world_of` 折叠口径同源，但**不做那次 y 镜像的 z 反号** —— 粒子顶点走的是
+        //   未镜像的 raw 场景坐标，镜像由投影完成）。
+        //   `local` / `legacy` ⇒ `None`（不过）。
+        let dir_world = !matches!(
+            std::env::var("WE_PARTICLE_DIR_SPACE").ok().as_deref(),
+            Some("local") | Some("legacy")
+        );
+        let dir_m3_of = |obj: &we_scene::scene::Object| -> Option<[f32; 9]> {
+            if !dir_world {
+                return None;
+            }
+            let mut ang = [0.0f32; 3];
+            let mut sg = [1.0f32; 3];
+            let mut cur = Some(obj);
+            let mut guard = 0;
+            while let Some(o) = cur {
+                if guard > 32 {
+                    break;
+                }
+                let a = we_scene::scene::parse_vec3(&o.angles).unwrap_or([0.0; 3]);
+                let s = we_scene::scene::parse_vec3(&o.scale).unwrap_or([1.0; 3]);
+                for i in 0..3 {
+                    ang[i] += a[i];
+                    if s[i] < 0.0 {
+                        sg[i] = -sg[i];
+                    }
+                }
+                cur = o.parent.and_then(|p| by_id.get(&p).copied());
+                guard += 1;
+            }
+            let (sz, cz) = ang[2].sin_cos();
+            let (sy, cy) = ang[1].sin_cos();
+            let (sx, cx) = ang[0].sin_cos();
+            // R = Rz·Ry·Rx（行主序）
+            let rz = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]];
+            let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+            let rx = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
+            let mul = |m: [[f32; 3]; 3], n: [[f32; 3]; 3]| {
+                let mut o = [[0.0f32; 3]; 3];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        o[i][j] = (0..3).map(|k| m[i][k] * n[k][j]).sum();
+                    }
+                }
+                o
+            };
+            let r = mul(rz, mul(ry, rx));
+            if std::env::var_os("WE_DEBUG_DIRM3").is_some() {
+                eprintln!("[dirm3] {} ang={:?} sg={:?}", obj.name, ang, sg);
+            }
+            // 先过 S（含符号），再过 R：列 j 乘 sg[j]
+            Some([
+                r[0][0] * sg[0], r[0][1] * sg[1], r[0][2] * sg[2],
+                r[1][0] * sg[0], r[1][1] * sg[1], r[1][2] * sg[2],
+                r[2][0] * sg[0], r[2][1] * sg[1], r[2][2] * sg[2],
+            ])
+        };
         // 每个对象在列表里的序号（判断图层链接是不是"前向引用"）
         self.obj_order = scene
             .objects
@@ -10000,7 +10273,7 @@ impl SceneRenderer {
                                         }
                                     }
                                     let _ = k;
-                                    for (u, s) in units.iter_mut() {
+                                    for (_u, s) in units.iter_mut() {
                                         if let Src::Tex(i) = *s {
                                             if i == wtex {
                                                 *s = Src::Rt(wrt);
@@ -10230,10 +10503,9 @@ impl SceneRenderer {
             }
         }
         // ── 粒子对象 ──────────────────────────────────────────────────────
-        // `WE_PARTICLE_LEGACY=1`：A/B 开关，把本次新实现的粒子语义整套关掉（详）
-        // `particles.rs::legacy`）。默认 = 新语义。
-        let particle_legacy =
-            std::env::var("WE_PARTICLE_LEGACY").ok().as_deref() == Some("1");
+        // `WE_PARTICLE_LEGACY=1`：A/B 开关，把本轮新实现的粒子语义整套关掉（详见
+        // `particles.rs::legacy()`）。默认 = 新语义。（本变量现在只在 `build_particle_layer`
+        // 里读：材质 combo / 精灵四边 / `spritetrail` 全在那一段。）
         for (p_idx, obj) in scene.objects.iter().enumerate() {
             // ⚠ 以前这里**不认** `WE_SKIP_NAME`（只图层认）⇒ 想二分"哪个粒子对象在作怪"时
             // 逐名排除居然逐位不变（空转）。补上，让跳过对粒子同样生效。
@@ -10301,131 +10573,6 @@ impl SceneRenderer {
                 }
                 continue;
             };
-            // 材质 → shader + 贴图 + 混合
-            let (shader_name, tex_name, additive, pmat_combos) = match pkg
-                .get(pkg_bytes, &preset.material)
-                .and_then(|b| we_scene::json::from_slice::<shader::MaterialFile>(b).ok())
-                .and_then(|m| m.passes.into_iter().next())
-            {
-                Some(p) => (
-                    p.shader,
-                    p.textures.first().cloned().unwrap_or_default(),
-                    p.blending.as_deref() == Some("additive"),
-                    p.combos,
-                ),
-                None => {
-                    if pdbg {
-                        let mat = &preset.material;
-                        let in_pkg = pkg.get(pkg_bytes, mat).is_some();
-                        eprintln!(
-                            "[粒子跳过] {}：材质 {mat} 取不到（在包里={in_pkg}）",
-                            obj.name
-                        );
-                    }
-                    continue;
-                }
-            };
-            let v_raw = match shader::load_shader(pkg, pkg_bytes, assets, &shader_name, "vert") {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("[场景] 粒子 shader 取不到（{shader_name}）：{e}");
-                    continue;
-                }
-            };
-            let f_raw = match shader::load_shader(pkg, pkg_bytes, assets, &shader_name, "frag") {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("[场景] 粒子 shader 取不到（{shader_name}）：{e}");
-                    continue;
-                }
-            };
-            // combo：关掉光照 / 折射 / 抠图 / 雾；精灵表与"厚顶点格式"按需打开
-            // （THICKFORMAT 必须开，`a_TexCoordVec4C1`（速度+寿命）才会存在 ——
-            // 精灵表就是靠它选帧的）
-            let frames_raw = Self::sprite_frames(assets, &tex_name);
-            // 对照开关：强制关掉精灵表（`WE_NO_SPRITESHEET=1`）。用来判定
-            // "64 帧选帧失效导致糊块"，还是"尺寸/贴图坐标"的问题：
-            // 关掉后每个粒子会采样**整张** 1024² 精灵表 ⇒ 应该看到 8×8 的火苗网格。
-            let no_sheet = std::env::var_os("WE_NO_SPRITESHEET").is_some();
-            let frames = if no_sheet { 1 } else { frames_raw };
-            // TEX0FORMAT：喂 WE 的贴图**通道格式码**，shader 里的 `ConvertTexture0Format`
-            // 才会把 rg88/r8 这类"强度掩膜"贴图转成 (r,r,r,g) / (1,1,1,r)。不喂 = 硬边实心块。
-            // 不变量（**本次根因修复**）：RG88/ 的通道语义必须**恰好应用一次**。
-            // · `particle_tex0_format` 解析出 8/9 ⇒ **shader 负责**（`_sample.rrrg`），CPU 一个像素都不碰；
-            // · 解析不出（0）⇒ shader 的转换是**恒等映射**，由 CPU 侧 `apply_channel_fmt*` 补上。
-            // 两边同时作用 = 语义**复合**：`(r,r,r,g).rrrg = (r,r,r,1.0)`（改写后的 `.g` 已是 255）
-            // ⇒ alpha 从 `a·g` 塌成 `a` ⇒ 加性项 `rgb·a` 直接放大 `1/ḡ` 倍
-            // ⇒ **实测 4.402 / 4.173 / 5.103（R/G/B）≈ 4.3× 过曝**（`3704273480` 对象 250
-            // `particle/light/light_shafts_6`；证据 说明）。
-            // 取证：`WE_TEX_RGBA_FMT=1 + WE_PARTICLE_TEX0FORMAT=0`（CPU 改写 + shader 透传）与
-            // 「默认」（shader 单次转换）**逐字节相同** ⇒ 两条路是同一语义的两次实现。
-            // 开关（**默认开**，因为是正语义）：
-            // · `WE_TEX_RGBA_FMT=0` ⇒ **整条语义关掉**（shader 与 CPU 都不动）⇒ 回到"硬边实心块"的
-            // 旧对照行为，用来复现/排除。不设或 `=1` ⇒ 开。
-            // · `WE_PARTICLE_TEX0FORMAT=<n>`（诊断）⇒ 强行覆盖本趟的 TEX0FORMAT。
-            let rgba_fmt_on = std::env::var("WE_TEX_RGBA_FMT").ok().as_deref() != Some("0");
-            let mut tex0_format = if rgba_fmt_on {
-                Self::particle_tex0_format(pkg, pkg_bytes, assets, &tex_name)
-            } else {
-                0
-            };
-            if let Some(v) = std::env::var("WE_PARTICLE_TEX0FORMAT")
-                .ok()
-                .and_then(|s| s.trim().parse::<i32>().ok())
-            {
-                tex0_format = v;
-            }
-            // CPU 侧补位：**只有语义开着、而 shader 这趟不做转换时**才允许改像素
-            // 不变量就在这里落地（开着时 shader 与 CPU **必有一个且只有一个**在做事）。
-            // 诊断 `WE_PARTICLE_CPU_FMT=<0|1>`：强行指定。用它可以在**不重新编译**的情况下
-            // 复现本次的历史故障态（`WE_PARTICLE_TEX0FORMAT=8 WE_PARTICLE_CPU_FMT=1`
-            // = shader 转换 + CPU 改写**同时开** ⇒ 语义复合 ⇒ ×4.3 过曝）。
-            let cpu_fmt = match std::env::var("WE_PARTICLE_CPU_FMT").ok().as_deref() {
-                Some("1") => true,
-                Some("0") => false,
-                _ => rgba_fmt_on && tex0_format == 0,
-            };
-            let mut combos: Vec<(String, i32)> = [
-                ("SPRITESHEET", i32::from(frames > 1)),
-                ("THICKFORMAT", 1),
-                ("TEX0FORMAT", tex0_format),
-                ("LIGHTING", 0),
-                ("REFRACT", 0),
-                ("CUTOUT", 0),
-                ("FOG", 0),
-                ("GS_ENABLED", 0),
-                ("TRAILRENDERER", i32::from(preset.trail().is_some() && !particle_legacy)),
-            ]
-            .iter()
-            .map(|(n, v)| (n.to_string(), *v))
-            .collect();
-            // -1：粒子材质自己声明的 `passes[].combos`（官方 `REFRACT=1` 命中本机
-            // `2080534540`/`2997301801`/`3571777169` 的粒子）。**并在这张硬编码表之后** ⇒
-            // 材质里写了就赢，没写才用上面的默认值（= 审计给的口径"读材质的 combos，
-            // 缺项再退回硬编码默认值"）。开关 `WE_MAT_COMBOS=1`，默认关。
-            if mat_combos_on() {
-                let n = merge_pass_combos(&mut combos, &pmat_combos, &[&f_raw, &v_raw]);
-                if n > 0 && pdbg {
-                    eprintln!("[材质combo] 粒子材质 {} 趟：{} 条 ⇒ {:?}", shader_name, n, combos);
-                }
-            }
-            let (vs, fs) = shader::compose_stages_with(&v_raw, &f_raw, &combos);
-            if let Ok(p) = std::env::var("WE_DUMP_SHADER") {
-                let _ = std::fs::write(format!("{p}.particle.{}.frag", obj.id), &fs);
-            }
-            let tex = self.particle_texture(pkg, pkg_bytes, assets, &tex_name, cpu_fmt);
-            let cols = (frames as f32).sqrt().ceil().max(1.0) as u32;
-            let rows = (frames as f32 / cols as f32).ceil().max(1.0) as u32;
-            let sheet = [
-                1.0 / cols as f32,
-                1.0 / rows as f32,
-                frames as f32,
-                tex.2 as f32 / tex.1.max(1) as f32,
-            ];
-            // 批的容量必须与**模拟用的上限**完全一致：模拟是 maxcount × count override，
-            // 而这里以前只用了 maxcount ⇒ 萤火多长一颗就成了 66 > 60 顶点 ⇒ 画不下 ⇒ `Err`
-            // ⇒ 内核把整个渲染器丢掉重建（每 ~22 秒一次，白花 200ms+ 还打断动画）。
-            // 现在直接从模拟器取上限，杜绝两处公式漂移。
             let ov: particles::InstanceOverride = if std::env::var("WE_PARTICLE_LEGACY")
                 .ok()
                 .as_deref()
@@ -10499,15 +10646,54 @@ impl SceneRenderer {
             // `g_RenderVar0` 下发（顶点 shader 用 `ComputeParticleTrailTangents` 把 quad 沿速度拉长）。
             // 普通 `sprite` → 全 0（那条分支不看它）。组合开关 TRAILRENDERER 已在上面按同一份
             // `preset.trail` 设好，两处不会漂移。
-            // ⚠ 必须在 `preset` 被 move 进 `ParticleSystem::new` **之前**算。
-            let rv0 = match preset.trail() {
-                Some([len, maxlen, minlen]) if !particle_legacy => [len, maxlen, minlen, 0.0],
-                _ => [0.0; 4],
+            // ── 发射器局部偏移的缩放（`WE_PARTICLE_EMITTER_SCALE`）────────────────────
+            // 1（默认）= 新语义：`emitter.origin` 与 `distance*` 展布**不乘**对象的 sprite
+            //   scale（scale 只作用于精灵四边，见 `particles.rs::ParticleSystem::emit_scale`）；
+            // 0 = 旧语义：局部偏移整体乘 `scale`（逐字节复现改动前）；
+            // all = 诊断档：无条件用新语义（不做下面的作用域判断，用于 A/B）。
+            //
+            // 作用域（默认档的硬约束：其余场景必须逐字节不变）：只有「乘 scale 会把发射中心
+            // 推出**父对象包围盒**、而不乘仍在盒内」时才解耦 —— 这里父对象是场景根，
+            // 包围盒 = 画布 `scene_w × scene_h`（唯一有几何定义的父盒）。两个条件都必需：
+            // 只判"出去"会把**故意放在画布外**的发射器（雨从画布上沿落下来）也拖回来。
+            let emit_scale = {
+                let env = std::env::var("WE_PARTICLE_EMITTER_SCALE").ok();
+                // ⚠ 旧语义用的是 `ParticleSystem::new` 里**取过绝对值**的 scale
+                //   （`scale: [scale[0].abs().max(0.001), …]`）⇒ 回退档必须同样取 abs，
+                //   否则负 scale 的对象（本机 `2961776805` 的 Ember id=147，scale.x=-1.62）
+                //   会把展布镜像，像素与改动前不同。
+                let old = [sc[0].abs(), sc[1].abs()];
+                if env.as_deref() == Some("0") {
+                    old
+                } else if env.as_deref() == Some("all") {
+                    [1.0, 1.0]
+                } else {
+                    let eo = preset.first_emitter_origin();
+                    let inside = |x: f32, y: f32| {
+                        x >= 0.0 && x <= scene_w && y >= 0.0 && y <= scene_h
+                    };
+                    let scaled_in = inside(origin[0] + eo[0] * sc[0], origin[1] + eo[1] * sc[1]);
+                    let plain_in = inside(origin[0] + eo[0], origin[1] + eo[1]);
+                    if scaled_in || !plain_in {
+                        old
+                    } else {
+                        [1.0, 1.0]
+                    }
+                }
             };
-            // `spritetrail`：顶点 shader 用**速度 + g_RenderVar0** 算 up（不吃尺寸展开的那一套），
-            // 这一趟保持旧口径（size 仍由 GPU 撑开）。
-            let trail_on = preset.trail().is_some() && !particle_legacy;
-            let mut sys = particles::ParticleSystem::new(preset, origin, [sc[0], sc[1]], &ov, frames);
+            // ★ 建这一路粒子（材质 / shader / combos / 贴图 / batch 全在
+            //   `build_particle_layer` 里；`children[]` 的 static 子层走同一个函数）。
+            //   `children` 必须在 `preset` 被 move 之前拷出来。
+            let child_defs = preset.children.clone();
+            let dir_m3 = dir_m3_of(obj);
+            let (batch, sys, additive, shader_name, tex_name, frames, maxc) =
+                match self.build_particle_layer(
+                    pkg, pkg_bytes, assets, &obj.name, preset, &ov, origin, sc, emit_scale,
+                    emit_m3, dir_m3,
+                ) {
+                    Some(v) => v,
+                    None => continue,
+                };
             // 诊断 `WE_PARTICLE_GEOM=1`：把「配置推出的落点」需要的输入一次性打全
             // （对象 resolve 后的原点/缩放/角度、emitter 的轴向与距离区间、尺寸区间）。
             // 默认关 ⇒ 一行都不执行（逐字节不变）。
@@ -10593,37 +10779,6 @@ impl SceneRenderer {
                     }
                 );
             }
-            // size 量纲：默认按参照实现把 sizerandom 结果 ÷2（`WE_PARTICLE_SIZE_LEGACY=1` 回旧行为）
-            sys.set_half_size(std::env::var("WE_PARTICLE_SIZE_LEGACY").ok().as_deref() != Some("1"));
-            // 精灵四边过**对象缩放**（见 `particles.rs::quad_scale` 的三方依据）。
-            // `WE_PARTICLE_SIZE_SCALE=0` 回旧行为（size 原样，覆盖面积少 `sx·sy` 倍）；
-            // `WE_PARTICLE_SIZE_SCALE=1x` 用缩放 (1,1) 做**自证**：应与旧行为逐像素一致。
-            let size_scale_env = std::env::var("WE_PARTICLE_SIZE_SCALE").ok();
-            if size_scale_env.as_deref() != Some("0") {
-                let s2 = if size_scale_env.as_deref() == Some("1x") {
-                    [1.0f32, 1.0f32]
-                } else {
-                    [sc[0], sc[1]]
-                };
-                if trail_on {
-                    // `spritetrail`：四边的 right/up 来自**速度 + 眼位**
-                    // （`particles.rs` 的 `trail_cfg` 分支），同样要过对象缩放。
-                    sys.set_trail_scale(s2, tex.2 as f32 / tex.1.max(1) as f32);
-                } else {
-                    sys.set_quad_scale(s2, tex.2 as f32 / tex.1.max(1) as f32);
-                }
-            }
-            if let Some(m3) = emit_m3 {
-                sys.set_emit_xform(m3);
-            }
-            let maxc = sys.capacity().min(4096);
-            let batch = match self.gl.make_batch(&vs, &fs, tex, maxc, sheet, rv0) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("[场景] 粒子程序建不起来（{shader_name}）：{e}");
-                    continue;
-                }
-            };
             println!(
                 "  粒子「{}」shader={} 贴图={} 精灵帧={} 上限={} 加法混合={}",
                 obj.name, shader_name, tex_name, frames, maxc, additive
@@ -10636,6 +10791,8 @@ impl SceneRenderer {
             if rate_script.is_some() && std::env::var("WE_SCRIPT_DEBUG").is_ok() {
                 eprintln!("[脚本] 「{}」挂了 instanceoverride.rate 脚本（init={:?}）", obj.name, ov.rate);
             }
+            let insert_at = obj_boundary.get(p_idx).copied().unwrap_or(usize::MAX);
+            let parent_idx = self.particle_systems.len();
             self.particle_systems.push(ParticleInstance {
                 batch,
                 sys,
@@ -10645,8 +10802,103 @@ impl SceneRenderer {
                 rate_script,
                 // 按对象次序插入：`obj_boundary[p_idx]` = 排在它前面的对象产生的趟数。
                 // 没有位置信息（不该发生）⇒ `usize::MAX` = 画在全部趟之后（旧行为）。
-                insert_before: obj_boundary.get(p_idx).copied().unwrap_or(usize::MAX),
+                insert_before: insert_at,
+                gate_parent: None,
             });
+
+            // ── `children[]`：static 子粒子 ────────────────────────────────────
+            // 依据：OWE `SceneParticleObjectParser.cpp:328`（`type` 缺省 `static`）+
+            // `ParticleRuntime.cpp:700` 的 STATIC 分支只建 **1 个实例**，挂在父对象原点、
+            // 按子预设自己的 `rate` 持续发射。`eventspawn`/`eventfollow`/`eventdeath`
+            // （每颗父粒子一个子实例、跟随/死亡释放）**本轮不做** —— 本机唯一一条
+            // `eventfollow` 是 `1689515439`/`1931934283` 的 firefliestrail，本场景（`1195626192`）
+            // 的 `emberglow_small` 没有 `type` 字段 ⇒ static。
+            // 子层与父层共用对象变换（origin/scale/emit 语义），画在同一个 `insert_before`
+            // 位置，但**排在父层之前**（`insert(parent_idx, …)`）⇒ 先画光晕、后画萤火虫，
+            // 火星不会被大光晕洗掉（上一轮的 bug 就是 `push` 排在父层之后 = 盖住萤火虫）。
+            // `gate_parent` 让它在父层没有存活粒子时不画；下标要跟着插入位置一起搬
+            // （子层插在父层前面 ⇒ 父层下标 = `child_slot + 1`）。
+            //
+            // 子层总开关：默认 **开**（`WE_PARTICLE_CHILDREN=0` 才关）。用户要的"发射点
+            // 一团黄色光晕、萤火虫从里面散开"就是 `ember_small → emberglow_small` 这条
+            // static 子层；子层已改为插在父层**之前**（先画光晕、后画萤火），不会再盖住
+            // 萤火虫。关掉它的 A/B 口保留为 `=0`。
+            let children_on = std::env::var("WE_PARTICLE_CHILDREN").ok().as_deref() != Some("0");
+            // 子层插在父层之前的**落点**：每插一个，父层下标 +1 ⇒ `gate_parent` 同步 +1。
+            let mut child_slot = parent_idx;
+            for ch in child_defs.iter() {
+                if !children_on {
+                    break;
+                }
+                if !ch.is_static() {
+                    if pdbg {
+                        eprintln!(
+                            "[粒子子层] {} -> {}：type={} 未实现（只做 static）",
+                            obj.name, ch.name, ch.r#type
+                        );
+                    }
+                    continue;
+                }
+                let Some(cb) = pkg.get(pkg_bytes, &ch.name) else {
+                    if pdbg {
+                        eprintln!("[粒子子层] {} -> {}：包里找不到子预设", obj.name, ch.name);
+                    }
+                    continue;
+                };
+                let Ok(cpreset) = we_scene::json::from_slice::<particles::ParticlePreset>(cb) else {
+                    if pdbg {
+                        eprintln!("[粒子子层] {} -> {}：子预设解析失败", obj.name, ch.name);
+                    }
+                    continue;
+                };
+                // 子层没有自己的 `instanceoverride`（它不在 scene.json 的对象表里）。
+                let cov = particles::InstanceOverride::default();
+                let cname = format!("{}·{}", obj.name, ch.name.rsplit('/').next().unwrap_or(""));
+                // 子层与父层同一对象变换；`emit_m3` 不传（父层的 angles 旋转是 opt-in 诊断档，
+                // 子层跟随父层的**发射语义**即可 —— 本场景 angles=0，两者等价）。
+                match self.build_particle_layer(
+                    pkg,
+                    pkg_bytes,
+                    assets,
+                    &cname,
+                    cpreset,
+                    &cov,
+                    origin,
+                    sc,
+                    emit_scale,
+                    None,
+                    dir_m3,
+                ) {
+                    Some((cbatch, csys, cadditive, cshader, ctex, cframes, cmaxc)) => {
+                        println!(
+                            "  粒子子层「{}」⊂「{}」shader={} 贴图={} 精灵帧={} 上限={} 加法混合={}",
+                            cname, obj.name, cshader, ctex, cframes, cmaxc, cadditive
+                        );
+                        // ★ 插在父层**之前**（同一 `insert_before` 边界内，列表次序 = 绘制次序）。
+                        //   `gate_parent` 指向插完之后父层的新下标 `child_slot + 1`。
+                        let gate = child_slot + 1;
+                        self.particle_systems.insert(
+                            child_slot,
+                            ParticleInstance {
+                                batch: cbatch,
+                                sys: csys,
+                                verts: Vec::new(),
+                                additive: cadditive,
+                                name: cname,
+                                rate_script: None,
+                                insert_before: insert_at,
+                                gate_parent: Some(gate),
+                            },
+                        );
+                        child_slot += 1;
+                    }
+                    None => {
+                        if pdbg {
+                            eprintln!("[粒子子层] {} -> {}：建不起来，跳过", obj.name, ch.name);
+                        }
+                    }
+                }
+            }
         }
         // ── Glow：全屏"大半径暖色辉光"（`WE_GLOW=1`，**默认关**）──────────────
         // 见文件上方 `GlowCfg`：不是阈值泛光，而是"低阈值 + 暖色加权 + 大半径"的辉光，
@@ -10900,25 +11152,30 @@ impl SceneRenderer {
         Ok(())
     }
 
-    /// 精灵表的帧数（读 `.tex-json` 旁注；没有就 1）
-    fn sprite_frames(assets: &Path, tex_name: &str) -> u32 {
+    /// `.tex-json` 的精灵表描述：`(帧数, 一圈的秒数)`。
+    /// `duration` 是 `spritesheetsequences[0].duration`（**整张序列一圈的秒数**），
+    /// `WE_PARTICLE_FRAME_MODE=loop`（默认）用它推进帧号；缺省 0 ⇒ 退回寿命口径。
+    fn sprite_sheet(assets: &Path, tex_name: &str) -> (u32, f32) {
         let p = assets
             .join("materials")
             .join(format!("{tex_name}.tex-json"));
         if let Ok(t) = std::fs::read_to_string(&p) {
             if let Ok(v) = we_scene::json::from_slice::<serde_json::Value>(t.as_bytes()) {
-                if let Some(f) = v
+                if let Some(s) = v
                     .get("spritesheetsequences")
                     .and_then(|s| s.as_array())
                     .and_then(|a| a.first())
-                    .and_then(|s| s.get("frames"))
-                    .and_then(|f| f.as_u64())
                 {
-                    return f as u32;
+                    let frames = s.get("frames").and_then(|f| f.as_u64()).unwrap_or(1) as u32;
+                    let duration = s
+                        .get("duration")
+                        .and_then(|d| d.as_f64())
+                        .unwrap_or(0.0) as f32;
+                    return (frames.max(1), duration.max(0.0));
                 }
             }
         }
-        1
+        (1, 0.0)
     }
 
     /// `.tex-json` 旁注里的 `format` → WE 的 `FORMAT_*` 枚举（见 `assets/shaders/common_fragment.h`）。
@@ -13582,6 +13839,12 @@ impl SceneRenderer {
         // 每个系统的顶点（顺序与 `self.particle_systems` 一致）；插序点跟着一起取出来。
         let mut pvbuf: Vec<Vec<[f32; gl_ctx::PARTICLE_FLOATS]>> =
             Vec::with_capacity(self.particle_systems.len());
+        // 子层门控用的父层存活数：在**本帧推进之前**取（父层这一帧可能刚好生成/刚好死光）。
+        let alive_before: Vec<usize> = self
+            .particle_systems
+            .iter()
+            .map(|i| i.sys.count())
+            .collect();
         for inst in self.particle_systems.iter_mut() {
             // 场景属性脚本驱动的发射率（`WE_SCRIPT_AUDIO=1`；默认关时 `rate_script` 为 None
             // ⇒ 一行都不执行）。脚本读的是**本帧**的 16 段频谱（`audio::spectrum`，与
@@ -13666,6 +13929,14 @@ impl SceneRenderer {
                 inst.verts.clear();
                 pvbuf.push(Vec::new());
                 continue;
+            }
+            // ★ 子层门控：父层这帧没有存活粒子 ⇒ 子层不画（"父粒子存活期间挂子层"）。
+            if let Some(g) = inst.gate_parent {
+                if alive_before.get(g).copied().unwrap_or(0) == 0 {
+                    inst.verts.clear();
+                    pvbuf.push(Vec::new());
+                    continue;
+                }
             }
             inst.verts.clear();
             inst.sys.build(&mut inst.verts);
@@ -15741,6 +16012,7 @@ fn readback_into(src: &mut [u8], dst: &mut [u8], w: u32, h: u32, swizzle: bool) 
 
 /// 自动判定阈值：网格几何与"那张四边形"的偏差超过它，才切到网格路径（见 [`mesh_geometry_dev`]）。
 /// 实测双峰（≈0 群 vs ≥0.277 群），0.15 落在空档里。
+#[allow(dead_code)] // 自动判定的参考阈值；当前门限写在 mesh_geometry_dev 的调用点
 const MESH_MIN_DEV: f32 = 0.15;
 
 /// 网格几何相对“那张四边形”的偏差（归一化 = 对象尺寸的比例）。**自动判定的依据**。
@@ -17234,6 +17506,7 @@ struct FuseTpl {
     /// 烘焙改写**之前**的槽位表（只用来知道"这趟有哪些槽"，实际采样源取 Pass.units）
     units: Vec<(u32, Src)>,
     scalars: Vec<(String, Value)>,
+    #[allow(dead_code)] // 诊断/日志用；融合本身不需要对象 id
     obj: i64,
     /// 本趟之前插入的烘焙趟：(烘焙趟下标, 原池 RT, 槽)
     bakes: Vec<(usize, usize, u32)>,
@@ -17416,7 +17689,7 @@ impl SceneRenderer {
         // 实测：亮度 122 → 0，WE_FUSE_IDENTITY=1 也全黑（不是 shader 语义，是没画到画布上）。
         // 判据只看几何字段（不看 layer id / 名字）：整段必须同为卡片（同一 half）或同为单位四边形；
         // 自定义四边形 / 索引网格（shape 收尾趟、puppet 网格）一律拒绝。
-        let mut fused_half: Option<[f32; 2]> = self.passes[run[0]].layer.card_half;
+        let fused_half: Option<[f32; 2]> = self.passes[run[0]].layer.card_half;
         for &pi in run.iter() {
             let l = &self.passes[pi].layer;
             if l.custom_quad {
