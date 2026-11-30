@@ -244,10 +244,8 @@ fn main() {
                 f32::INFINITY,
                 f32::NEG_INFINITY,
             );
-            let mut nf = 0usize;
             for p in &asm {
                 if p.iter().all(|x| x.is_finite()) {
-                    nf += 1;
                     mnx = mnx.min(p[0]);
                     mxx = mxx.max(p[0]);
                     mny = mny.min(p[1]);
@@ -569,7 +567,7 @@ fn main() {
         }
         // `--layerrot`：逐骨逐层打印旋转贡献（采样角 / 单层增量角 / 累加角）
         if !rot_dump.is_empty() {
-            let layers: Vec<PoseLayer> = obj
+            let _layers: Vec<PoseLayer> = obj
                 .animation_layers
                 .iter()
                 .filter(|l| l.visible && l.blend_weight() > 0.0)

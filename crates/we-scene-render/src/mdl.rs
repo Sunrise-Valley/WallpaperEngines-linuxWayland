@@ -75,6 +75,7 @@ impl PuppetMesh {
 
 const MARKER_SIZE: usize = 9;
 const VERTEX_STRIDE: usize = 80;
+#[allow(dead_code)] // 布局文档用；当前解析按 stride 直接取
 const UV_OFFSET: usize = 72;
 const BLEND_OFFSET: usize = 40;
 const WEIGHT_OFFSET: usize = 56;
