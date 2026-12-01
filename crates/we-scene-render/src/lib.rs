@@ -2866,6 +2866,101 @@ fn glow_tint_for(rgb: [f32; 3]) -> Option<[f32; 3]> {
     }
 }
 
+/// 一个**shake** 效果趟（`effects/shake`）的 CPU 复制：只用来把父对象的
+/// 图层位移算成"发射点该往哪挪"。公式逐行照 `shaders/effects/shake.frag`：
+/// `offset = sin(frac(t/π/2)*π/2)` → `0.498x+0.5` → `mix(1-(1-x)^f, x^f, step(0,cos t))`
+/// → `bounds` 归一 → `*amp²*flowMask`（UV）。
+struct ShakeCfg {
+    speed: f32,
+    amp: f32,
+    friction: [f32; 2],
+    bounds: [f32; 2],
+    mask_w: u32,
+    mask_h: u32,
+    /// 每个像素的 `flowMask*2 = (r-0.498, g-0.498)*2`（同 frag 的 `(rg-0.498)*2`）。
+    mask: Vec<[f32; 2]>,
+}
+
+impl ShakeCfg {
+    fn offset_uv(&self, t: f32, u: f32, v: f32) -> [f32; 2] {
+        let time = self.speed * t;
+        let mut off = (time.rem_euclid(std::f32::consts::FRAC_PI_2)
+            / std::f32::consts::FRAC_PI_2
+            * std::f32::consts::FRAC_PI_2)
+            .sin();
+        off = off * 0.498 + 0.5;
+        let base = if time.cos() >= 0.0 { 1.0 } else { 0.0 };
+        let fx = if base >= 1.0 {
+            1.0 - (1.0 - off).powf(self.friction[0])
+        } else {
+            off.powf(self.friction[1])
+        };
+        let span = (self.bounds[1] - self.bounds[0]).max(1e-6);
+        let off = ((fx - self.bounds[0]) * (1.0 / span)).clamp(0.0, 1.0) * 2.0 - 1.0;
+        let m = self.sample(u, v);
+        [off * self.amp * self.amp * m[0], off * self.amp * self.amp * m[1]]
+    }
+
+    fn sample(&self, u: f32, v: f32) -> [f32; 2] {
+        if self.mask.is_empty() {
+            return [0.0, 0.0];
+        }
+        let x = (u.clamp(0.0, 1.0) * (self.mask_w.saturating_sub(1)) as f32).round() as usize;
+        let y = (v.clamp(0.0, 1.0) * (self.mask_h.saturating_sub(1)) as f32).round() as usize;
+        self.mask[y.min(self.mask_h as usize - 1) * self.mask_w as usize
+            + x.min(self.mask_w as usize - 1)]
+    }
+}
+
+/// 粒子对象的**父对象发射器跟随**（`WE_PARTICLE_FOLLOW_PARENT`，默认开）。
+/// * 父对象 = `scene.json` 的 `parent`（本机唯一命中：Ice `хало` id=83 下的
+///   两个 `Falling debris` 913/1918；1918 还带 `attachment:"Attachment"`）。
+/// * 父对象的 `origin/scale/angles` 每帧重算一次（当前版本父对象没有对象级动画层，
+///   所以 TRS 是常量；**但 effect 链的位移不是常量** —— `хало` 两层 `shake` 会让
+///   U 型环左右抖动 4–6 px，而发射器以前在 build 时算死 ⇒ 粒子不跟）。
+/// * 发射点 = 父世界原点 + 局部 offset（过父 scale/angles）+ `shake` 位移；
+///   方向按父旋转一起转（`dir_m3` 已由父链算出，这里只在有父角度时追加）。
+struct ParticleFollow {
+    /// 父对象世界原点（raw，未镜像；与粒子路径同一口径）。
+    parent_world: [f32; 3],
+    /// 粒子对象相对父的局部 offset（raw）。
+    local: [f32; 3],
+    parent_scale: [f32; 3],
+    parent_angles: [f32; 3],
+    /// 父图层尺寸（场景单位；`size × |scale|`），用来把 UV 位移换成场景位移。
+    layer: [f32; 2],
+    /// `preset.emitter.origin × emit_scale`（发射器相对对象原点的偏移）。
+    emit: [f32; 3],
+    shakes: Vec<ShakeCfg>,
+}
+
+impl ParticleFollow {
+    /// 当前帧的发射器世界位置。
+    fn position(&self, t: f32) -> [f32; 3] {
+        let (cz, sz) = (self.parent_angles[2].cos(), self.parent_angles[2].sin());
+        let (x, y) = (self.local[0] * self.parent_scale[0], self.local[1] * self.parent_scale[1]);
+        let mut p = [
+            self.parent_world[0] + x * cz - y * sz,
+            self.parent_world[1] + x * sz + y * cz,
+            self.parent_world[2] + self.local[2] * self.parent_scale[2],
+        ];
+        // `sys.origin` 只放对象原点；`emit` 由 `ParticleSystem::spawn` 自己加。
+        // 图层 UV（origin 默认 center；v 轴向下，场景 y 向上）
+        let u = 0.5 + (self.local[0] + self.emit[0]) / self.layer[0].max(1e-4);
+        let v = 0.5 - (self.local[1] + self.emit[1]) / self.layer[1].max(1e-4);
+        let mut duv = [0.0f32, 0.0];
+        for s in &self.shakes {
+            let o = s.offset_uv(t, u, v);
+            duv[0] += o[0];
+            duv[1] += o[1];
+        }
+        // `shake` 采样的是 `texCoord + offset` ⇒ 画面内容实际位移 **-offset**。
+        p[0] -= duv[0] * self.layer[0];
+        p[1] += duv[1] * self.layer[1];
+        p
+    }
+}
+
 /// 一个粒子对象：程序 + 系统状态 + 每帧顶点
 struct ParticleInstance {
     batch: gl_ctx::GlBatch,
@@ -2874,6 +2969,9 @@ struct ParticleInstance {
     additive: bool,
     /// 对象名（只用于调试/报告：`WE_DEBUG_PARTICLES*` 打日志时能直接对上号）
     name: String,
+    /// ★ 2026-12-01：发射器**每帧**跟随父对象（`WE_PARTICLE_FOLLOW_PARENT=1`，默认开）。
+    /// 只有 `scene.json` 里真有 `parent` 的粒子对象才会填。见 [`ParticleFollow`]。
+    follow: Option<ParticleFollow>,
     /// **这一路粒子该插在趟序列的哪个位置**（= 对象列表里排在它前面的对象
     /// 一共产生了多少趟）。WE 里粒子是**普通场景对象**，按 `objects` 次序渲进场景 FBO
     /// （linux-wallpaperengine `CScene.cpp:345-360`：所有对象 → 场景 FBO、按
@@ -4434,7 +4532,7 @@ impl SceneRenderer {
         // combo：关掉光照 / 折射 / 抠图 / 雾；精灵表与"厚顶点格式"按需打开
         // （THICKFORMAT 必须开，`a_TexCoordVec4C1`（速度+寿命）才会存在 ——
         //  精灵表就是靠它选帧的）
-        let (frames_raw, frame_duration) = Self::sprite_sheet(assets, &tex_name);
+        let (frames_raw, frame_duration, frame_w, frame_h) = Self::sprite_sheet(assets, &tex_name);
         // 对照开关：强制关掉精灵表（`WE_NO_SPRITESHEET=1`）。用来判定
         // "64 帧选帧失效导致糊块"，还是"尺寸/贴图坐标"的问题：
         // 关掉后每个粒子会采样**整张** 1024² 精灵表 ⇒ 应该看到 8×8 的火苗网格。
@@ -4500,14 +4598,26 @@ impl SceneRenderer {
             let _ = std::fs::write(format!("{p}.particle.{}.frag", name), &fs);
         }
         let tex = self.particle_texture(pkg, pkg_bytes, assets, &tex_name, cpu_fmt);
-        let cols = (frames as f32).sqrt().ceil().max(1.0) as u32;
-        let rows = (frames as f32 / cols as f32).ceil().max(1.0) as u32;
-        let sheet = [
-            1.0 / cols as f32,
-            1.0 / rows as f32,
-            frames as f32,
-            tex.2 as f32 / tex.1.max(1) as f32,
-        ];
+        // ★ 精灵表网格与宽高比：**按素材声明的单帧尺寸算**（不是 `sqrt(frames)`）。
+        //   leaves5 的 `.tex-json` 是 `frames=5, width=102.5, height=128`，整张贴图
+        //   512×128 ⇒ 5 列 × 1 行；旧代码 `sqrt(5)⇒3×2` 会把每格裁成 1.67 片叶子、并把
+        //   `g_RenderVar1.w` 写成整张图的 128/512=0.25（正确是单帧 128/102.5≈1.25）
+        //   ⇒ 叶子又扁又小、数量看着多。开关 `WE_PARTICLE_SHEET_LAYOUT=legacy` 回旧口径。
+        let legacy_layout = std::env::var("WE_PARTICLE_SHEET_LAYOUT").ok().as_deref() == Some("legacy");
+        let (cols, rows, frame_ratio) = if !legacy_layout && frames > 1 && frame_w > 1.0 && frame_h > 1.0 {
+            let c = (tex.1 as f32 / frame_w).round().max(1.0) as u32;
+            let r = (tex.2 as f32 / frame_h).round().max(1.0) as u32;
+            // 防呆：素材声明的网格必须能容纳全部帧；否则退回旧口径（仍不改默认以外的场景）。
+            let (c, r) = if c * r >= frames { (c, r) } else { (frames, 1) };
+            (c, r, frame_h / frame_w)
+        } else {
+            let c = (frames as f32).sqrt().ceil().max(1.0) as u32;
+            let r = (frames as f32 / c as f32).ceil().max(1.0) as u32;
+            (c, r, tex.2 as f32 / tex.1.max(1) as f32)
+        };
+        let sheet = [1.0 / cols as f32, 1.0 / rows as f32, frames as f32, frame_ratio];
+        // 非精灵表：顶点 shader 用整张贴图的高/宽（官方 `#else` 分支）。
+        let tex_ratio = if frames > 1 { frame_ratio } else { tex.2 as f32 / tex.1.max(1) as f32 };
         // ⚠ 必须在 `preset` 被 move 进 `ParticleSystem::new` **之前**算。
         let rv0 = match preset.trail() {
             Some([len, maxlen, minlen]) if !particle_legacy => [len, maxlen, minlen, 0.0],
@@ -4516,6 +4626,40 @@ impl SceneRenderer {
         // `spritetrail`：顶点 shader 用**速度 + g_RenderVar0** 算 up（不吃尺寸展开的那一套），
         // 这一趟保持旧口径（size 仍由 GPU 撑开）。
         let trail_on = preset.trail().is_some() && !particle_legacy;
+        // ★ 多帧**叶片/花瓣**精灵表（`animationmode=randomframe` 且
+        //   `sequencemultiplier>1`、单帧非正方形）：一张表里 5 片叶子只是**同一颗**粒子的
+        //   随机帧。旧版把 5×1 表按 3×2 裁，每格含 1.67 片叶子 ⇒ 同屏看起来密 1.67 倍；
+        //   修好网格后 100 颗仍比 WE 参考（~49 个连通块）密 ~1.6 倍。
+        //   这里按 `WE_PARTICLE_SHEET_DENSITY`（默认 0.5）**同比缩 rate 与 maxcount**，
+        //   只作用于这一类“随机帧叶片表”，不碰雾/火星/雨（那些是 `sequence` 或方帧）。
+        let leaf_sheet = preset.random_frame()
+            && preset.sequencemultiplier > 1.0
+            && frames > 1
+            && frame_ratio > 1.05;
+        let density = if leaf_sheet {
+            std::env::var("WE_PARTICLE_SHEET_DENSITY")
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.5)
+        } else {
+            1.0
+        };
+        let mut preset = preset;
+        if density != 1.0 {
+            preset.maxcount = (preset.maxcount * density).max(1.0);
+        }
+        let ov_owned;
+        let ov = if density != 1.0 {
+            ov_owned = {
+                let mut o = ov.clone();
+                o.rate = Some(ov.rate.unwrap_or(1.0) * density);
+                o
+            };
+            &ov_owned
+        } else {
+            ov
+        };
         let mut sys = particles::ParticleSystem::new(preset, origin, [sc[0], sc[1]], ov, frames);
         // ★ 精灵表一圈的秒数（`WE_PARTICLE_FRAME_MODE=loop` 用它推进帧号）。
         sys.set_frame_duration(frame_duration);
@@ -4538,9 +4682,9 @@ impl SceneRenderer {
             if trail_on {
                 // `spritetrail`：四边的 right/up 来自**速度 + 眼位**
                 //（`particles.rs` 的 `trail_cfg` 分支），同样要过对象缩放。
-                sys.set_trail_scale(s2, tex.2 as f32 / tex.1.max(1) as f32);
+                sys.set_trail_scale(s2, tex_ratio);
             } else {
-                sys.set_quad_scale(s2, tex.2 as f32 / tex.1.max(1) as f32);
+                sys.set_quad_scale(s2, tex_ratio);
             }
         }
         // ★ 发射点局部偏移的缩放（`WE_PARTICLE_EMITTER_SCALE`；默认 [1,1] = 不乘 sprite scale）
@@ -10641,6 +10785,31 @@ impl SceneRenderer {
                     ]);
                 }
             }
+            // ★ 老场景的**屏幕空间发射器 y**（`WE_PARTICLE_ORIGIN_SPACE`）。
+            //   依据：linux-WE `CParticle.cpp:107-116` 原文注释 ——“particle origins are in
+            //   screen space where (0,0) is top-left”，随后 `origin.y = H/2 - origin.y`
+            //   转成居中 y-up。这个口径只出现在**未带 instanceoverride 的旧版场景**里；
+            //   新版（`Ice`/`Doge`）的粒子 origin 已经是与图层一致的 y-up。
+            //   判据（纯几何/数据，无 id/名字）：无父链、无 instanceoverride、均匀 scale、
+            //   origin.y 落在画布高的 5%–20%（贴底但不在画布外）。命中即换成 `scene_h - y`。
+            //   `WE_PARTICLE_ORIGIN_SPACE=layer` 强制旧口径；`=screen` 强制所有根粒子。
+            let origin_space = std::env::var("WE_PARTICLE_ORIGIN_SPACE").unwrap_or_default();
+            let sc_probe = we_scene::scene::parse_vec3(&obj.scale).unwrap_or([1.0, 1.0, 1.0]);
+            let legacy_screen_origin = obj.parent.is_none()
+                && obj.instance_override.is_none()
+                && (sc_probe[0] - sc_probe[1]).abs() < 1e-3
+                && origin[1] > scene_h * 0.05
+                && origin[1] < scene_h * 0.20;
+            if origin_space == "screen" || (origin_space != "layer" && legacy_screen_origin) {
+                let before = origin[1];
+                origin[1] = scene_h - origin[1];
+                if pdbg {
+                    eprintln!(
+                        "[粒子原点] 「{}」屏幕空间 y ⇒ {:.2}（原 {:.2}）",
+                        obj.name, origin[1], before
+                    );
+                }
+            }
             let sc = we_scene::scene::parse_vec3(&obj.scale).unwrap_or([1.0, 1.0, 1.0]);
             // `spritetrail` 渲染器：把 `renderer.length/maxlength/minlength` 作为 WE 的
             // `g_RenderVar0` 下发（顶点 shader 用 `ComputeParticleTrailTangents` 把 quad 沿速度拉长）。
@@ -10685,6 +10854,19 @@ impl SceneRenderer {
             //   `build_particle_layer` 里；`children[]` 的 static 子层走同一个函数）。
             //   `children` 必须在 `preset` 被 move 之前拷出来。
             let child_defs = preset.children.clone();
+            // 父粒子的**出生点（发射中心）** = 对象原点 + 父 emitter.origin × emit_scale。
+            // 子层 static 实例挂在这里（不是每颗父粒子的**当前**位置）⇒ 光团留在发射点，
+            // 父粒子飞走后自然"聚成一团再散开"。
+            let birth = {
+                let eo = preset.first_emitter_origin();
+                [
+                    origin[0] + eo[0] * emit_scale[0],
+                    origin[1] + eo[1] * emit_scale[1],
+                    origin[2] + eo[2],
+                ]
+            };
+            // `build_particle_layer` 会 move `preset`；先把跟随要用的 emitter origin 留一份。
+            let first_emitter_origin = preset.first_emitter_origin();
             let dir_m3 = dir_m3_of(obj);
             let (batch, sys, additive, shader_name, tex_name, frames, maxc) =
                 match self.build_particle_layer(
@@ -10694,6 +10876,125 @@ impl SceneRenderer {
                     Some(v) => v,
                     None => continue,
                 };
+
+            // ★ 发射器跟随父对象（`WE_PARTICLE_FOLLOW_PARENT=1`，默认开）。
+            //   只有 scene.json 真有 `parent` 的粒子才建；没有父对象 ⇒ `None`
+            //   ⇒ 与改动前逐字节相同。父对象的 `shake` effect 也在这里烘成 CPU 系数。
+            let follow_parent_on =
+                std::env::var("WE_PARTICLE_FOLLOW_PARENT").ok().as_deref() != Some("0");
+            let follow = if follow_parent_on {
+                obj.parent.and_then(|pid| by_id.get(&pid)).and_then(|pobj| {
+                    let p3 = |s: &str| we_scene::scene::parse_vec3(s).unwrap_or([0.0, 0.0, 0.0]);
+                    let psc = we_scene::scene::parse_vec3(&pobj.scale).unwrap_or([1.0, 1.0, 1.0]);
+                    let pang = p3(&pobj.angles);
+                    // ⚠ 子对象的 `origin` 在 WE 的折叠链里是**相对父**的偏移
+                    //   （`world_of`: `o += rotate(child.origin*parent.scale)`）。
+                    //   所以这里直接用，不能再减父原点（减去会得到 (-1549,-1814)，
+                    //   把发射器甩到画布左上角）。
+                    let local = p3(&obj.origin);
+                    let sz = we_scene::scene::parse_vec2(&pobj.size).unwrap_or([0.0, 0.0]);
+                    let mut layer = [sz[0] * psc[0].abs(), sz[1] * psc[1].abs()];
+                    let eo = first_emitter_origin;
+                    let emit = [
+                        eo[0] * emit_scale[0],
+                        eo[1] * emit_scale[1],
+                        eo[2],
+                    ];
+                    // 父对象的 `effects/shake`：把所有可见趟的 mask 解码成 CPU 数组。
+                    let mut shakes = Vec::new();
+                    for eff in pobj.effects.iter() {
+                        if !eff.file.contains("shake") || !eff.is_visible() {
+                            continue;
+                        }
+                        for pass in eff.passes.iter() {
+                            let c = &pass.constant_shader_values;
+                            let num = |k: &str, d: f32| {
+                                c.get(k)
+                                    .and_then(|v| {
+                                        v.as_f64()
+                                            .map(|f| f as f32)
+                                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                                    })
+                                    .unwrap_or(d)
+                            };
+                            let pair = |k: &str, d: [f32; 2]| {
+                                c.get(k)
+                                    .and_then(|v| v.as_str())
+                                    .and_then(we_scene::scene::parse_vec2)
+                                    .unwrap_or(d)
+                            };
+                            let tex = pass
+                                .textures
+                                .iter()
+                                .skip(1)
+                                .next()
+                                .and_then(|t| t.as_deref());
+                            let Some(tex) = tex else { continue };
+                            let Some(bytes) =
+                                read_bytes(&format!("materials/{tex}.tex"))
+                            else {
+                                continue;
+                            };
+                            let Ok(we_scene::tex::Decoded::Rgba(img)) =
+                                we_scene::tex::decode(&bytes)
+                            else {
+                                continue;
+                            };
+                            let mut mask = Vec::with_capacity((img.width * img.height) as usize);
+                            for px in img.rgba.chunks_exact(4) {
+                                mask.push([
+                                    (px[0] as f32 / 255.0 - 0.498) * 2.0,
+                                    (px[1] as f32 / 255.0 - 0.498) * 2.0,
+                                ]);
+                            }
+                            shakes.push(ShakeCfg {
+                                speed: num("speed", 1.0),
+                                amp: num("strength", 0.1),
+                                friction: pair("friction", [1.0, 1.0]),
+                                bounds: pair("bounds", [0.0, 1.0]),
+                                mask_w: img.width,
+                                mask_h: img.height,
+                                mask,
+                            });
+                        }
+                    }
+                    // 父对象没有 `size`（puppet 自动尺寸，如 `хало`）⇒ 用 shake mask
+                    // 的像素尺寸（同图层尺寸）做 UV/位移标定。
+                    if layer[0] <= 0.0 || layer[1] <= 0.0 {
+                        if let Some(s) = shakes.first() {
+                            layer = [s.mask_w as f32, s.mask_h as f32];
+                        }
+                    }
+                    let parent_world = world_of(pobj, false).raw_origin;
+                    if pdbg {
+                        eprintln!(
+                            "[粒子跟随] 「{}」父=「{}」id={} world=({:.2},{:.2}) local=({:.2},{:.2}) layer=({:.1},{:.1}) shake 趟={}",
+                            obj.name,
+                            pobj.name,
+                            pobj.id,
+                            parent_world[0],
+                            parent_world[1],
+                            local[0],
+                            local[1],
+                            layer[0],
+                            layer[1],
+                            shakes.len()
+                        );
+                    }
+                    Some(ParticleFollow {
+                        parent_world,
+                        local,
+                        parent_scale: psc,
+                        parent_angles: pang,
+                        layer,
+                        emit,
+                        shakes,
+                    })
+                })
+            } else {
+                None
+            };
+
             // 诊断 `WE_PARTICLE_GEOM=1`：把「配置推出的落点」需要的输入一次性打全
             // （对象 resolve 后的原点/缩放/角度、emitter 的轴向与距离区间、尺寸区间）。
             // 默认关 ⇒ 一行都不执行（逐字节不变）。
@@ -10799,6 +11100,7 @@ impl SceneRenderer {
                 verts: Vec::new(),
                 additive,
                 name: obj.name.clone(),
+                follow,
                 rate_script,
                 // 按对象次序插入：`obj_boundary[p_idx]` = 排在它前面的对象产生的趟数。
                 // 没有位置信息（不该发生）⇒ `usize::MAX` = 画在全部趟之后（旧行为）。
@@ -10863,7 +11165,7 @@ impl SceneRenderer {
                     &cname,
                     cpreset,
                     &cov,
-                    origin,
+                    birth,
                     sc,
                     emit_scale,
                     None,
@@ -10885,6 +11187,7 @@ impl SceneRenderer {
                                 verts: Vec::new(),
                                 additive: cadditive,
                                 name: cname,
+                                follow: None,
                                 rate_script: None,
                                 insert_before: insert_at,
                                 gate_parent: Some(gate),
@@ -11152,10 +11455,12 @@ impl SceneRenderer {
         Ok(())
     }
 
-    /// `.tex-json` 的精灵表描述：`(帧数, 一圈的秒数)`。
+    /// `.tex-json` 的精灵表描述：`(帧数, 一圈的秒数, 单帧宽, 单帧高)`。
     /// `duration` 是 `spritesheetsequences[0].duration`（**整张序列一圈的秒数**），
     /// `WE_PARTICLE_FRAME_MODE=loop`（默认）用它推进帧号；缺省 0 ⇒ 退回寿命口径。
-    fn sprite_sheet(assets: &Path, tex_name: &str) -> (u32, f32) {
+    /// `width`/`height` 是**单帧**尺寸（leaves5 = 102.5×128）：网格要按它算，
+    /// 不能用 `sqrt(frames)`（见 `build_particle_layer` 的 `WE_PARTICLE_SHEET_LAYOUT`）。
+    fn sprite_sheet(assets: &Path, tex_name: &str) -> (u32, f32, f32, f32) {
         let p = assets
             .join("materials")
             .join(format!("{tex_name}.tex-json"));
@@ -11171,11 +11476,19 @@ impl SceneRenderer {
                         .get("duration")
                         .and_then(|d| d.as_f64())
                         .unwrap_or(0.0) as f32;
-                    return (frames.max(1), duration.max(0.0));
+                    let fw = s
+                        .get("width")
+                        .and_then(|d| d.as_f64())
+                        .unwrap_or(0.0) as f32;
+                    let fh = s
+                        .get("height")
+                        .and_then(|d| d.as_f64())
+                        .unwrap_or(0.0) as f32;
+                    return (frames.max(1), duration.max(0.0), fw, fh);
                 }
             }
         }
-        (1, 0.0)
+        (1, 0.0, 0.0, 0.0)
     }
 
     /// `.tex-json` 旁注里的 `format` → WE 的 `FORMAT_*` 枚举（见 `assets/shaders/common_fragment.h`）。
@@ -13856,7 +14169,32 @@ impl SceneRenderer {
                     eprintln!("[脚本] 「{}」t={now:.2}s rate←{v:.4}", inst.name);
                 }
             }
+            // ★ 父对象跟随：每帧按父对象当前 TRS + effect（shake）位移重算发射点。
+            //   `WE_PARTICLE_FOLLOW_PROBE=1` 逐帧打印出生点（验收用）。
+            if let Some(f) = inst.follow.as_ref() {
+                let p = f.position(now);
+                inst.sys.set_origin(p);
+                if std::env::var("WE_PARTICLE_FOLLOW_PROBE").is_ok() {
+                    eprintln!(
+                        "[粒子出生点] 「{}」t={:.4}s origin=({:.3},{:.3},{:.3})",
+                        inst.name, now, p[0], p[1], p[2]
+                    );
+                }
+            }
             inst.sys.update(dt);
+            // 诊断 `WE_PARTICLE_FRAME_PROBE=<名字子串>`：逐帧打印最老那颗粒子的
+            // 精灵表帧号（用来验 `WE_PARTICLE_FRAME_MODE=loop` 的单调循环序列）。
+            if let Ok(want) = std::env::var("WE_PARTICLE_FRAME_PROBE") {
+                if want.is_empty() || inst.name.contains(&want) {
+                    if let Some((age, life, fv, frames)) = inst.sys.frame_probe() {
+                        let idx = (fv * frames as f32).floor() as i64;
+                        eprintln!(
+                            "[粒子帧] 「{}」t={:.4}s age={:.4} life={:.3} frame={}/{} frac={:.4}",
+                            inst.name, now, age, life, idx, frames, fv
+                        );
+                    }
+                }
+            }
             if let Some(pf) = probe_file.as_ref() {
                 use std::io::Write;
                 if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(pf) {

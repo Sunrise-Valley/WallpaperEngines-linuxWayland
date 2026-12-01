@@ -129,6 +129,20 @@ fn frame_mode() -> FrameMode {
     }
 }
 
+/// 精灵表帧号的**播放倍率**（`WE_PARTICLE_FRAME_SPEED`，默认 `0.25`）。
+///
+/// 只对 `FrameMode::Loop` 生效：一圈的实际时长 = `duration / speed`。
+/// `fog1` 的 `duration = 1 s`、64 帧 ⇒ 默认 `0.25` 时 **4 s 一圈**（每 0.25 s
+/// 前进 4 帧），与 WE 里雾"缓慢飘"的观感一致；`=1` 回到上一轮的 1 s 一圈；
+/// `=0` 回到 legacy（`age/life`，整张序列拉长到粒子寿命只播一遍）。
+fn frame_speed() -> f32 {
+    std::env::var("WE_PARTICLE_FRAME_SPEED")
+        .ok()
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(0.25)
+}
+
 /// **本次（第二轮）新算子的独立开关**：`WE_PARTICLE_OPS_OFF=1` 只关掉**本次**加的语义
 /// （`oscillatesize` / `vortex` / `controlpointattract` / `boids` / `collisionquad` /
 /// `mapsequencearoundcontrolpoint` / 音频响应），**保留上次**已确认的那批
@@ -1592,6 +1606,8 @@ pub struct ParticleSystem {
     /// 精灵表一圈的秒数（`.tex-json` 的 `spritesheetsequences[0].duration`）。
     /// `loop` 口径下帧号 = `frac(age × seq_mult / frame_duration)`；`0` ⇒ 退回寿命口径。
     frame_duration: f32,
+    /// 帧号播放倍率（`WE_PARTICLE_FRAME_SPEED`，默认 0.25）。见 [`frame_speed`]。
+    frame_speed: f32,
     rng: Rng,
     gravity: [f32; 3],
     drag: f32,
@@ -2070,6 +2086,7 @@ impl ParticleSystem {
             dir_space: dir_space(),
             frame_mode: frame_mode(),
             frame_duration: 0.0,
+            frame_speed: frame_speed(),
             rng,
             gravity,
             drag,
@@ -2129,15 +2146,29 @@ impl ParticleSystem {
     fn frame_value(&self, p: &Particle) -> f32 {
         if self.random_frame {
             p.rand.min(1.0 - f32::EPSILON).max(0.0)
-        } else if self.frame_mode == FrameMode::Loop && self.frame_duration > 1e-4 {
-            // ★ 帧号按**素材时间**推进：`duration` = 整张序列一圈的秒数。
-            //   旧口径 `age/life` 把整张序列拉长到粒子寿命（雾 64 帧被拉成 3–5 秒一圈），
-            //   既慢又只播一遍 ⇒ 用户看到的"卡卡/a-b-a/被裁掉一段"。
-            (p.age * self.seq_mult / self.frame_duration).fract().max(0.0)
+        } else if self.frame_mode == FrameMode::Loop
+            && self.frame_duration > 1e-4
+            && self.frame_speed > 1e-6
+        {
+            // ★ 帧号按**素材时间 × 播放倍率**推进：`duration` = 整张序列一圈的
+            //   素材秒数；`frame_speed` 默认 0.25 ⇒ 一圈 `duration / 0.25` 秒
+            //   （fog1 64 帧 × duration 1 s = 4 s 一圈；每 0.25 s 前进 4 帧）。
+            //   `=1` 回到上一轮（1 s 一圈），`=0` 由下面的 `age/life` 分支接管。
+            let period = (self.frame_duration / self.frame_speed).max(1e-4);
+            (p.age * self.seq_mult / period).fract().max(0.0)
         } else {
             let t = p.age / p.life.max(1e-6);
             (t * self.seq_mult).fract().max(0.0)
         }
+    }
+
+    /// 诊断用（`WE_PARTICLE_FRAME_PROBE=<名字子串>`）：给**最老的一颗**存活粒子
+    /// `(age, life, frame_value, frames)`，用来打印连续的帧号序列。默认不调用。
+    pub fn frame_probe(&self) -> Option<(f32, f32, f32, u32)> {
+        let p = self.particles.iter().max_by(|a, b| {
+            a.age.partial_cmp(&b.age).unwrap_or(std::cmp::Ordering::Equal)
+        })?;
+        Some((p.age, p.life, self.frame_value(p), self.seq_frames))
     }
 
     /// `sizerandom` 结果喂 shader 前是否 ÷2（参照实现语义，默认 true）。
@@ -2213,6 +2244,23 @@ impl ParticleSystem {
     /// 帧号 = `frac(age × seq_mult / duration)`；`0`/未设 ⇒ 退回寿命口径。
     pub fn set_frame_duration(&mut self, secs: f32) {
         self.frame_duration = secs.max(0.0);
+    }
+
+    /// 覆盖精灵表播放倍率（`WE_PARTICLE_FRAME_SPEED` 的测试入口；默认 0.25）。
+    pub fn set_frame_speed(&mut self, speed: f32) {
+        self.frame_speed = if speed.is_finite() { speed.max(0.0) } else { 0.25 };
+    }
+
+    /// **每帧**改发射器中心（父对象跟随用；见 `lib.rs` 的 `ParticleFollow`）。
+    /// 只影响**之后**出生的粒子 —— 已经飞出去的粒子位置不变（WE 里父节点动时
+    /// 子发射器跟着动，历史粒子留在世界里）。
+    pub fn set_origin(&mut self, origin: [f32; 3]) {
+        self.origin = origin;
+    }
+
+    /// 当前发射器中心（诊断/测试用）。
+    pub fn emitter_center(&self) -> [f32; 3] {
+        self.origin
     }
 
     /// 当前窗口实际使用的帧号序列（诊断打印用）。
@@ -3768,6 +3816,7 @@ mod tests {
         .unwrap();
         let mut ps = ParticleSystem::new(preset, [0.0, 0.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 8);
         ps.set_frame_duration(2.0);
+        ps.set_frame_speed(1.0); // 本测试验 `=1` 的上轮口径（1× duration）
         for _ in 0..90 {
             ps.update(1.0 / 30.0);
         }
@@ -3791,6 +3840,46 @@ mod tests {
                 "legacy ⇒ frame_value 应 = frac(age/life)"
             );
         }
+    }
+
+    /// ★ `WE_PARTICLE_FRAME_SPEED`：默认 `0.25` ⇒ 一圈 = `duration / 0.25`。
+    /// fog1 的 64 帧 / duration 1 s 应 **4 s 走完一圈、每 0.25 s 前进 4 帧**；
+    /// `=1` 回到 1 s 一圈；`=0` 退回 `age/life`。
+    #[test]
+    fn frame_speed_defaults_to_quarter_speed_and_zero_falls_back() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","origin":"0 0 0","directions":"1 1 0","distancemin":0,"distancemax":1,"rate":600}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10},{"name":"sizerandom","min":10,"max":10}],
+            "renderer":[{"name":"sprite"}],"maxcount":4
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(preset, [0.0, 0.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 64);
+        ps.set_frame_duration(1.0);
+        ps.set_frame_speed(0.25);
+        for _ in 0..10 {
+            ps.update(1.0 / 30.0);
+        }
+        assert!(!ps.particles.is_empty());
+        let p = ps.particles[0];
+        let want = (p.age / 4.0).fract();
+        assert!(
+            (ps.frame_value(&p) - want).abs() < 1e-4,
+            "speed=0.25 ⇒ period = duration/0.25 = 4 s，实际 {} 期望 {}",
+            ps.frame_value(&p),
+            want
+        );
+        // 0.25 s 应前进 4 帧（64 帧一圈）
+        let f0 = (ps.frame_value(&p) * 64.0).floor();
+        let mut q = p;
+        q.age = p.age + 0.25;
+        let f1 = (ps.frame_value(&q) * 64.0).floor();
+        assert_eq!((f1 - f0).rem_euclid(64.0), 4.0, "0.25 s 必须前进 4 帧");
+        // `=0` ⇒ legacy（age/life），即使 frame_mode 仍是 loop
+        ps.set_frame_speed(0.0);
+        let want_legacy = (p.age / p.life).fract();
+        assert!((ps.frame_value(&p) - want_legacy).abs() < 1e-4, "speed=0 必须退回 age/life");
     }
 
     /// ★ 方向空间：`set_dir_xform` 的矩阵要作用在**中心与速度**上（`world_pv`）；
