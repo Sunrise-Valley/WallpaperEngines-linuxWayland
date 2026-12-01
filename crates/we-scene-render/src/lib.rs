@@ -2912,7 +2912,7 @@ impl ShakeCfg {
     }
 }
 
-/// 粒子对象的**父对象发射器跟随**（`WE_PARTICLE_FOLLOW_PARENT`，默认开）。
+/// 粒子对象的**父对象发射器跟随**（`WE_PARTICLE_FOLLOW_PARENT`，默认**关**；`=1` 开）。
 /// * 父对象 = `scene.json` 的 `parent`（本机唯一命中：Ice `хало` id=83 下的
 ///   两个 `Falling debris` 913/1918；1918 还带 `attachment:"Attachment"`）。
 /// * 父对象的 `origin/scale/angles` 每帧重算一次（当前版本父对象没有对象级动画层，
@@ -2969,7 +2969,7 @@ struct ParticleInstance {
     additive: bool,
     /// 对象名（只用于调试/报告：`WE_DEBUG_PARTICLES*` 打日志时能直接对上号）
     name: String,
-    /// ★ 2026-12-01：发射器**每帧**跟随父对象（`WE_PARTICLE_FOLLOW_PARENT=1`，默认开）。
+    /// ★ 2026-12-01：发射器**每帧**跟随父对象（`WE_PARTICLE_FOLLOW_PARENT=1`，默认关）。
     /// 只有 `scene.json` 里真有 `parent` 的粒子对象才会填。见 [`ParticleFollow`]。
     follow: Option<ParticleFollow>,
     /// **这一路粒子该插在趟序列的哪个位置**（= 对象列表里排在它前面的对象
@@ -4630,7 +4630,9 @@ impl SceneRenderer {
         //   `sequencemultiplier>1`、单帧非正方形）：一张表里 5 片叶子只是**同一颗**粒子的
         //   随机帧。旧版把 5×1 表按 3×2 裁，每格含 1.67 片叶子 ⇒ 同屏看起来密 1.67 倍；
         //   修好网格后 100 颗仍比 WE 参考（~49 个连通块）密 ~1.6 倍。
-        //   这里按 `WE_PARTICLE_SHEET_DENSITY`（默认 0.5）**同比缩 rate 与 maxcount**，
+        //   这里按 `WE_PARTICLE_SHEET_DENSITY` **同比缩 rate 与 maxcount**。默认 **1.0 =
+        //   不做密度修正**（2026-12-01 用户修正：上一轮的 0.5 是凭"看着密"加的，属于
+        //   未经实测的补丁；只保留正确的裁格）。要 A/B 上一轮口径设 `=0.5`。
         //   只作用于这一类“随机帧叶片表”，不碰雾/火星/雨（那些是 `sequence` 或方帧）。
         let leaf_sheet = preset.random_frame()
             && preset.sequencemultiplier > 1.0
@@ -4641,7 +4643,7 @@ impl SceneRenderer {
                 .ok()
                 .and_then(|s| s.trim().parse::<f32>().ok())
                 .filter(|v| v.is_finite() && *v > 0.0)
-                .unwrap_or(0.5)
+                .unwrap_or(1.0)
         } else {
             1.0
         };
@@ -10792,7 +10794,11 @@ impl SceneRenderer {
             //   新版（`Ice`/`Doge`）的粒子 origin 已经是与图层一致的 y-up。
             //   判据（纯几何/数据，无 id/名字）：无父链、无 instanceoverride、均匀 scale、
             //   origin.y 落在画布高的 5%–20%（贴底但不在画布外）。命中即换成 `scene_h - y`。
-            //   `WE_PARTICLE_ORIGIN_SPACE=layer` 强制旧口径；`=screen` 强制所有根粒子。
+            //   `WE_PARTICLE_ORIGIN_SPACE=auto` ⇒ 用上面的几何判据**猜**（上一轮的默认档）；
+            //   `=screen` 强制所有根粒子。默认（未设）与 `=layer` 都是 **legacy：不搬 y**
+            //   —— 2026-12-01 用户修正：Gaze 的出生点确实在**人物脚下**，场景里写的就是
+            //   未镜像的 y（`(5228,506)` = 1920×1080 的 `(1673,918)`），再搬一次会把它
+            //   甩到画面上沿。auto 分支保留，以后有反例再用。
             let origin_space = std::env::var("WE_PARTICLE_ORIGIN_SPACE").unwrap_or_default();
             let sc_probe = we_scene::scene::parse_vec3(&obj.scale).unwrap_or([1.0, 1.0, 1.0]);
             let legacy_screen_origin = obj.parent.is_none()
@@ -10800,7 +10806,7 @@ impl SceneRenderer {
                 && (sc_probe[0] - sc_probe[1]).abs() < 1e-3
                 && origin[1] > scene_h * 0.05
                 && origin[1] < scene_h * 0.20;
-            if origin_space == "screen" || (origin_space != "layer" && legacy_screen_origin) {
+            if origin_space == "screen" || (origin_space == "auto" && legacy_screen_origin) {
                 let before = origin[1];
                 origin[1] = scene_h - origin[1];
                 if pdbg {
@@ -10816,38 +10822,20 @@ impl SceneRenderer {
             // 普通 `sprite` → 全 0（那条分支不看它）。组合开关 TRAILRENDERER 已在上面按同一份
             // `preset.trail` 设好，两处不会漂移。
             // ── 发射器局部偏移的缩放（`WE_PARTICLE_EMITTER_SCALE`）────────────────────
-            // 1（默认）= 新语义：`emitter.origin` 与 `distance*` 展布**不乘**对象的 sprite
-            //   scale（scale 只作用于精灵四边，见 `particles.rs::ParticleSystem::emit_scale`）；
-            // 0 = 旧语义：局部偏移整体乘 `scale`（逐字节复现改动前）；
-            // all = 诊断档：无条件用新语义（不做下面的作用域判断，用于 A/B）。
-            //
-            // 作用域（默认档的硬约束：其余场景必须逐字节不变）：只有「乘 scale 会把发射中心
-            // 推出**父对象包围盒**、而不乘仍在盒内」时才解耦 —— 这里父对象是场景根，
-            // 包围盒 = 画布 `scene_w × scene_h`（唯一有几何定义的父盒）。两个条件都必需：
-            // 只判"出去"会把**故意放在画布外**的发射器（雨从画布上沿落下来）也拖回来。
+            // **0（默认）= 旧语义：`emitter.origin` 与 `distance*` 展布整体乘对象的 sprite
+            //   scale**（逐字节复现改动前）。2026-12-01 用户修正：Doge 的枫叶**源自屏幕外**
+            //   （`origin.y = 902 + 750×4.316 ≈ 4139`，画布 2160），上一轮的解耦把起点搬进了
+            //   画布 ⇒ 必须回退。
+            // 1/all = 诊断档：局部偏移**不乘** scale（`emit_scale=[1,1]`，上一轮的新语义）。
             let emit_scale = {
-                let env = std::env::var("WE_PARTICLE_EMITTER_SCALE").ok();
                 // ⚠ 旧语义用的是 `ParticleSystem::new` 里**取过绝对值**的 scale
                 //   （`scale: [scale[0].abs().max(0.001), …]`）⇒ 回退档必须同样取 abs，
                 //   否则负 scale 的对象（本机 `2961776805` 的 Ember id=147，scale.x=-1.62）
                 //   会把展布镜像，像素与改动前不同。
                 let old = [sc[0].abs(), sc[1].abs()];
-                if env.as_deref() == Some("0") {
-                    old
-                } else if env.as_deref() == Some("all") {
-                    [1.0, 1.0]
-                } else {
-                    let eo = preset.first_emitter_origin();
-                    let inside = |x: f32, y: f32| {
-                        x >= 0.0 && x <= scene_w && y >= 0.0 && y <= scene_h
-                    };
-                    let scaled_in = inside(origin[0] + eo[0] * sc[0], origin[1] + eo[1] * sc[1]);
-                    let plain_in = inside(origin[0] + eo[0], origin[1] + eo[1]);
-                    if scaled_in || !plain_in {
-                        old
-                    } else {
-                        [1.0, 1.0]
-                    }
+                match std::env::var("WE_PARTICLE_EMITTER_SCALE").ok().as_deref() {
+                    Some("1") | Some("all") => [1.0, 1.0],
+                    _ => old,
                 }
             };
             // ★ 建这一路粒子（材质 / shader / combos / 贴图 / batch 全在
@@ -10877,11 +10865,12 @@ impl SceneRenderer {
                     None => continue,
                 };
 
-            // ★ 发射器跟随父对象（`WE_PARTICLE_FOLLOW_PARENT=1`，默认开）。
-            //   只有 scene.json 真有 `parent` 的粒子才建；没有父对象 ⇒ `None`
-            //   ⇒ 与改动前逐字节相同。父对象的 `shake` effect 也在这里烘成 CPU 系数。
+            // ★ 发射器跟随父对象（`WE_PARTICLE_FOLLOW_PARENT=1`，**默认关**）。
+            //   2026-12-01 用户修正：Ice 的粒子发射器**确实不跟随** U 型装饰（它在 build
+            //   时算一次；连续性/渐隐由 rate 与 alphafade 保证）。默认关 ⇒ 没有父对象的
+            //   粒子 `follow=None`，与改动前逐字节相同。
             let follow_parent_on =
-                std::env::var("WE_PARTICLE_FOLLOW_PARENT").ok().as_deref() != Some("0");
+                std::env::var("WE_PARTICLE_FOLLOW_PARENT").ok().as_deref() == Some("1");
             let follow = if follow_parent_on {
                 obj.parent.and_then(|pid| by_id.get(&pid)).and_then(|pobj| {
                     let p3 = |s: &str| we_scene::scene::parse_vec3(s).unwrap_or([0.0, 0.0, 0.0]);
