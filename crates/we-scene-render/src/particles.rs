@@ -79,6 +79,44 @@ fn legacy() -> bool {
     std::env::var("WE_PARTICLE_LEGACY").ok().as_deref() == Some("1")
 }
 
+/// 重力是否与其它力一样在**局部空间**积分（`WE_PARTICLE_GRAVITY_LOCAL`，默认 **1**）。
+///
+/// WE 的粒子模拟跑在对象局部空间、渲染时整台粒子过 `T·R·S` ⇒ 重力加速度也是局部量，
+/// 世界位移要乘 `|scale|`（与初速/湍流/阻力同一套）。上一轮把重力当"场景空间加速度"
+/// 在 `step()` 里做了差补（`=0` 那一档），实测把 Doge 叶子的 `gravity x=40` 削成
+/// 40/3.585 ⇒ 整层先向左下、很久才被甩回来（用户看到的 −100°）。默认 1 = 不做差补。
+fn gravity_local() -> bool {
+    std::env::var("WE_PARTICLE_GRAVITY_LOCAL").ok().as_deref() != Some("0")
+}
+
+/// `alphafade` 缺失字段的缺省是否用参照实现的 **0.5 s**（`WE_PARTICLE_ALPHA_DEFAULTS`，
+/// 默认 1）。`=0` 回到旧口径（缺失 ⇒ 0 = 该端不淡，粒子会突然出现/消失）。
+fn alpha_default_on() -> bool {
+    std::env::var("WE_PARTICLE_ALPHA_DEFAULTS").ok().as_deref() != Some("0")
+}
+
+/// `turbulentvelocityrandom` 对 **2D 粒子**的扇形半角（度，`WE_PARTICLE_TVR_FAN`）。
+///
+/// 默认 **15**：用户 2026-12-01 对 Gaze 的实测修正 —— 火星从脚下**竖直向上、
+/// ±15° 扇形**均匀飘散，不是一根竖线，也不是上一版"绕 right 轴转出 28° 的固定偏置"。
+///
+/// 依据/边界：
+/// * `offset` **不是**扇形半角 —— 它是绕 `right` 的一个**常量**旋转（OWE
+///   `ParticleParser.cpp:344`、linux-WE `CParticle.cpp:896-899`），2D 投影后只剩
+///   "把竖直分量缩短 cos(offset)"，给不出左右展布；curl 噪声的 `scale` 锥角
+///   （ember_small: 0.1 ⇒ ±9°）也不是 15°。⇒ 扇形半角没有可用的素材字段，只能按
+///   用户实测标定，因此单独做成一个开关。
+/// * 只作用于 **2D**（`flags & 4 == 0`）的 TVR：3D 粒子保留原来的 curl 锥（`offset`
+///   可以把它转到 z 方向，有单测锁死）。
+/// * `=0` 关掉扇形、回到 curl 噪声锥（上一版行为，A/B 用）。
+fn tvr_fan_deg() -> f32 {
+    std::env::var("WE_PARTICLE_TVR_FAN")
+        .ok()
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(15.0)
+}
+
 /// 粒子**方向向量**所在的空间口径（`WE_PARTICLE_DIR_SPACE`）。
 ///
 /// WE 的粒子预设里，`emitter.directions` / `velocityrandom` / `turbulentvelocityrandom`
@@ -91,8 +129,8 @@ fn legacy() -> bool {
 ///   · 负 scale 的对象（镜像）方向不翻 —— 位移的展布翻了、速度没翻。
 ///
 /// * `world`（默认）：局部方向 × `R(angles)·diag(sign(sx),sign(sy),1)`；
-///   重力按**场景空间加速度**积分（不乘对象 scale 的绝对值，见 `step()`）。
-/// * `local`：方向按"已经是世界空间"用（不过 R），重力仍按场景空间。
+///   重力与其它力一样按**局部空间**积分（乘 `|scale|`，见 `WE_PARTICLE_GRAVITY_LOCAL`）。
+/// * `local`：方向按"已经是世界空间"用（不过 R），重力仍按局部空间。
 /// * `legacy`：完全旧行为（不过 R、重力乘 `|scale|`）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DirSpace {
@@ -711,10 +749,15 @@ pub struct Operator {
     pub drag: Option<f32>,
     /// `angularmovement` 的角加速度（"x y z"，WE 默认 0）。
     pub force: String,
-    #[serde(default, deserialize_with = "de_f32_lenient")]
-    pub fadeintime: f32,
-    #[serde(default, deserialize_with = "de_f32_lenient")]
-    pub fadeouttime: f32,
+    /// `alphafade` 的淡入/淡出秒数。**两份参照的缺省都是 0.5**（OWE
+    /// `ParticleParser.cpp:1428`、linux-WE `ObjectParser.cpp:691`），不是 0 ——
+    /// 显式的 `0` 才表示"该端不淡"。用 `Option` 才能区分"键缺失"与"写了 0"。
+    /// `WE_PARTICLE_ALPHA_DEFAULTS=0` 回到旧口径（缺失 ⇒ 0，Ice 碎屑会在寿命末尾
+    /// 突然消失）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub fadeintime: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub fadeouttime: Option<f32>,
     // ⚠ 这一组字段被 `oscillateposition` / `oscillatealpha` 共用（WE 的 JSON 键名一样），
     // 但两个算子的**默认值不同**（WE 的 `oscillateposition.frequencymax=5`、
     // `oscillatealpha.frequencymax=10`）⇒ 这里存 `Option`，由各算子自己决定兜底
@@ -1517,6 +1560,12 @@ fn audio_now() -> crate::audio::Spectrum {
 pub struct Particle {
     pub pos: [f32; 3],
     pub vel: [f32; 3],
+    /// 出生瞬间的速度（算子/积分之前）。诊断用：扇形/方向的**发射口径**必须看这个，
+    /// 而不是几帧后的 `vel`（湍流/重力已经把它推歪）。
+    pub birth_vel: [f32; 3],
+    /// 出生位置（`origin + 局部偏移×emit_scale`，未经过任何算子）。诊断用：`起点→终点`
+    /// 的方向/弧度必须从它算，不能从"当前速度"倒推。
+    pub birth_pos: [f32; 3],
     pub age: f32,
     pub life: f32,
     pub size: f32,
@@ -1599,8 +1648,10 @@ pub struct ParticleSystem {
     /// `Some` ⇒ 出顶点前把整台粒子绕 `origin` 做一次刚性旋转（中心与速度一起转）；
     /// `None`（`local`/`legacy`）⇒ 一个字节都不碰。见 [`DirSpace`] 与 `lib.rs::build`。
     dir_m3: Option<[f32; 9]>,
-    /// 方向口径（见 [`DirSpace`]）：决定 `dir_m3` 是否生效、重力是否按场景空间积分。
+    /// 方向口径（见 [`DirSpace`]）：决定 `dir_m3` 是否生效。
     dir_space: DirSpace,
+    /// 重力是否按局部空间积分（构造时读一次；见 [`gravity_local`]）。
+    gravity_local: bool,
     /// 精灵表帧号口径（见 [`FrameMode`]）。
     frame_mode: FrameMode,
     /// 精灵表一圈的秒数（`.tex-json` 的 `spritesheetsequences[0].duration`）。
@@ -1760,8 +1811,12 @@ impl ParticleSystem {
                     drag = op.drag.unwrap_or(0.0);
                 }
                 "alphafade" => {
-                    fadein = op.fadeintime;
-                    fadeout = op.fadeouttime;
+                    // ★ 缺省 0.5（两份参照一致），不是 0：Ice 的 `falling_debris` 只写了
+                    //   `fadeintime 0.3`，缺 `fadeouttime` ⇒ 旧代码让它整段寿命全不透明、
+                    //   到寿命末尾**突然消失**（用户看到的"不是逐渐消散"）。
+                    let d = if alpha_default_on() { 0.5 } else { 0.0 };
+                    fadein = op.fadeintime.unwrap_or(d);
+                    fadeout = op.fadeouttime.unwrap_or(d);
                 }
                 // WE 的 sizechange：`p.size = p.initial.size × multiplier`（参照 CParticle.cpp:1160）
                 "sizechange" => {
@@ -2084,6 +2139,7 @@ impl ParticleSystem {
             // 方向空间：默认 world（`lib.rs` 建层时传 `R·sign(s)`）；`local`/`legacy` ⇒ None。
             dir_m3: None,
             dir_space: dir_space(),
+            gravity_local: gravity_local(),
             frame_mode: frame_mode(),
             frame_duration: 0.0,
             frame_speed: frame_speed(),
@@ -2826,14 +2882,14 @@ impl ParticleSystem {
             p.pos[0] += p.vel[0] * dt * motion[0];
             p.pos[1] += p.vel[1] * dt * motion[1];
             p.pos[2] += p.vel[2] * dt;
-            // ★ **重力是场景空间加速度**（`WE_PARTICLE_DIR_SPACE=world` 默认）：
-            //   上面那三行把 `vel`（含重力增量）整体乘了 `motion = |scale|`，各轴倍率
-            //   不同时会把重力的**方向**也拧歪（Doge 的 Sakura：scale=(3.585,4.316)、
-            //   gravity=(40,0,0) ⇒ x 加速度被放大 3.6 倍，花瓣先向左下再被甩成右下）。
-            //   重力这一项是"物理加速度"、不是局部速度 ⇒ 按世界单位补回差额。
-            //   每步重力位移 = `g·age·dt`（`vel` 里的累计项），差额乘 `(1−motion)`：
-            //   逐轴相加后重力的**方向**不再被缩放；`motion==1` 时严格加 0（逐字节不变）。
-            if self.dir_space != DirSpace::Legacy {
+            // ★ **重力**：默认（`WE_PARTICLE_GRAVITY_LOCAL=1`）与其它力一样在局部空间
+            //   积分 —— 上面那三行已经把它乘进 `motion = |scale|`，这里**不再**做任何
+            //   差补。WE 的模拟确实跑在局部空间（`genericparticle.vert` 的 MVP 才乘 S），
+            //   所以 per-axis 缩放是语义的一部分：Doge 的 `gravity x=40` 在 scale.x=3.585
+            //   下就是 143 单位/s²，叶子因此在寿命中段转成右下（−40°~−55°）。
+            //   `=0` = 上一轮的"重力是场景空间加速度"差补档：把 `g·age·dt·(1−motion)`
+            //   加回去，让重力方向不被缩放（A/B 用；实测会把叶子按在左下）。
+            if self.dir_space != DirSpace::Legacy && !self.gravity_local {
                 let age = p.age;
                 for i in 0..3 {
                     let m = if i < 2 { motion[i] } else { 1.0 };
@@ -3024,40 +3080,59 @@ impl ParticleSystem {
                             v3(&ini.normal, [0.0, 0.0, 1.0])
                         };
                         let n = unit3(n_raw, [0.0, 0.0, 1.0]);
-                        let ts = ini.timescale.unwrap_or(1.0);
-                        let phase =
-                            self.rng.range(ini.phasemin.unwrap_or(0.0), ini.phasemax.unwrap_or(0.1));
-                        // 采样点 = 累积场位置 + normal×phase（OWE `ParticleParser.cpp:334-336`）。
-                        let sp3 = [
-                            self.tvr_pos[0] + n[0] * phase,
-                            self.tvr_pos[1] + n[1] * phase,
-                            self.tvr_pos[2] + n[2] * phase,
-                        ];
-                        // 去掉法向分量再归一化（OWE `:337-341`）。
-                        let mut c = curl_noise(sp3);
-                        let dn = dot3(c, n);
-                        for i in 0..3 {
-                            c[i] -= n[i] * dn;
-                        }
-                        let c = if dot3(c, c) <= 1e-8 { f } else { unit3(c, f) };
-                        // 从 `forward` 到噪声方向的**带符号**夹角 → 压成 `scale` 锥角 → 再加 `offset`。
-                        let cosine = dot3(c, f).clamp(-1.0, 1.0);
-                        let angle = dot3(n, cross3(f, c)).atan2(cosine);
-                        let s = (ini.scale * 0.5).max(0.0);
-                        let mut dir = rot_about(f, n, angle * s + ini.offset);
-                        // 2D 粒子（`flags & 4 == 0`）把方向投到 XY 平面（linux-WE `CParticle.cpp:903-910`）。
-                        if ((self.preset.flags as i32) & 4) == 0 {
+                        // ★ 2D 扇形（`WE_PARTICLE_TVR_FAN`，默认 ±15°）：屏幕平面的均匀
+                        //   角度，绕 `normal`（缺省 z）展开。**`offset` 不参与** —— 2D 里它
+                        //   只会把竖直分量按 cos(offset) 缩短（offset=-0.5 时把 ±15° 拉成
+                        //   ±17°），用户实测 Gaze 是纯竖直扇形。见 [`tvr_fan_deg`]。
+                        let fan = tvr_fan_deg();
+                        if fan > 0.0 && ((self.preset.flags as i32) & 4) == 0 {
+                            let u = self.rng.range(-1.0, 1.0);
+                            let mut dir = rot_about(f, n, u * fan.to_radians());
                             dir[2] = 0.0;
-                        }
-                        let dir = unit3(dir, f);
-                        vel = [
-                            vel[0] + dir[0] * speed,
-                            vel[1] + dir[1] * speed,
-                            vel[2] + dir[2] * speed,
-                        ];
-                        // 噪声场自身推进（OWE `position += result * 0.005 * timescale`）。
-                        for i in 0..3 {
-                            self.tvr_pos[i] += c[i] * 0.005 * ts;
+                            let dir = unit3(dir, f);
+                            vel = [
+                                vel[0] + dir[0] * speed,
+                                vel[1] + dir[1] * speed,
+                                vel[2] + dir[2] * speed,
+                            ];
+                        } else {
+                            let ts = ini.timescale.unwrap_or(1.0);
+                            let phase = self.rng.range(
+                                ini.phasemin.unwrap_or(0.0),
+                                ini.phasemax.unwrap_or(0.1),
+                            );
+                            // 采样点 = 累积场位置 + normal×phase（OWE `ParticleParser.cpp:334-336`）。
+                            let sp3 = [
+                                self.tvr_pos[0] + n[0] * phase,
+                                self.tvr_pos[1] + n[1] * phase,
+                                self.tvr_pos[2] + n[2] * phase,
+                            ];
+                            // 去掉法向分量再归一化（OWE `:337-341`）。
+                            let mut c = curl_noise(sp3);
+                            let dn = dot3(c, n);
+                            for i in 0..3 {
+                                c[i] -= n[i] * dn;
+                            }
+                            let c = if dot3(c, c) <= 1e-8 { f } else { unit3(c, f) };
+                            // 从 `forward` 到噪声方向的**带符号**夹角 → 压成 `scale` 锥角 → 再加 `offset`。
+                            let cosine = dot3(c, f).clamp(-1.0, 1.0);
+                            let angle = dot3(n, cross3(f, c)).atan2(cosine);
+                            let s = (ini.scale * 0.5).max(0.0);
+                            let mut dir = rot_about(f, n, angle * s + ini.offset);
+                            // 2D 粒子（`flags & 4 == 0`）把方向投到 XY 平面（linux-WE `CParticle.cpp:903-910`）。
+                            if ((self.preset.flags as i32) & 4) == 0 {
+                                dir[2] = 0.0;
+                            }
+                            let dir = unit3(dir, f);
+                            vel = [
+                                vel[0] + dir[0] * speed,
+                                vel[1] + dir[1] * speed,
+                                vel[2] + dir[2] * speed,
+                            ];
+                            // 噪声场自身推进（OWE `position += result * 0.005 * timescale`）。
+                            for i in 0..3 {
+                                self.tvr_pos[i] += c[i] * 0.005 * ts;
+                            }
                         }
                     }
                 }
@@ -3227,6 +3302,8 @@ impl ParticleSystem {
         Particle {
             pos,
             vel,
+            birth_vel: vel,
+            birth_pos: pos,
             age: 0.0,
             life: life.max(0.01),
             size,
@@ -5133,11 +5210,53 @@ mod tests {
         }
     }
 
+    /// ★ `alphafade` 缺失 `fadeouttime` ⇒ **0.5 s**（两份参照的缺省），不是 0：
+    /// Ice 的 `falling_debris` 只写 `fadeintime 0.3`，旧代码让粒子在寿命末尾**突然消失**。
+    /// 判据：寿命 3 s、age=2.75 ⇒ 剩余 0.25 s / 0.5 s = **0.5 alpha**；显式 `fadeouttime:0`
+    /// 则必须仍是 1.0（"显式 0" 与"键缺失"语义不同）。
+    #[test]
+    fn alphafade_missing_fadeout_defaults_to_half_a_second() {
+        let preset = |extra: &str| -> ParticlePreset {
+            serde_json::from_str(&format!(
+                r#"{{
+                "emitter":[{{"name":"sphererandom","distancemax":0,"rate":60}}],
+                "initializer":[{{"name":"lifetimerandom","min":3,"max":3}}],
+                "operator":[{{"name":"alphafade","fadeintime":0.3{extra}}}],
+                "renderer":[{{"name":"sprite"}}],
+                "maxcount":1
+            }}"#
+            ))
+            .unwrap()
+        };
+        let alpha_at = |extra: &str| -> f32 {
+            let mut ps = ParticleSystem::new(
+                preset(extra),
+                [0.0, 0.0, 0.0],
+                [1.0, 1.0],
+                &InstanceOverride::default(),
+                1,
+            );
+            ps.update(1.0 / 30.0);
+            assert_eq!(ps.particles.len(), 1);
+            ps.particles[0].age = 2.75;
+            ps.particles[0].life = 3.0;
+            let mut v = Vec::new();
+            ps.build(&mut v);
+            v[0][16]
+        };
+        let dflt = alpha_at("");
+        assert!((dflt - 0.5).abs() < 1e-3, "缺省 fadeout=0.5 ⇒ alpha 应≈0.5，实际 {dflt}");
+        let zero = alpha_at(r#","fadeouttime":0"#);
+        assert!((zero - 1.0).abs() < 1e-3, "显式 fadeouttime=0 ⇒ alpha 应=1，实际 {zero}");
+    }
+
     /// 方向：`angle*scale*0.5 + offset` 绕 `right` 轴偏转；`scale=0.1` ⇒ 只在 `forward` 附近 ±0.05π。
     #[test]
     fn turbulentvelocityrandom_direction_stays_inside_the_scale_cone() {
         let _g = tvr_lock();
+        std::env::set_var("WE_PARTICLE_TVR_FAN", "0");
         let u = unit3(tvr_first_velocity(tvr_preset(r#","scale":0.1"#)), [0.0, 0.0, 1.0]);
+        std::env::remove_var("WE_PARTICLE_TVR_FAN");
         let cos = dot3(u, [0.0, 1.0, 0.0]);
         assert!(cos > 0.9, "缺省 forward=(0,1,0) ⇒ 方向应基本朝上，实际 {u:?}");
         assert!(
@@ -5150,6 +5269,7 @@ mod tests {
     #[test]
     fn turbulentvelocityrandom_offset_rotates_about_the_right_axis() {
         let _g = tvr_lock();
+        std::env::set_var("WE_PARTICLE_TVR_FAN", "0");
         // offset=-π/2、forward=(0,1,0)、normal=(0,0,1) ⇒ 方向转到 +x
         // （Rodrigues `v' = v cosθ + (n×v) sinθ + n(n·v)(1-cosθ)`，θ=-π/2、n×v=(-1,0,0) ⇒ (+1,0,0)；
         // 与 Eigen 的 `AngleAxisf(θ, n) * v` 同号）。
@@ -5160,7 +5280,33 @@ mod tests {
             ))),
             [0.0, 0.0, 1.0],
         );
+        std::env::remove_var("WE_PARTICLE_TVR_FAN");
         assert!(u[0] > 0.9, "应转到 +x 方向，实际 {u:?}");
+    }
+
+    /// ★ 2D 扇形（`WE_PARTICLE_TVR_FAN`，默认 15°）：所有出生速度角必须落在
+    /// `90°±15°`，且要真正铺开（不能退化成一根竖线）。`offset` 不参与 2D 扇形。
+    #[test]
+    fn turbulentvelocityrandom_2d_fan_is_uniform_15_degrees() {
+        let _g = tvr_lock();
+        std::env::remove_var("WE_PARTICLE_TVR_FAN");
+        let mut ps = ParticleSystem::new(
+            tvr_preset(r#","offset":-0.5,"scale":0.1"#),
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        assert!(ps.particles.len() > 50, "样本太少：{}", ps.particles.len());
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for p in &ps.particles {
+            let a = p.birth_vel[1].atan2(p.birth_vel[0]).to_degrees();
+            lo = lo.min(a);
+            hi = hi.max(a);
+        }
+        assert!(lo >= 75.0 - 1e-3 && hi <= 105.0 + 1e-3, "扇形越界：{lo:.2}..{hi:.2}");
+        assert!(lo < 80.0 && hi > 100.0, "扇形没铺开：{lo:.2}..{hi:.2}");
     }
 
     /// `right` 与 `forward` **平行**时旋转轴退化 ⇒ 方向仍是 `forward`（`2481886649` 的 ember.json
