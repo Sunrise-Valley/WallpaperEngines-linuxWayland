@@ -167,18 +167,52 @@ fn frame_mode() -> FrameMode {
     }
 }
 
-/// 精灵表帧号的**播放倍率**（`WE_PARTICLE_FRAME_SPEED`，默认 `0.25`）。
+/// 精灵表帧号的**播放倍率**（`WE_PARTICLE_FRAME_SPEED`，默认 **`0.5`**）。
 ///
 /// 只对 `FrameMode::Loop` 生效：一圈的实际时长 = `duration / speed`。
-/// `fog1` 的 `duration = 1 s`、64 帧 ⇒ 默认 `0.25` 时 **4 s 一圈**（每 0.25 s
-/// 前进 4 帧），与 WE 里雾"缓慢飘"的观感一致；`=1` 回到上一轮的 1 s 一圈；
-/// `=0` 回到 legacy（`age/life`，整张序列拉长到粒子寿命只播一遍）。
+/// `.tex-json` 的 `duration` 是**作者标定的整张序列时长**：`fog1` 的
+/// `duration = 1 s`、64 帧 ⇒ `1.0` 是素材原始速度（1 s 一圈、64 帧/秒）；
+/// 默认 `0.5` = **2 s 一圈、32 帧/秒**（60 fps 下每帧前进 0.53 帧 ⇒
+/// 同一个精灵帧连续出现约 2 次；每 1/16 s 前进 2 帧）。
+///
+/// 这是用户拍板的**折中档**：`1.0` 是素材原速，`0.25` 是 4 s 一圈的慢放
+/// （会摊成 16 帧/秒的有级进动、同一帧重复 3–4 次）。两档仍可切；
+/// `=0` 退回 legacy（`age/life`，整张序列拉长到粒子寿命只播一遍）。
 fn frame_speed() -> f32 {
     std::env::var("WE_PARTICLE_FRAME_SPEED")
         .ok()
         .and_then(|s| s.trim().parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v >= 0.0)
-        .unwrap_or(0.25)
+        .unwrap_or(0.5)
+}
+
+/// **粒子颜色口径**开关（`WE_PARTICLE_MATERIAL_COLOR`，三态）。
+///
+/// * 未设 / `legacy`（**默认**）—— **逐级继承链**：
+///   ① 场景粒子对象的 `color`/`tint`（已含 `newproperty` 等用户属性覆盖）
+///   ② 粒子 preset 的 `color`/`tint`
+///   ③ 材质 `passes[].color`/`tint`/`constantshadervalues.g_Color*`
+///   ④ 缺省白 (1,1,1)
+///   取**第一个写了**的层；`colorrandom` 不参与，但 `colorchange` 照常叠
+///   （Ice 的火焰暖色就来自它）。
+/// * `0` —— 旧口径：`colorrandom` × `colorn` + `colorchange`。
+/// * `1` —— 严格材质色（只取材质层、不叠 `colorchange`）；A/B 用，会把 Ice 的火烧成白色。
+fn color_mode() -> ColorMode {
+    match std::env::var("WE_PARTICLE_MATERIAL_COLOR").ok().as_deref() {
+        Some("0") => ColorMode::Legacy,
+        Some("1") => ColorMode::StrictMaterial,
+        _ => ColorMode::Chain,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorMode {
+    /// 改前：colorrandom + colorchange
+    Legacy,
+    /// 默认：逐级继承链（object → preset → material → white），colorchange 照叠
+    Chain,
+    /// 错误口径（A/B）：只取材质色 + 不叠 colorchange
+    StrictMaterial,
 }
 
 /// **本次（第二轮）新算子的独立开关**：`WE_PARTICLE_OPS_OFF=1` 只关掉**本次**加的语义
@@ -935,6 +969,14 @@ pub struct ParticlePreset {
     /// 上硬错，整条预设解析失败（实测：Gaze 的 `Fog 1` 整层消失）。
     #[serde(default, deserialize_with = "de_children_lenient")]
     pub children: Vec<ParticleChild>,
+    /// 预设自己的作者颜色（`particles/*.json` 顶层的 `color`，如 `"1 0.5 0"`）。
+    /// 继承链的第 ② 层；保留原始 JSON —— WE 里这个键可能是 `"r g b"`、`[r,g,b]`
+    /// 或 `{"value":…}` 绑定对象，交给 `json_color_rgb` 统一解析。
+    #[serde(default)]
+    pub color: Option<serde_json::Value>,
+    /// 预设自己的 `tint`（与 `color` 同义，WE 两个键名都出现过）。
+    #[serde(default)]
+    pub tint: Option<serde_json::Value>,
     /// 预设级控制点（最多 8 个槽位，按 `id` 索引）。
     #[serde(default, deserialize_with = "de_cp_list")]
     pub controlpoint: Vec<ControlPoint>,
@@ -1611,6 +1653,11 @@ pub struct ParticleSystem {
     life_mul: f32,
     speed_mul: f32,
     color_mul: [f32; 3],
+    /// ★ 材质自己声明的颜色（`materials/*.json` 的 `color` / `tint` /
+    /// `constantshadervalues.g_Color*`；缺省 **白 (1,1,1)**）。仅 `=1` 口径用。
+    material_color: [f32; 3],
+    /// ★ **逐级继承链**的结果（对象 → preset → 材质 → 白），默认口径用。
+    base_color: [f32; 3],
     spawn_acc: f32,
     time: f32,
     /// `preset.starttime`：延迟出场（秒）。
@@ -1823,7 +1870,12 @@ impl ParticleSystem {
                     let st = op.starttime.unwrap_or(0.0);
                     let en = op.endtime.unwrap_or(1.0);
                     let sv = op.startvalue.as_ref().map(|v| num_of(v, 1.0)).unwrap_or(1.0);
-                    let ev = op.endvalue.as_ref().map(|v| num_of(v, 1.0)).unwrap_or(1.0);
+                    // ★ 缺省 `endvalue = 0`（两参照一致：linux-WE `ObjectParser.cpp:696`
+                    //   `it.user("endvalue", properties, 0.0f)`、OWE `ParticleParser.cpp:589`
+                    //   `float endvalue { 0.0f }`）。旧实现缺省 1.0 ⇒ 只写 `starttime`
+                    //   的 sizechange（`ember.json`）完全不缩小；`torch.json` 的
+                    //   `starttime 0.2 / startvalue 0.5` 也会从 0.5 涨回 1.0 而不是收到 0。
+                    let ev = op.endvalue.as_ref().map(|v| num_of(v, 0.0)).unwrap_or(0.0);
                     size_ops.push((st, en, sv, ev));
                 }
                 // colorchange：同为"乘在初值上"，`startvalue`/`endvalue` 是 "r g b"
@@ -2127,6 +2179,8 @@ impl ParticleSystem {
             life_mul: ov.lifetime.unwrap_or(1.0),
             speed_mul: ov.speed.unwrap_or(1.0),
             color_mul,
+            material_color: [1.0, 1.0, 1.0],
+            base_color: [1.0, 1.0, 1.0],
             spawn_acc: 0.0,
             // 模拟时钟从 0 起；延迟出场交给 `start_delay`（以前是把 time 直接初始化成 starttime，
             // 结果延迟**没生效**——粒子照样从第 0 秒开始铺）。
@@ -2202,19 +2256,31 @@ impl ParticleSystem {
     fn frame_value(&self, p: &Particle) -> f32 {
         if self.random_frame {
             p.rand.min(1.0 - f32::EPSILON).max(0.0)
-        } else if self.frame_mode == FrameMode::Loop
-            && self.frame_duration > 1e-4
-            && self.frame_speed > 1e-6
-        {
+        } else if self.frame_mode == FrameMode::Loop && self.frame_speed > 1e-6 {
             // ★ 帧号按**素材时间 × 播放倍率**推进：`duration` = 整张序列一圈的
-            //   素材秒数；`frame_speed` 默认 0.25 ⇒ 一圈 `duration / 0.25` 秒
-            //   （fog1 64 帧 × duration 1 s = 4 s 一圈；每 0.25 s 前进 4 帧）。
-            //   `=1` 回到上一轮（1 s 一圈），`=0` 由下面的 `age/life` 分支接管。
-            let period = (self.frame_duration / self.frame_speed).max(1e-4);
+            //   素材秒数；`frame_speed` 默认 1.0 ⇒ 一圈 `duration` 秒
+            //   （fog1 64 帧 × duration 1 s = 1 s 一圈；60 fps 下每帧 +1.07 帧）。
+            //   `=0.25` 回到上一轮（4 s 一圈），`=0` 由下面的 `age/life` 分支接管。
+            let period = (self.effective_frame_duration() / self.frame_speed).max(1e-4);
             (p.age * self.seq_mult / period).fract().max(0.0)
         } else {
             let t = p.age / p.life.max(1e-6);
             (t * self.seq_mult).fract().max(0.0)
+        }
+    }
+
+    /// 一圈的素材秒数：`.tex-json` 的 `duration`，**素材没写时按 `帧数 / 30`**
+    /// （WE 的默认序列播放率，30 fps）。
+    ///
+    /// 为什么需要这条兜底：不是每张精灵表都写 `duration`（旧实现没写就退回
+    /// `age/life`，把整张表拉长到粒子寿命只播一遍 ⇒ 少帧的表看起来"卡/像被裁掉"）。
+    /// 有 `duration` 的表（fog1 = 1 s / 64 帧）仍按作者值走，兜底不影响它们。
+    #[inline]
+    fn effective_frame_duration(&self) -> f32 {
+        if self.frame_duration > 1e-4 {
+            self.frame_duration
+        } else {
+            self.seq_frames.max(1) as f32 / 30.0
         }
     }
 
@@ -2231,6 +2297,17 @@ impl ParticleSystem {
     /// `false` 回旧行为（块大一倍）做 A/B —— 对应 `WE_PARTICLE_SIZE_LEGACY=1`。
     pub fn set_half_size(&mut self, on: bool) {
         self.half_size = on;
+    }
+
+    /// ★ 材质颜色（见 `material_color` 字段）。由建层时从材质文件读出后传入；
+    /// 没调用 ⇒ 白（= 材质无 color 字段的作者口径）。
+    pub fn set_material_color(&mut self, c: [f32; 3]) {
+        self.material_color = c;
+    }
+
+    /// ★ 逐级继承链的结果（对象 → preset → 材质 → 白），默认口径的出生色。
+    pub fn set_base_color(&mut self, c: [f32; 3]) {
+        self.base_color = c;
     }
 
     /// 精灵四边要过的**对象缩放**（见 `quad_scale` 字段上的注释）。
@@ -3169,6 +3246,16 @@ impl ParticleSystem {
             vel[1] * self.speed_mul,
             vel[2] * self.speed_mul,
         ];
+        // ★ 颜色口径（`WE_PARTICLE_MATERIAL_COLOR`，默认 Chain = 继承链）：
+        //   · Chain：出生色 = 继承链（对象 → preset → 材质 → 白），不叠 colorrandom；
+        //   · StrictMaterial（=1）：只取材质色（错误口径，A/B 用）；
+        //   · Legacy（=0）：保留 colorrandom 的随机色。
+        //   `colorchange` 算子另算（见 build），Chain 下照常叠 —— Ice 的暖色火靠它。
+        match color_mode() {
+            ColorMode::Chain => color = self.base_color,
+            ColorMode::StrictMaterial => color = self.material_color,
+            ColorMode::Legacy => {}
+        }
         color = [
             color[0] * self.color_mul[0],
             color[1] * self.color_mul[1],
@@ -3389,19 +3476,23 @@ impl ParticleSystem {
                 };
             }
             let mut col = p.color;
-            for (st, en, sv, ev) in &self.color_ops {
-                let f = if en > st {
-                    ((t - st) / (en - st)).clamp(0.0, 1.0)
-                } else if t >= *en {
-                    1.0
-                } else {
-                    0.0
-                };
-                col = [
-                    p.color[0] * (sv[0] + (ev[0] - sv[0]) * f),
-                    p.color[1] * (sv[1] + (ev[1] - sv[1]) * f),
-                    p.color[2] * (sv[2] + (ev[2] - sv[2]) * f),
-                ];
+            // ★ `StrictMaterial`（=1，错误口径）下不叠 colorchange；默认 Chain 与
+            //   Legacy 都照常叠（`torch.json` 的 `1 0.749 0 → 1 0 0` 是 Ice 暖色火的来源）。
+            if color_mode() != ColorMode::StrictMaterial {
+                for (st, en, sv, ev) in &self.color_ops {
+                    let f = if en > st {
+                        ((t - st) / (en - st)).clamp(0.0, 1.0)
+                    } else if t >= *en {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    col = [
+                        p.color[0] * (sv[0] + (ev[0] - sv[0]) * f),
+                        p.color[1] * (sv[1] + (ev[1] - sv[1]) * f),
+                        p.color[2] * (sv[2] + (ev[2] - sv[2]) * f),
+                    ];
+                }
             }
             // oscillateposition：按 mask 方向做正弦位移（简化）
             let mut pos = p.pos;
@@ -3864,10 +3955,15 @@ mod tests {
         }
         assert!(bins.len() >= 2, "4 帧精灵表上应当落在不同的帧上：{bins:?}");
         // sequence（未声明 animationmode）+ sequencemultiplier=2 ⇒ 帧值 = frac(age/life × 2)，随时间推进
+        // （把 duration 设成寿命 ⇒ loop 的 period = life，与旧的寿命口径同值，专门验 mult）
         let mut qs = ParticleSystem::new(mk("null", "2"), [0.0, 0.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 4);
         for _ in 0..3 {
             qs.update(1.0 / 30.0);
         }
+        let life0 = qs.particles[0].life;
+        qs.set_frame_duration(life0);
+        // 这条验的是「duration = 寿命」时的 mult 语义 ⇒ 显式 1.0（默认档是 0.5）
+        qs.set_frame_speed(1.0);
         let p0 = qs.particles[0];
         let want = (p0.age / p0.life * 2.0).fract();
         assert!((qs.frame_value(&p0) - want).abs() < 1e-6, "sequence 的帧值 = frac(age/life×mult)");
@@ -3919,11 +4015,12 @@ mod tests {
         }
     }
 
-    /// ★ `WE_PARTICLE_FRAME_SPEED`：默认 `0.25` ⇒ 一圈 = `duration / 0.25`。
-    /// fog1 的 64 帧 / duration 1 s 应 **4 s 走完一圈、每 0.25 s 前进 4 帧**；
-    /// `=1` 回到 1 s 一圈；`=0` 退回 `age/life`。
+    /// ★ `WE_PARTICLE_FRAME_SPEED`：默认 `1.0` ⇒ 一圈 = `duration` 的素材时长。
+    /// fog1 的 64 帧 / duration 1 s 应 **1 s 走完一圈**（60 fps 下每帧 +1.07 帧）；
+    /// `=0.25` 是上一轮的 4 s 慢放；`=0` 退回 `age/life`。
+    /// 另验**没有 duration 的精灵表**按 `帧数 / 30` 兜底（不再拉长到粒子寿命）。
     #[test]
-    fn frame_speed_defaults_to_quarter_speed_and_zero_falls_back() {
+    fn frame_speed_default_is_material_duration_and_missing_duration_falls_back_to_30fps() {
         let preset: ParticlePreset = serde_json::from_str(
             r#"{
             "emitter":[{"name":"sphererandom","origin":"0 0 0","directions":"1 1 0","distancemin":0,"distancemax":1,"rate":600}],
@@ -3934,29 +4031,102 @@ mod tests {
         .unwrap();
         let mut ps = ParticleSystem::new(preset, [0.0, 0.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 64);
         ps.set_frame_duration(1.0);
-        ps.set_frame_speed(0.25);
+        ps.set_frame_speed(1.0); // 新默认
         for _ in 0..10 {
             ps.update(1.0 / 30.0);
         }
         assert!(!ps.particles.is_empty());
         let p = ps.particles[0];
-        let want = (p.age / 4.0).fract();
+        let want = (p.age / 1.0).fract();
         assert!(
             (ps.frame_value(&p) - want).abs() < 1e-4,
-            "speed=0.25 ⇒ period = duration/0.25 = 4 s，实际 {} 期望 {}",
+            "speed=1 ⇒ period = duration = 1 s，实际 {} 期望 {}",
             ps.frame_value(&p),
             want
         );
-        // 0.25 s 应前进 4 帧（64 帧一圈）
+        // 1/16 s 应前进 4 帧（64 帧一圈 / 1 s）
         let f0 = (ps.frame_value(&p) * 64.0).floor();
         let mut q = p;
-        q.age = p.age + 0.25;
+        q.age = p.age + 1.0 / 16.0;
         let f1 = (ps.frame_value(&q) * 64.0).floor();
-        assert_eq!((f1 - f0).rem_euclid(64.0), 4.0, "0.25 s 必须前进 4 帧");
+        assert_eq!((f1 - f0).rem_euclid(64.0), 4.0, "1/16 s 必须前进 4 帧");
+        // 上一轮的 0.25 慢放仍可复现：0.25 s 也是 4 帧，但一圈 4 s
+        ps.set_frame_speed(0.25);
+        let want_slow = (p.age / 4.0).fract();
+        assert!((ps.frame_value(&p) - want_slow).abs() < 1e-4, "speed=0.25 ⇒ 4 s 一圈");
         // `=0` ⇒ legacy（age/life），即使 frame_mode 仍是 loop
         ps.set_frame_speed(0.0);
         let want_legacy = (p.age / p.life).fract();
         assert!((ps.frame_value(&p) - want_legacy).abs() < 1e-4, "speed=0 必须退回 age/life");
+
+        // duration 缺失 ⇒ 帧数/30 = 30 帧 1 s 一圈（不是 age/life）
+        let mut ns = ParticleSystem::new(
+            serde_json::from_str(
+                r#"{
+                "emitter":[{"name":"sphererandom","origin":"0 0 0","directions":"1 1 0","distancemin":0,"distancemax":1,"rate":600}],
+                "initializer":[{"name":"lifetimerandom","min":10,"max":10},{"name":"sizerandom","min":10,"max":10}],
+                "renderer":[{"name":"sprite"}],"maxcount":4
+            }"#,
+            )
+            .unwrap(),
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            30,
+        );
+        ns.set_frame_speed(1.0);
+        for _ in 0..5 {
+            ns.update(1.0 / 30.0);
+        }
+        let np = ns.particles[0];
+        let want_fallback = (np.age / 1.0).fract(); // 30 帧 / 30 fps = 1 s
+        assert!(
+            (ns.frame_value(&np) - want_fallback).abs() < 1e-4,
+            "无 duration ⇒ 30 帧按 1 s 一圈，实际 {} 期望 {}",
+            ns.frame_value(&np),
+            want_fallback
+        );
+    }
+
+    /// ★ 用户拍板的**折中档**：默认 `WE_PARTICLE_FRAME_SPEED = 0.5` ⇒ 64 帧的
+    /// fog1 一圈 **2 s = 32 帧/秒**；60 fps 下同一精灵帧连续出现约 2 次；
+    /// 按 1/16 s 采样，帧号每步 **+2**。
+    #[test]
+    fn frame_speed_default_is_half_speed_two_second_loop() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","origin":"0 0 0","directions":"1 1 0","distancemin":0,"distancemax":1,"rate":600}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10},{"name":"sizerandom","min":10,"max":10}],
+            "renderer":[{"name":"sprite"}],"maxcount":4
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(preset, [0.0, 0.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 64);
+        ps.set_frame_duration(1.0);
+        // 不调 set_frame_speed ⇒ 用默认档
+        for _ in 0..10 {
+            ps.update(1.0 / 30.0);
+        }
+        assert_eq!(ps.frame_speed, 0.5, "默认必须是 0.5（2 s 一圈）");
+        let p = ps.particles[0];
+        let want = (p.age / 2.0).fract();
+        assert!(
+            (ps.frame_value(&p) - want).abs() < 1e-4,
+            "默认 ⇒ period = 2 s，实际 {} 期望 {}",
+            ps.frame_value(&p),
+            want
+        );
+        let f0 = (ps.frame_value(&p) * 64.0).floor();
+        let mut q = p;
+        q.age = p.age + 1.0 / 16.0;
+        let f1 = (ps.frame_value(&q) * 64.0).floor();
+        assert_eq!((f1 - f0).rem_euclid(64.0), 2.0, "1/16 s 必须前进 2 帧");
+        let per_frame: f32 = (64.0 * 0.5) / 60.0;
+        assert!(
+            (1.0 / per_frame).round() == 2.0,
+            "60 fps 下同帧重复应约 2 次，实际 {:.3}",
+            1.0 / per_frame
+        );
     }
 
     /// ★ 方向空间：`set_dir_xform` 的矩阵要作用在**中心与速度**上（`world_pv`）；

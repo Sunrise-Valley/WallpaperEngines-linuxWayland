@@ -4483,6 +4483,7 @@ impl SceneRenderer {
         emit_scale: [f32; 2],
         emit_m3: Option<[f32; 9]>,
         dir_m3: Option<[f32; 9]>,
+        obj_color: [f32; 3],
     ) -> Option<(
         gl_ctx::GlBatch,
         particles::ParticleSystem,
@@ -4494,9 +4495,23 @@ impl SceneRenderer {
     )> {
         let pdbg = std::env::var_os("WE_DEBUG_PARTICLES_BUILD").is_some();
         let particle_legacy = std::env::var("WE_PARTICLE_LEGACY").ok().as_deref() == Some("1");
-        // 材质 → shader + 贴图 + 混合
-        let (shader_name, tex_name, additive, pmat_combos) = match pkg
-            .get(pkg_bytes, &preset.material)
+        // 材质 → shader + 贴图 + 混合 + 作者颜色
+        let mat_raw = pkg.get(pkg_bytes, &preset.material);
+        // 作者颜色：直接看原始 JSON ⇒ 不用给 `shader::MaterialPass` 加字段。
+        let mat_rgb = mat_raw
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+            .and_then(|v| particle_material_color_json(&v));
+        // ★ 逐级继承链（`WE_PARTICLE_MATERIAL_COLOR` 默认）：对象 color → preset
+        //   color/tint → 材质 color/tint/g_Color → 白。取第一个"写了"的层；
+        //   对象色接近白就当没写（`scene.json` 会补默认 "1 1 1"，无法区分）。
+        let preset_rgb = preset
+            .color
+            .as_ref()
+            .and_then(json_color_rgb)
+            .or_else(|| preset.tint.as_ref().and_then(json_color_rgb));
+        let obj_rgb = if is_near_white(obj_color) { None } else { Some(obj_color) };
+        let base_rgb = obj_rgb.or(preset_rgb).or(mat_rgb).unwrap_or([1.0, 1.0, 1.0]);
+        let (shader_name, tex_name, additive, pmat_combos) = match mat_raw
             .and_then(|b| we_scene::json::from_slice::<shader::MaterialFile>(b).ok())
             .and_then(|m| m.passes.into_iter().next())
         {
@@ -4663,6 +4678,9 @@ impl SceneRenderer {
             ov
         };
         let mut sys = particles::ParticleSystem::new(preset, origin, [sc[0], sc[1]], ov, frames);
+        // ★ 颜色链：`base_color` 默认口径；`material_color` 只给 `=1` A/B 用。
+        sys.set_base_color(base_rgb);
+        sys.set_material_color(mat_rgb.unwrap_or([1.0, 1.0, 1.0]));
         // ★ 精灵表一圈的秒数（`WE_PARTICLE_FRAME_MODE=loop` 用它推进帧号）。
         sys.set_frame_duration(frame_duration);
         // ★ 方向空间：局部方向 → 场景方向的 R·sign(scale)（`WE_PARTICLE_DIR_SPACE=world`）。
@@ -10859,7 +10877,7 @@ impl SceneRenderer {
             let (batch, sys, additive, shader_name, tex_name, frames, maxc) =
                 match self.build_particle_layer(
                     pkg, pkg_bytes, assets, &obj.name, preset, &ov, origin, sc, emit_scale,
-                    emit_m3, dir_m3,
+                    emit_m3, dir_m3, obj.color_rgb(),
                 ) {
                     Some(v) => v,
                     None => continue,
@@ -11159,6 +11177,7 @@ impl SceneRenderer {
                     emit_scale,
                     None,
                     dir_m3,
+                    obj.color_rgb(),
                 ) {
                     Some((cbatch, csys, cadditive, cshader, ctex, cframes, cmaxc)) => {
                         println!(
@@ -16351,7 +16370,7 @@ const MESH_MIN_DEV: f32 = 0.15;
 ///
 /// * `装配位移`：bind → 装配后（MDLSv2 蒙皮 + animationlayers 姿态）的最大逐顶点位移。
 /// 实测分布（本机三张壁纸，归一化）：
-/// ```
+/// ```text
 /// 2887537617 底层1 .572 底层2 .277 底层4 .418 tou .624 | 头发1 .001 B沙发 .000
 /// 3704273480 身体---拆分 .746（bind 本身已是装配姿态，残差 .746）
 /// 2861113973 девка/плащ/рука*/хало .000 люстра .000/.112
@@ -16634,7 +16653,7 @@ mod tests {
     /// · 根不是容器（叶子是粒子那条）保持旧口径。
     #[test]
     fn y_mirror_applies_at_the_chain_root_only() {
-        let (h, cy) = (2160.0_f32, 1080.0_f32);
+        let h = 2160.0_f32;
         // 单层链：根=叶子 ⇒ 与旧行为一致
         assert_eq!(chain_level_origin_y(1900.0, true, false, true, h), 260.0);
         assert_eq!(chain_level_origin_y(1080.0, true, false, true, h), 1080.0);
@@ -18392,5 +18411,117 @@ mod setprop_fast_tests {
         // 收尾回默认，别影响同进程里别的用例
         set_time_scale(1.0);
         assert_eq!(time_scale(), 1.0);
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 粒子材质颜色（`WE_PARTICLE_MATERIAL_COLOR`，默认开）
+// ══════════════════════════════════════════════════════════════════════════
+
+/// 解析一个 WE 颜色 JSON：`"r g b"` / `"r g b a"` 字符串、`[r,g,b]` 数组、
+/// `{"value": ...}`（`constantshadervalues` 的绑定对象）都认。
+///
+/// 量纲：WE 编辑器写 0..255，运行时写 0..1。任一分量 > 1.0 ⇒ 整组按 0..255
+/// 归一化（与 `vendor/linux-wallpaperengine` 的 `ColorBuilder::parse` 一致）。
+fn json_color_rgb(v: &serde_json::Value) -> Option<[f32; 3]> {
+    use serde_json::Value;
+    let mut out = match v {
+        Value::String(s) => {
+            let nums: Vec<f32> = s
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|t| !t.is_empty())
+                .filter_map(|t| t.parse::<f32>().ok())
+                .collect();
+            if nums.len() < 3 {
+                return None;
+            }
+            [nums[0], nums[1], nums[2]]
+        }
+        Value::Array(a) if a.len() >= 3 => [
+            a[0].as_f64()? as f32,
+            a[1].as_f64()? as f32,
+            a[2].as_f64()? as f32,
+        ],
+        Value::Object(o) => {
+            if let Some(inner) = o.get("value") {
+                return json_color_rgb(inner);
+            }
+            return None;
+        }
+        _ => return None,
+    };
+    let m = out[0].abs().max(out[1].abs()).max(out[2].abs());
+    if m > 1.0 {
+        for c in &mut out {
+            *c /= 255.0;
+        }
+    }
+    Some(out)
+}
+
+/// 粒子材质的作者颜色：`passes[0]` 的 `color` → `tint` →
+/// `constantshadervalues.{g_Color,g_Color4,g_TintColor,g_Tint,color,tint}`。
+/// **没写 ⇒ `None`**（继承链里继续往下/最后兜白，见调用处）。
+fn particle_material_color_json(v: &serde_json::Value) -> Option<[f32; 3]> {
+    let pass = v.get("passes")?.get(0)?;
+    for key in ["color", "tint"] {
+        if let Some(c) = pass.get(key).and_then(json_color_rgb) {
+            return Some(c);
+        }
+    }
+    if let Some(csv) = pass.get("constantshadervalues") {
+        for key in ["g_Color", "g_Color4", "g_TintColor", "g_Tint", "color", "tint"] {
+            if let Some(c) = csv.get(key).and_then(json_color_rgb) {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+/// `color` 是否"没写"（≈ 白）：`scene.json` 给每个对象补默认 `"1 1 1"`，
+/// 无法区分"作者写了白"与"没写" ⇒ 继承链把每通道 ≥ 0.999 当作没有覆盖。
+fn is_near_white(c: [f32; 3]) -> bool {
+    c.iter().all(|v| *v >= 1.0 - 1.0 / 255.0)
+}
+
+#[cfg(test)]
+mod material_color_tests {
+    use super::*;
+
+    fn c(s: &str) -> Option<[f32; 3]> {
+        let v: serde_json::Value = serde_json::from_str(s).unwrap();
+        particle_material_color_json(&v)
+    }
+
+    #[test]
+    fn no_color_field_means_none_so_the_chain_falls_through() {
+        assert_eq!(
+            c(r#"{"passes":[{"shader":"genericparticle","textures":["particle/halo_2"]}]}"#),
+            None
+        );
+        assert_eq!(c(r#"{"shader":"x"}"#), None);
+    }
+
+    #[test]
+    fn reads_pass_color_and_normalizes_0_255() {
+        let w = c(r#"{"passes":[{"color":"255 128 64"}]}"#).unwrap();
+        assert!((w[0] - 1.0).abs() < 1e-6 && (w[1] - 0.502).abs() < 1e-3 && (w[2] - 0.251).abs() < 1e-3);
+        assert_eq!(c(r#"{"passes":[{"tint":[0.25,0.5,0.75]}]}"#), Some([0.25, 0.5, 0.75]));
+    }
+
+    #[test]
+    fn reads_g_color_from_constantshadervalues() {
+        let w = c(r#"{"passes":[{"constantshadervalues":{"g_Color4":{"value":"255 0 0 255"}}}]}"#).unwrap();
+        assert_eq!(w, [1.0, 0.0, 0.0]);
+    }
+
+    /// 继承链把"接近白"当没写：`scene.json` 默认补 `"1 1 1"`，无法区分作者写白。
+    #[test]
+    fn near_white_is_treated_as_unset() {
+        assert!(is_near_white([1.0, 1.0, 1.0]));
+        assert!(is_near_white([1.0, 1.0 - 1.0 / 255.0, 1.0]));
+        assert!(!is_near_white([1.0, 1.0, 0.99]));
+        assert!(!is_near_white([0.9, 1.0, 1.0]));
     }
 }
