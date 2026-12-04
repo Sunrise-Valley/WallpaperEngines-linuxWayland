@@ -15,6 +15,7 @@ use crate::single;
 use crate::tray;
 use crate::we_ui;
 use crate::win_activate;
+use crate::wallpaper_prefs;
 use crate::wp::{library, local, native, proto, workshop};
 use cosmic::app::context_drawer;
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
@@ -79,31 +80,10 @@ pub struct AppModel {
     native_last: Option<(String, String)>,
     /// 内核最近一次 `set` 回执里的四项（界面拿它显示"内核当前值"）
     kernel_perf: Option<(u64, String, String, String)>,
-    /// **逐场景帧率表**（`~/.local/share/wallpaper-hub/scene_fps.json`）：壁纸 id → fps。
-    ///
-    /// 2026-10-14 起帧率不再有全局档：表里有记录就用它，没有就用 [`config::SCENE_FPS_DEFAULT`]（60）。
-    /// 这就是"重场景 30、轻场景 60"能同时成立的原因（见 `config::fps_for_scene` 的头注释）；
-    /// 也让"每次应用都被盖成 30"这个病根彻底消失。
-    scene_fps: BTreeMap<String, u64>,
-    /// 自适应状态：本场景连续几次实测"明显跑不到"（见 `config::adapt_step`）。
-    adapt_streak: u8,
-    /// 已经为**当前这条场景**做过自适应降档（同一条不重复动作；切场景会清）。
-    adapt_done: bool,
-    /// 自适应「升回」连击：降档后连续多少条**负载干净**的样本（见 `config::adapt_recover_step`）。
-    /// 满足 `config::adapt_should_upgrade` 就升回 60（同样出声）。
-    adapt_recover_streak: u8,
-    /// 自适应降档发生的时刻（升回要求"距降档 ≥ `config::ADAPT_UPGRADE_MIN_SECS`"）。
-    adapt_downgraded_at: Option<std::time::Instant>,
-    /// 当前"跑不到"连击窗口里实测值的 `(min, max)`：判"是不是**稳定**地跑不到"用
-    /// （忽高忽低 = 外部负载在忽强忽弱 ⇒ 不降档，见 `config::ADAPT_PLATEAU_SPREAD`）。
-    adapt_span: Option<(f64, f64)>,
-    /// 自适应正在盯哪条场景（换了就清零重测，先按 60 跑）。
-    adapt_scene: Option<String>,
-    /// 内核累计帧数的上一次采样（帧数, 时刻）—— 两次之差 ÷ 间隔 = **实际**帧率。
-    frame_sample: Option<(u64, std::time::Instant)>,
-    /// 自适应最近一次动作/判定（含"因为外部负载所以不降档"）的那句话 ——
-    /// 界面上给用户看：绝不偷偷降，也绝不偷偷不降。文案由 `config::adapt_*_note` 生成。
-    adapt_note: Option<String>,
+    /// 最近一次帧率下发的来源（日志/界面提示用）。
+    /// **不再有逐场景表 / 自适应降档**：帧率的唯一真源是「壁纸目录的
+    /// `.wallpaper-hub.json` → 设置页全局默认」，下发只有一条 `set fps`。
+    fps_last: Option<(u64, config::FpsSource)>,
     /// **音频分析可用输出（sink）列表**：内核 `audio sinks` 回执。
     /// 空 + `audio_sinks_err = None` = 还没拉到（正在枚举）。
     audio_sinks: Vec<native::SinkInfo>,
@@ -332,12 +312,14 @@ pub enum Message {
     NativeReply(String, String),
     /// 性能档位：点了某一档（`powersave` / `balanced` / `quality`）
     PerfPreset(String),
-    /// 高级：帧率 ±step（**本场景**的微调；不再动任何全局档）
+    /// 壁纸属性：本壁纸帧率 ±step（写壁纸目录的 `.wallpaper-hub.json`）
     PerfFpsStep(i64),
-    /// 帧率档：把**本场景**改回自适应（删掉这条场景的记录 ⇒ 默认 60；实测不够自动降 30）
-    SceneFpsAuto,
-    /// 帧率档：把**本场景**钉成某个值（60 / 30），并按这条场景记住
-    SceneFpsFixed(u64),
+    /// 壁纸属性：把本壁纸帧率设成某个值（滑杆松手 / 脚本）；写壁纸文件并热下发
+    WallpaperFpsSet(u64),
+    /// 壁纸属性：恢复默认（删掉壁纸文件里的 fps；没有其它键时连文件一起删）
+    WallpaperFpsReset,
+    /// 设置页：全局默认帧率（没有单独配置的壁纸跟随它）
+    GlobalFpsSet(u64),
     /// 高级：渲染尺寸 物理(锐) ↔ 逻辑(省 GPU)
     PerfScaleToggle,
     /// 高级：特效链 全部 ↔ 无
@@ -727,6 +709,8 @@ impl cosmic::Application for AppModel {
         });
         let time_scale_arg = arg_of("--time-scale").and_then(|v| v.trim().parse::<f32>().ok());
         let volume_arg = arg_of("--volume").and_then(|v| v.trim().parse::<f32>().ok());
+        // 验收/脚本：直接走设置页同一条 Message（`--global-fps 15|60`）。
+        let global_fps_arg = arg_of("--global-fps").and_then(|v| v.trim().parse::<u64>().ok());
         let drag_arg = |name: &str, knob: u8| -> Option<Drag> {
             let v = arg_of(name)?;
             let mut it = v.split(':');
@@ -848,25 +832,15 @@ impl cosmic::Application for AppModel {
         let filter_lines = config.workshop_filter_state.clone();
         let filter_fold = fold_from_lines(&config.workshop_fold);
 
-        // 2026-10-14：帧率**不再是全局的**。旧配置里那个全局 `fps` 键（曾经被拿来每次应用
-        // 都下发、把场景自己的帧率盖成 30）现在既不被读取也不再写入 ⇒ 这里如实说一句。
-        match legacy_global_fps(Self::APP_ID) {
-            Some(old) => eprintln!(
-                "[fps] 旧配置里的全局 fps={old} **不再生效**：帧率已改为逐场景（默认 {}；可按场景钉 {}）。\
-                 这条老值不会被下发，也不会覆盖任何场景",
-                config::SCENE_FPS_DEFAULT,
-                config::SCENE_FPS_HEAVY
-            ),
-            None => eprintln!(
-                "[fps] 帧率是**逐场景**的：默认 {}；可按场景钉 {}（重场景 GPU 会满）；\
-                 没记过的场景自适应（实测连续 {} 次低于 {:.0}、且机器上没有别的负载时才降 {}）",
-                config::SCENE_FPS_DEFAULT,
-                config::SCENE_FPS_HEAVY,
-                config::ADAPT_FAIL_STREAK,
-                config::ADAPT_FAIL_FPS,
-                config::SCENE_FPS_HEAVY
-            ),
-        }
+        // 2026-12-04：帧率**单一真源** —— 壁纸目录 `.wallpaper-hub.json` > 设置页全局默认。
+        // 没有逐场景表、没有自适应降档；越界只在夹紧时出声。
+        eprintln!(
+            "[fps] 全局默认={} fps（范围 {}..{}）；逐壁纸配置={}（存在且含 fps 时优先；不存在则不写盘）",
+            config.default_fps,
+            config::FPS_MIN,
+            config::FPS_MAX,
+            wallpaper_prefs::FILE_NAME
+        );
 
         let start_native = config.backend_native;
         // ★ 2026-10-15：连上内核时"自动推进上次应用"的总开关。
@@ -909,16 +883,7 @@ impl cosmic::Application for AppModel {
             backend_native: start_native,
             native_last: None,
             kernel_perf: None,
-            // 逐场景帧率表（读不到就是空的 ⇒ 全部走"默认 60 + 自适应"）
-            scene_fps: load_scene_fps(),
-            adapt_streak: 0,
-            adapt_done: false,
-            adapt_recover_streak: 0,
-            adapt_downgraded_at: None,
-            adapt_span: None,
-            adapt_scene: None,
-            frame_sample: None,
-            adapt_note: None,
+            fps_last: None,
             audio_sinks: Vec::new(),
             audio_sinks_err: None,
             audio_sinks_asked: false,
@@ -1143,18 +1108,6 @@ impl cosmic::Application for AppModel {
             let task = app.update(Message::SetCardSize(i));
             command = Task::batch(vec![command, task]);
         }
-        // --perf-msg 的每一条都走和对应按钮完全相同的 update 分支
-        for name in perf_msgs {
-            match perf_msg_from_name(&name) {
-                Some(msg) => {
-                    let task = app.update(msg);
-                    command = Task::batch(vec![command, task]);
-                }
-                None => eprintln!(
-                    "[--perf-msg] 不认识的名字：{name}（可用 fps-5 / fps+5 / scale / effects / sleep / push）"
-                ),
-            }
-        }
         // 启动就先用**本地扫描**把列表填上：扫的是**本地库根目录**（默认 `~/Templates`）
         // 加可选的 Steam 工坊目录 —— 这个程序不需要 Steam 客户端，壁纸在哪就扫哪。
         app.sync_library_roots();
@@ -1178,6 +1131,23 @@ impl cosmic::Application for AppModel {
             command = Task::batch(vec![command, sel]);
         }
 
+        // 全局默认帧率（走设置页同一条分支）；放在选中之后 ⇒ 当前壁纸能立刻热生效。
+        if let Some(v) = global_fps_arg {
+            let task = app.update(Message::GlobalFpsSet(v));
+            command = Task::batch(vec![command, task]);
+        }
+        // --perf-msg 的每一条都走和对应按钮完全相同的 update 分支
+        for name in perf_msgs {
+            match perf_msg_from_name(&name) {
+                Some(msg) => {
+                    let task = app.update(msg);
+                    command = Task::batch(vec![command, task]);
+                }
+                None => eprintln!(
+                    "[--perf-msg] 不认识的名字：{name}（可用 fps-5 / fps+5 / scale / effects / sleep / push）"
+                ),
+            }
+        }
         // --apply-id <id>：**不在这里下发**（此刻 socket 还没就绪）—— 记在 `pending_apply_id`，
         // 第一次连上内核时补跑一遍 `apply_native`（和 `--toggle-prop` 的补跑同一个套路）。
         // --color-set <项>:<值>：对**当前选中**那条壁纸设色彩（= 拖一下属性面板里的滑块）。
@@ -1582,9 +1552,6 @@ impl cosmic::Application for AppModel {
                     }
                     self.cpu_sample = Some((n.cpu_s, now));
                 }
-                // 自适应：用内核累计帧数的两次采样算实际帧率；持续明显跑不到就把本场景降到 30
-                // （只在"自动档"上动手，且降的时候会说话 —— 见 `tick_adaptive`）。
-                self.tick_adaptive();
                 // 内核无状态：重启后不记得界面设过什么 ⇒ 每次「从连不上变成连上」都补发一次四项。
                 // 界面侧的改动是即时下发的，所以只在还没同步过时补，不每 3 秒重发一遍。
                 match self.native.is_some() {
@@ -1592,7 +1559,7 @@ impl cosmic::Application for AppModel {
                         // 帧率按**这条场景**算（逐场景表 → 默认 60），再不是一把全局的尺；
                         // 日志里会写明来源。三项（尺寸/特效/睡眠）仍是全局偏好。
                         let sid = self.current_scene_id();
-                        self.push_scene_perf(sid.as_deref(), None, "启动同步");
+                        self.push_scene_perf(sid.as_deref(), "启动同步");
                         // 取景模式也补一次：它是几何设置（跟四项分开存），内核重启后同样得知道
                         let fit = if self.config.fit_mode.is_empty() {
                             "cover".to_string()
@@ -1853,23 +1820,24 @@ impl cosmic::Application for AppModel {
             }
 
             Message::PerfFpsStep(step) => {
-                // 微调**本场景**的帧率（写进逐场景表；不再动任何全局档）
-                let sid = self.current_scene_id();
-                let (cur, _src) = config::fps_for_scene(&self.scene_fps, sid.as_deref());
+                // 微调**本壁纸**的帧率（写壁纸目录的 .wallpaper-hub.json）
+                let (cur, _src) = self.current_fps();
                 let new = config::step_fps(cur, step);
                 if new != cur {
-                    self.set_scene_fps_now(new, &format!("内核: 本场景帧率 {cur} → {new} fps"));
+                    self.set_wallpaper_fps(new, &format!("壁纸帧率 {cur} → {new} fps"));
                 }
             }
 
-            // 帧率档（**本场景**三选一）：自适应（默认 60）/ 固定 60 / 固定 30。
-            // 两者都写进逐场景表 ⇒ "按这条场景记住"，别的场景不受牵连。
-            Message::SceneFpsAuto => {
-                self.clear_scene_fps_now("内核: 本场景帧率 → 自适应");
+            Message::WallpaperFpsSet(v) => {
+                self.set_wallpaper_fps(v, &format!("壁纸帧率 → {} fps", config::clamp_fps(v)));
             }
 
-            Message::SceneFpsFixed(fps) => {
-                self.set_scene_fps_now(fps, &format!("内核: 本场景帧率 → {fps} fps"));
+            Message::WallpaperFpsReset => {
+                self.reset_wallpaper_fps("恢复默认帧率");
+            }
+
+            Message::GlobalFpsSet(v) => {
+                self.set_global_fps(v);
             }
 
             Message::PerfScaleToggle => {
@@ -1892,7 +1860,7 @@ impl cosmic::Application for AppModel {
 
             Message::PerfPush => {
                 let sid = self.current_scene_id();
-                self.push_scene_perf(sid.as_deref(), None, "内核: 手动下发");
+                self.push_scene_perf(sid.as_deref(), "内核: 手动下发");
             }
 
 
@@ -2810,7 +2778,7 @@ impl AppModel {
         }
 
         let sid = self.current_scene_id();
-        self.push_scene_perf(sid.as_deref(), None, &note);
+        self.push_scene_perf(sid.as_deref(), &note);
     }
 
     /// 当前该按**哪条场景**算帧率：内核正在播的那条 → 上次下发的那条 → 界面选中的那条。
@@ -2827,22 +2795,45 @@ impl AppModel {
             .or_else(|| self.selected.clone())
     }
 
-    /// 把「这条场景的 fps + 全局三项（尺寸/特效/睡眠）」下发内核，并**留一行日志说明 fps 的来源**。
+    /// 壁纸 id → 壁纸目录（逐壁纸配置文件的落点）。
+    fn wallpaper_dir(&self, id: &str) -> Option<PathBuf> {
+        self.wallpapers
+            .iter()
+            .find(|w| w.id == id)
+            .and_then(native::entry_dir)
+    }
+
+    /// 这条壁纸实际用的帧率 + 来源（壁纸文件 > 全局默认）。
+    fn fps_for(&self, id: Option<&str>) -> (u64, config::FpsSource) {
+        let dir = id.and_then(|id| self.wallpaper_dir(id));
+        wallpaper_prefs::resolve(dir.as_deref(), self.config.default_fps)
+    }
+
+    /// 详情面板当前那条壁纸该用的帧率（选中的优先；没选中才用正在播的）。
+    fn current_fps(&self) -> (u64, config::FpsSource) {
+        let id = self.selected.clone().or_else(|| self.current_scene_id());
+        self.fps_for(id.as_deref())
+    }
+
+    /// **唯一**下发帧率/三项的地方：内容切换、启动同步、手动下发都走它。
     ///
-    /// 这是**唯一**下发性能四项的地方 —— `apply` / 档位 / 逐项 / 微调 / 自适应 / 启动同步都走它。
-    /// 2026-10-14 之前的问题是"每次应用都下发一个固定数、还把 drop-in 的 `WE_SCENE_FPS=60` 盖掉"；
-    /// 现在 fps 一律来自 [`config::fps_for_scene`]（表 → 默认 60），
-    /// `force` 只给"刚由用户 / 自适应定下的值"用，好让日志如实写"来源=用户选择 / 自适应"。
-    fn push_scene_perf(&mut self, id: Option<&str>, force: Option<(u64, config::FpsSource)>, why: &str) {
+    /// 帧率在这一处解析：壁纸目录的 `.wallpaper-hub.json` → 设置页全局默认。
+    /// 没有第二张表、没有自适应回写；日志必须写明来源，方便对账。
+    fn push_scene_perf(&mut self, id: Option<&str>, why: &str) {
         let (scale, effects, sleep) = config::effective(&self.config);
-        let (fps, src) = resolve_fps(&self.scene_fps, id, force);
+        let (fps, src) = self.fps_for(id);
         let scene = id.unwrap_or("(无场景)");
-        // ★ 用户要求的那一行：来源必须写清楚，绝不静默覆盖（来源=逐场景表/用户选择/默认/自适应）。
+        let file = id
+            .and_then(|id| self.wallpaper_dir(id))
+            .map(|d| wallpaper_prefs::path(&d))
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(无)".into());
         eprintln!(
-            "[控制面] 下发 fps={fps}（来源={}）· 场景={scene} · scale={scale} effects={effects} sleep={sleep} · {why}",
+            "[控制面] 下发 fps={fps}（来源={} · 文件={file}）· 场景={scene} · scale={scale} effects={effects} sleep={sleep} · {why}",
             src.label()
         );
-        let note = format!("{why} → {fps} fps（来源：{}）", src.label());
+        self.fps_last = Some((fps, src));
+        let note = format!("{why} → {}（{}）", config::fps_label(fps, src), src.label());
         if native::request_async(native::cmd_set(fps, &scale, &effects, &sleep)) {
             self.perf_synced = true;
             self.native_note = Some(note);
@@ -2852,195 +2843,98 @@ impl AppModel {
         }
     }
 
-    /// 用户给**本场景**钉一个 fps（写进逐场景表 + 落盘 + 下发）。
-    fn set_scene_fps_now(&mut self, fps: u64, why: &str) {
-        let Some(id) = self.current_scene_id() else {
+    /// 用户给**这条壁纸**设帧率：写壁纸目录的 `.wallpaper-hub.json`（此刻才创建），
+    /// 若是正在播的那条就立刻热下发（不重建场景）。
+    fn set_wallpaper_fps(&mut self, fps: u64, why: &str) {
+        let Some(id) = self.selected.clone().or_else(|| self.current_scene_id()) else {
             self.native_note = Some("还没有选中/在播的壁纸 ⇒ 先选一条再设帧率".into());
-            eprintln!("[控制面] 改 fps 被忽略：{why}（没有场景）");
+            eprintln!("[控制面] 改 fps 被忽略：{why}（没有壁纸）");
             return;
         };
-        let v = config::set_scene_fps(&mut self.scene_fps, &id, fps);
-        save_scene_fps(&self.scene_fps);
-        // 用户刚给这条钉过 ⇒ 它不再自适应（免得自适应回头把用户的选择盖掉）
-        if self.adapt_scene.as_deref() == Some(id.as_str()) {
-            self.adapt_done = true;
-        }
-        // 用户的选择优先：升回连击 / 降档时刻 / 连击窗口一起清掉（这条场景已经不由自适应管了）
-        self.adapt_recover_streak = 0;
-        self.adapt_downgraded_at = None;
-        self.adapt_span = None;
-        self.adapt_note = None;
-        self.push_scene_perf(Some(&id), Some((v, config::FpsSource::UserChoice)), why);
-    }
-
-    /// 用户给**本场景**改回自适应（删掉记录 ⇒ 默认 60 + 实测不够自动降 30）。
-    fn clear_scene_fps_now(&mut self, why: &str) {
-        let Some(id) = self.current_scene_id() else {
-            self.native_note = Some("还没有选中/在播的壁纸 ⇒ 先选一条再设帧率".into());
+        let Some(dir) = self.wallpaper_dir(&id) else {
+            self.error = Some(format!("找不到壁纸 {id} 的目录，帧率没保存"));
             return;
         };
-        let had = config::clear_scene_fps(&mut self.scene_fps, &id);
-        save_scene_fps(&self.scene_fps);
-        // 重开自适应：盯上这条、计数清零（升回连击与降档时刻也一起清）
-        self.adapt_scene = Some(id.clone());
-        self.adapt_done = false;
-        self.adapt_streak = 0;
-        self.adapt_recover_streak = 0;
-        self.adapt_downgraded_at = None;
-        self.adapt_span = None;
-        self.frame_sample = None;
-        self.adapt_note = None;
-        eprintln!(
-            "[控制面] 场景 {id} 帧率 → 自适应（{}）；默认 {} fps，实测连续 {} 次低于 {:.0}（且负载干净）才降 {}；\
-             机器上有别的负载（loadavg 高）时不判定，降档后负载长期干净会升回（来源=用户选择）",
-            if had { "以前记的固定档已删" } else { "本来就没记过" },
-            config::SCENE_FPS_DEFAULT,
-            config::ADAPT_FAIL_STREAK,
-            config::ADAPT_FAIL_FPS,
-            config::SCENE_FPS_HEAVY
-        );
-        self.push_scene_perf(Some(&id), None, why);
-    }
-
-    /// 自适应：用内核**累计帧数**的两次采样算**实际**帧率；持续明显跑不到就把本场景降到 30，
-    /// 负载长期干净后**升回** 60。
-    ///
-    /// 只在"自动档"上动手（逐场景表里没有记录 —— 用户钉过的场景一个字都不动），
-    /// 而且每次**判定**都必须说话：日志一行 + `adapt_note` 显示在设置页，降 / 升 / 不降都出声。
-    /// 采样源是 `status.frames`（内核每渲染一帧 +1，`status` 里就有），所以这是**实测**而不是猜。
-    ///
-    /// **先看机器有没有别的负载**（2026-10-15 修）：`/proc/loadavg` 明显高 ⇒ 这次实测值反映的是
-    /// "别人在抢 CPU / 内存带宽"（本机是 APU，GPU 与 CPU 共享内存带宽），不是这条场景的能力
-    /// ⇒ 整个观测丢掉、**不判定**（既不 +1 也不清零）。降档后连续 `ADAPT_RECOVER_STREAK` 条
-    /// 干净样本 + 距降档 `ADAPT_UPGRADE_MIN_SECS` 秒 ⇒ 升回（GPU 打满则判为真重场景，不升）。
-    fn tick_adaptive(&mut self) {
-        let Some(n) = self.native.clone() else {
-            self.frame_sample = None;
-            return;
-        };
-        let id = self.playing_id();
-        // 换场景 ⇒ 自适应重新起测（先按 60 跑）
-        if self.adapt_scene != id {
-            self.adapt_scene = id.clone();
-            self.adapt_streak = 0;
-            self.adapt_done = false;
-            self.adapt_recover_streak = 0;
-            self.adapt_downgraded_at = None;
-            self.adapt_span = None;
-            self.frame_sample = None;
-        }
-        // 没在画（暂停 / 被遮挡 / 没内容）⇒ 不采样、不判定
-        if !n.playing || n.suppressed || n.user_paused {
-            self.frame_sample = None;
-            return;
-        }
-        let now = std::time::Instant::now();
-        // 只有"自动档"才自适应：用户钉过（表里有记录）的场景一个字都不动
-        if !adaptive_armed(&self.scene_fps, id.as_deref()) {
-            self.frame_sample = Some((n.frames, now));
-            return;
-        }
-        let prev = self.frame_sample.replace((n.frames, now));
-        let Some((pf, pat)) = prev else { return };
-        // 计数器被重置（换了内容）⇒ 这一次不算
-        if n.frames < pf {
-            return;
-        }
-        let dt = now.duration_since(pat).as_secs_f64();
-        if dt < config::ADAPT_SAMPLE_MIN_SECS {
-            return; // 采样间隔太短，噪声大
-        }
-        let measured = (n.frames - pf) as f64 / dt;
-        let scene = id.as_deref().unwrap_or("(未知)");
-        // 机器上有没有**别人**在抢 CPU / 内存带宽（判据是纯函数；这里只负责读 /proc/loadavg）
-        let (ncpu, load1, runnable) = machine_load();
-        let gpu = gpu_busy_percent();
-        let ext = config::external_load(ncpu, load1, runnable);
-        eprintln!(
-            "{}",
-            config::adapt_sample_line(measured, n.frames - pf, dt, scene, self.adapt_streak, ncpu, load1, gpu)
-        );
-
-        if self.adapt_done {
-            // ── 已降档：只看"能不能升回" ────────────────────────────────────────
-            let ok = config::adapt_recover_sample_ok(ext);
-            self.adapt_recover_streak = config::adapt_recover_step(self.adapt_recover_streak, ok);
-            // 拿不到降档时刻（理论上只在旧状态里）⇒ 不假装"已经很久了"：按"刚降"算，先攒干净样本
-            let secs = self
-                .adapt_downgraded_at
-                .map(|t| now.duration_since(t).as_secs_f64())
-                .unwrap_or(0.0);
-            if config::adapt_should_upgrade(self.adapt_recover_streak, secs, gpu) {
-                let note = config::adapt_upgrade_note(ncpu, load1, gpu, secs);
-                eprintln!("[自适应] {note}");
-                self.adapt_note = Some(note.clone());
-                self.adapt_done = false;
-                self.adapt_recover_streak = 0;
-                self.adapt_downgraded_at = None;
-                self.adapt_streak = 0;
-                self.adapt_span = None;
-                self.push_scene_perf(
-                    id.as_deref(),
-                    Some((config::SCENE_FPS_DEFAULT, config::FpsSource::Adaptive)),
-                    &note,
+        match wallpaper_prefs::set_fps(&dir, fps) {
+            Ok(v) => {
+                eprintln!(
+                    "[壁纸配置] {id} fps={v}（范围 {}..{}）写入 {} · {why}",
+                    config::FPS_MIN,
+                    config::FPS_MAX,
+                    wallpaper_prefs::path(&dir).display()
                 );
-            } else if !ok {
-                // 负载不干净 ⇒ 连击清零：也留一行写明依据
-                let note = config::adapt_external_note(measured, ncpu, load1, runnable);
-                eprintln!("[自适应] {note}");
-                self.adapt_note = Some(note);
-            } else if let Some(b) = gpu.filter(|b| *b >= config::ADAPT_GPU_BUSY_MAX)
-                && self.adapt_recover_streak >= config::ADAPT_RECOVER_STREAK
-            {
-                // 负载干净但 GPU 打满 ⇒ 冷却乘 3：必须说清"**晚点还会试**"，不是永远卡在 30
-                let note = config::adapt_gpu_hold_note(b, ncpu, load1);
-                eprintln!("[自适应] {note}");
-                self.adapt_note = Some(note);
+                let playing = self.playing_id().as_deref() == Some(id.as_str())
+                    || self
+                        .native_last
+                        .as_ref()
+                        .and_then(|(_, p)| self.wallpaper_id_for_path(p))
+                        .as_deref()
+                        == Some(id.as_str());
+                if playing {
+                    self.push_scene_perf(Some(&id), why);
+                } else {
+                    self.native_note = Some(format!(
+                        "{id} 帧率已保存为 {v} fps（应用这条壁纸时生效）"
+                    ));
+                }
             }
-            return;
+            Err(e) => self.error = Some(format!("保存帧率失败：{e}")),
         }
+    }
 
-        // ── 未降档：有别的负载 ⇒ **不判定**（这次观测整个丢掉）──────────────────
-        if ext {
-            let note = config::adapt_external_note(measured, ncpu, load1, runnable);
-            eprintln!("[自适应] {note}");
-            // 只在"这次本来会被算作跑不到"或"正在数连击"时才占用界面那行提示（免得刷屏；
-            // 日志是每次都写，界面提示挑要紧的）
-            if measured < config::ADAPT_FAIL_FPS || self.adapt_streak > 0 {
-                self.adapt_note = Some(note);
-            }
+    /// 「恢复默认」：删掉壁纸文件里的 `fps`（没有其它键时连文件一起删），
+    /// 正在播就立刻按全局默认热下发。
+    fn reset_wallpaper_fps(&mut self, why: &str) {
+        let Some(id) = self.selected.clone().or_else(|| self.current_scene_id()) else {
+            self.native_note = Some("还没有选中/在播的壁纸 ⇒ 没有可恢复的配置".into());
             return;
+        };
+        let Some(dir) = self.wallpaper_dir(&id) else {
+            self.error = Some(format!("找不到壁纸 {id} 的目录"));
+            return;
+        };
+        match wallpaper_prefs::clear_fps(&dir) {
+            Ok(true) => {
+                eprintln!(
+                    "[壁纸配置] {id} 恢复全局默认（删除 fps 覆盖：{}）· {why}",
+                    wallpaper_prefs::path(&dir).display()
+                );
+                if self.playing_id().as_deref() == Some(id.as_str()) {
+                    self.push_scene_perf(Some(&id), why);
+                }
+            }
+            Ok(false) => {
+                self.native_note = Some(format!("{id} 本来就没有单独的帧率设置"));
+            }
+            Err(e) => self.error = Some(format!("恢复默认失败：{e}")),
         }
-        let before = self.adapt_streak;
-        self.adapt_streak = config::adapt_step(self.adapt_streak, measured);
-        self.adapt_span = config::adapt_span(self.adapt_span, measured);
-        if self.adapt_streak == 0 && before > 0 {
-            // 中途达标 / 几乎没在画 ⇒ 连击清零：把"为什么这次不降"也说清楚
-            let note = config::adapt_clear_note(measured, before, ncpu, load1);
-            eprintln!("[自适应] {note}");
-            self.adapt_note = Some(note);
+    }
+
+    /// 设置页：改**全局默认帧率**。没有单独配置的当前壁纸立刻热生效；
+    /// 有自己配置的壁纸不受影响（壁纸文件优先）。
+    fn set_global_fps(&mut self, fps: u64) {
+        let v = config::clamp_fps(fps);
+        if v != fps {
+            self.native_note = Some(format!(
+                "帧率范围是 {}–{}，已夹到 {v}",
+                config::FPS_MIN,
+                config::FPS_MAX
+            ));
         }
-        let span = self.adapt_span;
-        if self.adapt_streak >= config::ADAPT_FAIL_STREAK && !config::adapt_shortfall_is_stable(span) {
-            // 次数够了但实测值**忽高忽低** ⇒ 那是外部负载在忽强忽弱，不是这条场景的能力上限
-            let note = match span {
-                Some(s) => config::adapt_unstable_note(self.adapt_streak, s, ncpu, load1),
-                // 理论上到不了（数够了就一定有窗口）；真到不了也不许 panic、更不许降档
-                None => config::adapt_external_note(measured, ncpu, load1, runnable),
-            };
-            eprintln!("[自适应] {note}");
-            self.adapt_note = Some(note);
-        } else if config::adapt_should_downgrade(self.adapt_streak, span) {
-            let note = config::adapt_downgrade_note(measured, self.adapt_streak, span, ncpu, load1);
-            eprintln!("[自适应] {note}");
-            self.adapt_note = Some(note.clone());
-            self.adapt_done = true;
-            self.adapt_recover_streak = 0;
-            self.adapt_downgraded_at = Some(now);
-            self.push_scene_perf(
-                id.as_deref(),
-                Some((config::SCENE_FPS_HEAVY, config::FpsSource::Adaptive)),
-                &note,
+        self.config.default_fps = v;
+        if let Some(ctx) = &self.config_ctx
+            && let Err(err) = self.config.write_entry(ctx)
+        {
+            self.error = Some(format!("写配置失败（全局帧率不会持久化）：{err}"));
+        }
+        // 当前壁纸如果没有自己的配置，全局默认改了就该立刻生效。
+        let id = self.current_scene_id();
+        let (_, src) = self.fps_for(id.as_deref());
+        if src == config::FpsSource::GlobalDefault {
+            self.push_scene_perf(id.as_deref(), "设置页改全局默认帧率");
+        } else {
+            eprintln!(
+                "[控制面] 全局默认 fps={v}；当前壁纸已有自己的 .wallpaper-hub.json ⇒ 不覆盖"
             );
         }
     }
@@ -3116,7 +3010,7 @@ impl AppModel {
                 });
                 if ok {
                     // 同 `apply_native`：这条场景的帧率一起下发（没记过就是默认 60）
-                    self.push_scene_perf(Some(&id), None, &format!("--native-apply-first {id}"));
+                    self.push_scene_perf(Some(&id), &format!("--native-apply-first {id}"));
                 }
             }
             None => {
@@ -3318,7 +3212,7 @@ impl AppModel {
                     // ★ 2026-10-14：**这条场景自己的帧率**也要跟着切。内核的 fps 是**全局运行态**
                     //   （`set` 只改字段、不重建），不重发就会把上一条的帧率带到这一条身上 ——
                     //   重场景 30 / 轻场景 60 就是靠这一下发成立的。来源写进那行日志。
-                    self.push_scene_perf(Some(id), None, &format!("应用壁纸 {id}"));
+                    self.push_scene_perf(Some(id), &format!("应用壁纸 {id}"));
                 } else {
                     self.error = Some("下发内核指令失败：后台没在跑".into());
                 }
@@ -5214,6 +5108,8 @@ impl AppModel {
 
         // ── 引擎内置（本程序自己的运行时项：取景 + 画面色彩）──
         rows = rows.push(self.engine_row_fit());
+        // 2026-12-04：帧率也做成逐壁纸属性（壁纸文件 > 全局默认）。
+        rows = rows.push(self.engine_row_fps());
         // 用户 2026-10-21：「已安装壁纸的属性里加两个调节项」—— 播放速度 / 场景音频音量。
         // 都是**内核运行时**旋钮（跟壁纸作者属性无关，也不落盘到 project.json）。
         rows = rows.push(self.engine_row_speed());
@@ -5601,6 +5497,51 @@ impl AppModel {
             "对齐方式",
             we_ui::dropdown(pl.into()),
         )
+    }
+
+    /// **引擎内置项**·帧率：15–60，步进 1；写本壁纸目录的 `.wallpaper-hub.json`。
+    ///
+    /// 这是用户 2026-12-04 的要求：设置页只管全局默认，壁纸自己的值在属性里改。
+    /// 改完立刻下发（`Message::WallpaperFpsSet`），不重建场景；「恢复默认」删掉
+    /// 文件里的 `fps`（没有其它键时连文件一起删），回到全局默认。
+    fn engine_row_fps<'a>(&'a self) -> Element<'a, Message> {
+        let (fps, src) = self.current_fps();
+        let track = widget::slider(
+            config::FPS_MIN as f64..=config::FPS_MAX as f64,
+            fps as f64,
+            |v: f64| Message::WallpaperFpsSet(v.round() as u64),
+        )
+        .step(1.0)
+        .on_release(Message::SliderRelease)
+        .class(we_ui::slider_class());
+        let head = we_ui::prop_row(
+            Some("video-display-symbolic"),
+            "帧率",
+            we_ui::slider_row(track.into(), format!("{fps} fps")),
+        );
+        let mut sub = widget::row::with_capacity(2)
+            .push(we_ui::label(
+                format!("{} · {}", config::fps_label(fps, src), src.label()),
+                11.0,
+                we_ui::ink_dim(),
+            ))
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+        if src == config::FpsSource::WallpaperFile {
+            sub = sub.push(we_ui::icon_button(
+                "恢复默认",
+                "edit-undo-symbolic",
+                we_ui::gray_class(),
+                Message::WallpaperFpsReset,
+            ));
+        }
+        widget::column::with_capacity(2)
+            .push(head)
+            .push(sub)
+            .spacing(2)
+            .width(Length::Fill)
+            .into()
     }
 
     /// **引擎内置项**·播放速度：滑杆 0.25×~3.0×（默认 1.0×，步进 0.05）。
@@ -7281,54 +7222,6 @@ fn load_overrides() -> HashMap<String, HashMap<String, serde_json::Value>> {
         .unwrap_or_default()
 }
 
-// ── 逐场景性能表：帧率（2026-10-14）────────────────────────────────────────
-//
-// 就放在 `prop_overrides.json` 旁边（同一个数据目录）：壁纸 id → fps。
-// 表里有记录 = "用户给这条场景钉的值"；没有 = **自适应档**（默认 60，实测不够自动降 30）。
-// 刻意**不塞进 cosmic-config**：它是"按内容（场景）记的事实"，与 prop_overrides / presets 同类，
-// 一起放数据目录便于随数据迁移，也让"哪条场景钉过 30"一眼可见（老的那个全局 `fps` 键
-// 从本轮起不再读写，见 `Config` 的注释）。
-
-fn scene_fps_path() -> std::path::PathBuf {
-    data_dir().join("scene_fps.json")
-}
-
-/// 读回逐场景帧率表（读不到/坏 JSON 就是空的，不报错 —— 下次写回时重建）。
-fn load_scene_fps() -> BTreeMap<String, u64> {
-    std::fs::read_to_string(scene_fps_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<BTreeMap<String, u64>>(&s).ok())
-        .unwrap_or_default()
-}
-
-/// 落盘。失败只打一行 stderr —— 帧率记录不该因为写盘失败就崩界面。
-fn save_scene_fps(map: &BTreeMap<String, u64>) {
-    let _ = std::fs::create_dir_all(data_dir());
-    match serde_json::to_string_pretty(map) {
-        Ok(s) => {
-            if let Err(e) = std::fs::write(scene_fps_path(), s) {
-                eprintln!("写逐场景帧率表失败: {e}");
-            }
-        }
-        Err(e) => eprintln!("序列化逐场景帧率表失败: {e}"),
-    }
-}
-
-/// 旧配置里那个全局 `fps` 键的值（cosmic-config 每个字段一个文件：`…/cosmic/<app_id>/v1/fps`）。
-///
-/// **只用来在启动时说一句**"老值不再生效"，绝不拿它做任何决定 —— 帧率已经逐场景了。
-/// 读不到 / 解析不出就是 `None`（新装机器、或用户从没设过）。
-fn legacy_global_fps(app_id: &str) -> Option<u64> {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/home/dev".into());
-            std::path::PathBuf::from(home).join(".config")
-        });
-    let p = base.join("cosmic").join(app_id).join("v1").join("fps");
-    std::fs::read_to_string(p).ok()?.trim().parse().ok()
-}
-
 /// 落盘。失败只打一行 stderr —— 属性编辑不该因为写盘失败就崩界面。
 fn save_overrides(map: &HashMap<String, HashMap<String, serde_json::Value>>) {
     let _ = std::fs::create_dir_all(data_dir());
@@ -7498,68 +7391,6 @@ fn color_summary(c: &[f32; 6]) -> String {
     )
 }
 
-/// 只有"自动档"才自适应：**逐场景表里有记录**（用户按这条场景钉过 30/60、或手选过）⇒ 一个字都不动。
-/// 纯函数 ⇒ 单测直接钉"用户的选择不被自适应打扰"（含本轮的新判据）。
-fn adaptive_armed(table: &BTreeMap<String, u64>, id: Option<&str>) -> bool {
-    let (fps, src) = config::fps_for_scene(table, id);
-    src == config::FpsSource::Default && fps == config::SCENE_FPS_DEFAULT
-}
-
-/// 读一次机器负载：`(核数, loadavg 1 分钟, 瞬时 runnable 线程数)`，给 `config::external_load` 用。
-/// 读不到 `/proc/loadavg` ⇒ 按 `(核数, 0.0, 0)`（= 没有别的负载）走：Linux 上它恒在，
-/// 真读不到时这是唯一能做的选择，而且后面还压着"连续 6 次"这一层。
-fn machine_load() -> (usize, f64, usize) {
-    let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    let (load1, runnable) = std::fs::read_to_string("/proc/loadavg")
-        .ok()
-        .and_then(|s| config::parse_loadavg(&s))
-        .unwrap_or((0.0, 0));
-    (ncpu, load1, runnable)
-}
-
-/// 整卡 GPU 占用百分比（amdgpu：`/sys/class/drm/card*/device/gpu_busy_percent`）。
-/// 读不到 ⇒ `None`（非 amdgpu / 没权限）—— **绝不编一个数**，判据里就当"这条不参与"。
-/// 用途只有一个：降档之后判断"这条场景是不是真的把 GPU 打满了"（真重就不升回）。
-fn gpu_busy_percent() -> Option<f64> {
-    let mut cards: Vec<std::path::PathBuf> = std::fs::read_dir("/sys/class/drm")
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_prefix("card"))
-                .map(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
-                .unwrap_or(false)
-        })
-        .collect();
-    cards.sort();
-    for c in cards {
-        if let Some(v) = std::fs::read_to_string(c.join("device/gpu_busy_percent"))
-            .ok()
-            .and_then(|s| s.trim().parse::<f64>().ok())
-        {
-            return Some(v);
-        }
-    }
-    None
-}
-
-/// 下发时 fps 的最终判定（纯函数 → 单测直接钉"不静默覆盖"）。
-///
-/// * `force` 是"用户刚按的 / 自适应刚定的" ⇒ 就用它，日志写`用户选择` / `自适应`；
-/// * 否则按**逐场景表**算：有记录 = `逐场景表`，没记录 = `默认`（[`config::SCENE_FPS_DEFAULT`]）。
-///
-/// **无论哪条路，都不可能凭空变成"固定 30"** —— 只有"表里给这条记过 30"或"用户刚选 30"
-/// 才会是 30。这就是 2026-10-14 那个病根（每次应用都下发固定 30）在类型层面的封堵点。
-fn resolve_fps(
-    table: &BTreeMap<String, u64>,
-    id: Option<&str>,
-    force: Option<(u64, config::FpsSource)>,
-) -> (u64, config::FpsSource) {
-    force.unwrap_or_else(|| config::fps_for_scene(table, id))
-}
-
 /// `--perf-msg <名字>` 的名字表：只做「名字 → 和设置页按钮**完全相同**的那条 Message」的翻译。
 /// 新值由 handler 自己算（`config::next_*` / `step_fps`）—— 这里绝不重算一遍，
 /// 否则验证的就是另一份逻辑，而不是界面上那条路（参见 `--perf-preset` 的同一原则）。
@@ -7568,9 +7399,9 @@ fn perf_msg_from_name(name: &str) -> Option<Message> {
         "fps-5" | "fps-down" => Some(Message::PerfFpsStep(-5)),
         "fps+5" | "fps-up" => Some(Message::PerfFpsStep(5)),
         // 帧率档（= 设置页「帧率（本场景）」那三个按钮）：自适应 / 60 / 30
-        "fps-auto" => Some(Message::SceneFpsAuto),
-        "fps-60" => Some(Message::SceneFpsFixed(60)),
-        "fps-30" => Some(Message::SceneFpsFixed(30)),
+        "fps-auto" | "fps-default" => Some(Message::WallpaperFpsReset),
+        "fps-60" => Some(Message::WallpaperFpsSet(60)),
+        "fps-30" => Some(Message::WallpaperFpsSet(30)),
         // 取景模式：= 按设置页「取景模式」那一排按钮里的某一个（几何，不属于性能四项）
         "fit-cover" | "fit" => Some(Message::FitModeSet("cover".into())),
         "fit-stretch" => Some(Message::FitModeSet("stretch".into())),
@@ -7632,64 +7463,32 @@ impl AppModel {
         }
         col = col.push(param_row("性能档位", preset_row.into()));
 
-        // 本场景的帧率档：逐场景表里有记录 = 固定档；没有 = 自适应（默认 60）。
-        let (cur_fps, cur_src) =
-            config::fps_for_scene(&self.scene_fps, self.current_scene_id().as_deref());
-        let auto_on = cur_src == config::FpsSource::Default;
-
-        let fps_row: Element<'_, Message> = widget::row::with_capacity(3)
-            .push(widget::button::custom(we_ui::label("−", 12.0, we_ui::ink_text()))
-                .class(we_ui::gray_class())
-                .padding([1.0, 8.0])
-                .on_press_down(Message::PerfFpsStep(-5)))
-            .push(widget::container(we_ui::label(format!("{cur_fps} fps"), 12.0, we_ui::ink_text()))
-                .width(Length::Fixed(64.0))
-                .align_x(Horizontal::Center))
-            .push(widget::button::custom(we_ui::label("+", 12.0, we_ui::ink_text()))
-                .class(we_ui::gray_class())
-                .padding([1.0, 8.0])
-                .on_press_down(Message::PerfFpsStep(5)))
-            .spacing(spacing.space_xxs)
-            .align_y(Alignment::Center)
-            .into();
-        col = col.push(param_row("帧率（本场景）", fps_row));
-        // 三选一：自适应（默认 60）/ 固定 60 / 固定 30 —— 都按**这条场景**记住。
-        let mode_row: Element<'_, Message> = widget::row::with_capacity(3)
-            .push(we_ui::icon_button(
-                "自适应",
-                "media-playback-start-symbolic",
-                if auto_on { we_ui::filled_class() } else { we_ui::gray_class() },
-                Message::SceneFpsAuto,
-            ))
-            .push(we_ui::icon_button(
-                "固定 60",
-                "media-playback-start-symbolic",
-                if !auto_on && cur_fps == 60 { we_ui::filled_class() } else { we_ui::gray_class() },
-                Message::SceneFpsFixed(60),
-            ))
-            .push(we_ui::icon_button(
-                "固定 30",
-                "media-playback-start-symbolic",
-                if !auto_on && cur_fps == 30 { we_ui::filled_class() } else { we_ui::gray_class() },
-                Message::SceneFpsFixed(30),
-            ))
-            .spacing(spacing.space_xs)
-            .align_y(Alignment::Center)
-            .into();
-        col = col.push(param_row("帧率档（本场景）", mode_row));
-        // 本场景现在是什么档（一句话说清"按这条场景记住"）
-        let scene_name = self
-            .current_scene_id()
-            .map(|id| {
-                self.wallpapers
-                    .iter()
-                    .find(|w| w.id == id)
-                    .map(|w| format!("{}（{id}）", w.name))
-                    .unwrap_or(id)
-            })
-            .unwrap_or_else(|| "（还没有选中/在播的壁纸 ⇒ 先选一条）".to_string());
+        // 全局默认帧率：只影响"没有单独配置的壁纸"。壁纸自己的值在右侧详情里改。
+        let global_fps = config::clamp_fps(self.config.default_fps);
+        let track = widget::slider(
+            config::FPS_MIN as f64..=config::FPS_MAX as f64,
+            global_fps as f64,
+            |v: f64| Message::GlobalFpsSet(v.round() as u64),
+        )
+        .step(1.0)
+        .on_release(Message::SliderRelease)
+        .class(we_ui::slider_class());
+        col = col.push(param_row(
+            "默认帧率（全局）",
+            we_ui::slider_row(track.into(), format!("{global_fps} fps")),
+        ));
+        let (cur_fps, cur_src) = self.current_fps();
         col = col.push(we_ui::label(
-            format!("本场景 {scene_name}：{}", config::scene_fps_label(cur_fps, cur_src)),
+            format!(
+                "范围 {}–{}，步进 1，默认 {}。当前壁纸：{}（{}）。\
+                 逐壁纸覆盖写在壁纸目录的 {}，壁纸文件优先；文件不存在时跟随这里的全局默认，且不会自动写盘。",
+                config::FPS_MIN,
+                config::FPS_MAX,
+                config::FPS_DEFAULT,
+                cur_fps,
+                cur_src.label(),
+                wallpaper_prefs::FILE_NAME
+            ),
             11.0,
             we_ui::ink_dim(),
         ));
@@ -7697,16 +7496,16 @@ impl AppModel {
         let kern = self.native.as_ref().map(|n| n.fps).unwrap_or(0);
         col = col.push(we_ui::label(
             if kern > 0 {
-                format!("内核当前生效：{kern} fps（内核 status.fps）")
+                format!(
+                    "内核当前生效：{kern} fps（status.fps）{}",
+                    if kern == cur_fps { "" } else { " ← 与当前壁纸目标不一致，见日志" }
+                )
             } else {
                 "内核当前生效：未知（内核没连上 / 老内核不回 status.fps）".to_string()
             },
             11.0,
             we_ui::ink_dim(),
         ));
-        if let Some(note) = &self.adapt_note {
-            col = col.push(we_ui::label(note.clone(), 11.0, we_ui::ink_text()));
-        }
         col = col.push(param_row(
             "渲染尺寸",
             we_ui::icon_button(
@@ -7740,12 +7539,8 @@ impl AppModel {
             we_ui::ink_dim(),
         ));
         col = col.push(we_ui::label(
-            "帧率是**逐场景**的（按壁纸 id 记住，不再有全局一把尺）：默认 60 更跟手；\
-             重场景（4K + 大量特效）60 也上不去、GPU 会打满 ⇒ 选「固定 30」更稳；\
-             轻场景 60 完全跑得动。自适应档先按 60 跑：实测**连续 6 次低于 40** 才降到 30 —— \
-             而且降档前会先看机器负载（loadavg），**有别的程序在抢 CPU/内存带宽时不判定**（那不是这条场景的能力，\
-             实测：别的进程一编译，轻场景也会被压到 50 以下）；降完还会盯着，负载长期干净 + GPU 没打满就升回 60。\
-             每次「不降 / 降 / 升回」都写日志并在这里说明。",
+            "帧率下发只有一条 `set fps`：改完立即生效，不重建场景。\
+             内核只接受 15–60，越界会夹紧并在 journal 里留一行 `[fps]` 证据。",
             11.0,
             we_ui::ink_dim(),
         ));
@@ -8401,81 +8196,30 @@ mod perf_msg_tests {
             Some(Message::PerfFpsStep(-5)) => {}
             other => panic!("fps-5 应映射到 PerfFpsStep(-5)，实际 {other:?}"),
         }
-        // 帧率档三条（= 设置页「帧率档（本场景）」那三个按钮）
-        assert!(matches!(perf_msg_from_name("fps-auto"), Some(Message::SceneFpsAuto)));
+        // 「恢复默认 / 固定值」都走**壁纸自己的**配置，不再有逐场景表/自适应档。
+        assert!(matches!(perf_msg_from_name("fps-auto"), Some(Message::WallpaperFpsReset)));
+        assert!(matches!(perf_msg_from_name("fps-default"), Some(Message::WallpaperFpsReset)));
         match perf_msg_from_name("fps-60") {
-            Some(Message::SceneFpsFixed(60)) => {}
-            other => panic!("fps-60 应映射到 SceneFpsFixed(60)，实际 {other:?}"),
+            Some(Message::WallpaperFpsSet(60)) => {}
+            other => panic!("fps-60 应映射到 WallpaperFpsSet(60)，实际 {other:?}"),
         }
         match perf_msg_from_name("fps-30") {
-            Some(Message::SceneFpsFixed(30)) => {}
-            other => panic!("fps-30 应映射到 SceneFpsFixed(30)，实际 {other:?}"),
+            Some(Message::WallpaperFpsSet(30)) => {}
+            other => panic!("fps-30 应映射到 WallpaperFpsSet(30)，实际 {other:?}"),
         }
         assert!(perf_msg_from_name("nonsense").is_none());
     }
 
-    /// ★ **不静默覆盖**（2026-10-14 的病根）：下发时那一个 fps 只可能来自
-    /// ①逐场景表 ②用户刚按的 ③自适应刚定的 —— 空表 + 没有 force 时**必须是新默认 60**，
-    /// 而且日志里的"来源"要如实写出来。这条测试是那个bug的回归网。
     #[test]
-    fn fps_is_never_silently_pinned_to_a_fixed_30() {
-        let mut t = BTreeMap::new();
-        // 空表、没有 force ⇒ 60（默认）。旧行为会在这里给 30 ✗
-        assert_eq!(resolve_fps(&t, Some("3571777169"), None), (60, config::FpsSource::Default));
-        assert_eq!(resolve_fps(&t, None, None), (60, config::FpsSource::Default));
-        // 别的场景记过 30 ⇒ **不牵连**这一条（"逐场景"的意思）
-        t.insert("X".into(), 30);
-        assert_eq!(resolve_fps(&t, Some("3571777169"), None), (60, config::FpsSource::Default));
-        // 这条记过 30 ⇒ 才是 30，且来源=逐场景表（不是"默认"、更不是无声无息）
-        t.insert("3571777169".into(), 30);
-        assert_eq!(resolve_fps(&t, Some("3571777169"), None), (30, config::FpsSource::SceneTable));
-        // 用户刚按 30（force）⇒ 来源=用户选择；自适应降档 ⇒ 来源=自适应
-        assert_eq!(
-            resolve_fps(&BTreeMap::new(), Some("A"), Some((30, config::FpsSource::UserChoice))),
-            (30, config::FpsSource::UserChoice)
-        );
-        assert_eq!(
-            resolve_fps(&BTreeMap::new(), Some("A"), Some((30, config::FpsSource::Adaptive))),
-            (30, config::FpsSource::Adaptive)
-        );
-        // 来源标签就是日志里那几个中文词
-        assert_eq!(config::FpsSource::Default.label(), "默认");
-        assert_eq!(config::FpsSource::SceneTable.label(), "逐场景表");
-    }
-
-    /// ★ 用户钉过 / 手选过的场景，自适应**一个字都不动**（本轮改了判据之后也必须保持）：
-    /// 事故当时就是靠 `scene_fps.json = {"2564205376":60,"3571777169":30}` 临时按住的。
-    #[test]
-    fn pinned_scene_is_never_touched_by_the_new_judgement() {
-        let mut t = BTreeMap::new();
-        config::set_scene_fps(&mut t, "2564205376", 60);
-        config::set_scene_fps(&mut t, "3571777169", 30);
-        assert!(!adaptive_armed(&t, Some("2564205376")), "钉过 60 的场景不吃自适应");
-        assert!(!adaptive_armed(&t, Some("3571777169")), "钉过 30 的场景更不该被自适应碰");
-        // 钉了 60（恰好等于默认值）也算「用户钉过」—— 表里有记录就是用户的话，不许当成自动档
-        assert_eq!(config::fps_for_scene(&t, Some("2564205376")), (60, config::FpsSource::SceneTable));
-        // 没记过的场景才是自动档
-        assert!(adaptive_armed(&t, Some("1931934283")));
-        assert!(adaptive_armed(&t, None));
-        // 记 0 不算「钉过」（坏数据不当成用户的选择）⇒ 仍然走自适应
-        t.insert("0fps".into(), 0);
-        assert!(adaptive_armed(&t, Some("0fps")));
-    }
-
-    /// 负载 / GPU 的**读**这一层也要能跑通：读到就如实给，读不到就 `None` —— **绝不编数**。
-    #[test]
-    fn machine_load_and_gpu_probes_read_the_real_machine() {
-        let (ncpu, load1, runnable) = machine_load();
-        assert!(ncpu >= 1, "核数至少 1");
-        assert!(load1 >= 0.0, "loadavg 不可能是负数");
-        assert!(runnable <= 1_000_000);
-        // 判据本身是纯函数：这里只确认「能用真读数跑一遍不炸」
-        let _ = config::external_load(ncpu, load1, runnable);
-        match gpu_busy_percent() {
-            // 本机是 amdgpu ⇒ 读得到；读到了就必须是个合理的百分比
-            Some(g) => assert!((0.0..=100.0).contains(&g), "gpu_busy_percent 是百分比：{g}"),
-            // 别的机器可能没有这个节点 ⇒ 只能是 None（不许编一个假数）
-            None => {}
+    fn fps_messages_carry_values_in_the_supported_range() {
+        // 映射表只产生 15–60 的值；越界由 config::clamp_fps 再夹一次（单测在 config.rs）。
+        for name in ["fps-30", "fps-60"] {
+            match perf_msg_from_name(name) {
+                Some(Message::WallpaperFpsSet(v)) => {
+                    assert!((config::FPS_MIN..=config::FPS_MAX).contains(&v), "{name} -> {v}");
+                }
+                other => panic!("{name} 应产生 WallpaperFpsSet，实际 {other:?}"),
+            }
         }
     }
 }

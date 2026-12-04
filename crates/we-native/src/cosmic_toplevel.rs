@@ -17,6 +17,7 @@
 //! 因此这里的 `cosmic-toplevel-info-v2.xml` 是上游 v1 文件**裁掉 workspace 事件、版本号降为 2**
 //! 的副本 —— 绑定 v2 时合成器不会发送 v3 事件，语义上与被裁剪部分完全等价。
 
+#[allow(warnings)]
 pub mod cosmic_toplevel {
     // 生成代码把这些当作用域内的路径使用
     pub use wayland_client;

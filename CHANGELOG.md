@@ -4,6 +4,75 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] - 2026-12-04
+
+帧率模型重做的一版，同时修掉「换壁纸必挂」：连续切换场景不再把进程卡进
+`eglSwapBuffers` 等不到回收，也不再出现几百毫秒的黑屏。粒子系统补齐了一批与 WE
+不一致的语义。
+
+### Changed
+
+**帧率：15–60、默认 25、单一真源**
+
+* **一个写入点**：帧率只认控制面的 `set fps=`。`WE_SCENE_FPS` 不再生效（启动时打一行
+  「已忽略」），旧 drop-in / 环境变量 / app 存档都不能再偷偷改它。
+* **范围 15–60，默认 25**：越界请求夹到边界并回报**原始请求值**（`status` 新增
+  `fps_req` / `fps_min` / `fps_max`），不再有 1–240 与 20 两套口径。
+* **热改**：`set fps` 只改字段并重置下一帧排程（`scene_next`），不重建渲染器。
+* **逐壁纸 `.wallpaper-hub.json`**：每张壁纸自己的 fps 写在壁纸目录的统一文件里
+  （只碰这一个文件，不改场景原文件）；没有该文件时用全局默认，且**不会**自动写盘。
+  解析顺序：壁纸文件 > 全局默认（`default_fps`，默认 25）。
+* **审计出的五条真因**（都已修）：① 环境变量 / drop-in / app 存档 / 控制面多处写 fps
+  互相覆盖；② 默认值 20 与界面 25、范围 1–240 与 15–60 两套口径；③ 改 fps 后不重置
+  `scene_next`，旧节奏最多拖一拍；④ 内核重启从 app 存档恢复 fps，覆盖用户刚设的值；
+  ⑤ 逐壁纸 fps 只活在界面进程内存里，重启即丢。
+
+### Fixed
+
+**换壁纸必挂（交帧竞态 + wl_surface 复用）**
+
+* **交帧竞态**：`apply` 到来时若上一帧的 `eglSwapBuffers` 还在 `we-commit` 线程里，
+  不再就地丢渲染器（`Gl::drop` 看到 Busy 会 `_exit(0)`，`capture_frame` 还会跨线程抢
+  EGL context）。改为记下 `(kind, path)` 排队，主循环在交帧回收后由
+  `finish_pending_switch` 落地完整切换。图片 / 视频换源同样适用。
+* **`rebuild_scene` 守卫**：改 scale / fit / 色彩 / 属性触发的重建也走同一条排队规则，
+  交帧没退时只置 `pending_rebuild`，绝不在阻塞线程上丢渲染器。
+* **`wl_surface` 复用**：0 拷贝渲染器的 `wl_egl_window`/EGLSurface 绑在 wl_surface 上，
+  同一块表面上建第二个窗口时合成器会保留上一轮的 buffer / frame-callback 状态 ⇒
+  第二次 `eglSwapBuffers` 可能永远等不到回收。换源时给新渲染器开一套**全新**
+  `wl_surface`（`recreate_surfaces`），场景与图片/视频两个分支都走。
+* **切换不再黑屏**：旧表面不立刻销毁，先移入过渡层继续显示旧壁纸最后一帧；新渲染器
+  （或图片/视频首帧）真的上屏后才销毁（`drop_retired`）。实测切换全程 0 帧黑屏
+  （此前约 350 ms）。
+
+### Fixed — 粒子
+
+* **dt 冻结**：暂停 / 遮挡 / 切后台时粒子不再按墙钟继续积分，恢复后不「跳帧」。
+* **方向坐标系**：`DIR_SPACE`（世界 / 局部）按 WE 语义解析，2D 扇形按 15° 基准展开。
+* **雾帧速**：雾层按场景帧率而不是固定步长推进。
+* **屏幕空间 origin**：`origin` 在屏幕空间下不再被发射器变换重复叠加。
+* **跟随父级开关**：`follow parent` 按粒子对象自己的开关决定是否吃父级变换。
+* **精灵表网格**：`sheet` 的列/行布局与 `framemode` 对齐 WE，切帧不再串格。
+* **颜色继承链**：恢复 `对象 → preset → material → 白` 的取色顺序（保留 `colorchange`）。
+* **密度与尺寸**：`sizechange` 的 `endvalue` 缺省回到 0，密度按对象尺寸计算。
+
+### English summary
+
+Frame rate is now one number from one place: the control-plane `set fps`, clamped to
+15–60 with a default of 25; `WE_SCENE_FPS` is ignored, changes are hot (no renderer
+rebuild), and per-wallpaper overrides live in `.wallpaper-hub.json` (wallpaper file >
+global default, never written implicitly). The audit's five root causes — competing
+writers, two default/range conventions, a stale `scene_next`, fps resurrected from the
+app state file on restart, and per-wallpaper fps living only in UI memory — are fixed.
+Wallpaper switching no longer hangs: an in-flight `eglSwapBuffers` defers the whole
+switch (`finish_pending_switch`), `rebuild_scene` gets the same guard, every source
+change hands the renderer a fresh `wl_surface` (`recreate_surfaces`, both scene and
+image/video branches), and the old surface stays mapped until the new first frame is
+presented (`drop_retired`) — measured zero black frames, previously ~350 ms. Particles
+got dt freezing, direction space, fog frame speed, screen-space origin, a follow-parent
+toggle, sprite-sheet grid layout, the object→preset→material→white colour chain, and
+density/size defaults.
+
 ## [0.2.0] - 2026-10-23
 
 界面与筛选向 Wallpaper Engine 对齐的一版：工坊筛选按逆向出的真实语义重写，三页的密度、
@@ -164,5 +233,6 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[0.3.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases/tag/v0.1.0

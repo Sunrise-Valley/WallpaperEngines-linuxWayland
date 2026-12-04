@@ -6,6 +6,7 @@ mod config;
 mod i18n;
 mod kernel;
 mod promo;
+mod wallpaper_prefs;
 mod single;
 mod tray;
 mod we_ui;

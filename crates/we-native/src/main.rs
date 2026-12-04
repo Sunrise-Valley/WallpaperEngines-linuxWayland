@@ -1490,6 +1490,7 @@ fn main() {
         viewporter,
         pool,
         surfaces: Vec::new(),
+        retired: Vec::new(),
         image,
         drawn: 0,
         foreign_list,
@@ -1530,7 +1531,8 @@ fn main() {
         last_phys: None,
         scene_errs: 0,
         dpy_ptr: conn.backend().display_ptr() as usize,
-        fps: scene_fps(),
+        fps: initial_fps(),
+        fps_requested: None,
         sleep_mode: std::env::var("WE_SLEEP_MODE").unwrap_or_else(|_| "fullscreen".to_string()),
         render_scale: std::env::var("WE_RENDER_SCALE").unwrap_or_else(|_| "physical".to_string()),
         sound_on: std::env::var("WE_SOUND").map(|v| v != "0").unwrap_or(true),
@@ -1599,6 +1601,8 @@ fn main() {
         fit_mode: we_scene_render::current_fit(),
         color: we_scene_render::current_color(),
         scene_next: None,
+        pending_apply: None,
+        pending_rebuild: false,
         fade_ms: fade_ms_env(),
         fade_fallback: fade_fallback_env(),
         fade_src: None,
@@ -2011,6 +2015,9 @@ fn main() {
                 wall.tick_video();
             }
 
+            // ②.45 交帧回收后落地排队中的换壁纸 / 渲染器重建（必须在 tick_scene 之前）
+            wall.finish_pending_switch();
+
             // ②.5 scene 帧（定时驱动；睡眠/暂停时不进来，poll 也就不会设超时）
             if wall.is_active() && wall.scene_path.is_some() && {
                 let d = wall.scene_due();
@@ -2137,6 +2144,10 @@ struct Wall {
     viewporter: Option<SimpleGlobal<wp_viewporter::WpViewporter, 1>>,
     pool: SlotPool,
     surfaces: Vec<OutputSurface>,
+    /// 换源时被换下来的旧层壳表面：**先不销毁**，让合成器继续显示旧壁纸最后一帧，
+    /// 等新渲染器交出第一帧（或图片/视频首帧上屏）后再丢。直接销毁会露出黑底
+    /// （实测 ~350 ms 黑屏）。新表面是全新 wl_surface，0 拷贝 EGL 窗口不会复用旧状态。
+    retired: Vec<OutputSurface>,
     image: image::RgbaImage,
     drawn: u32,
 
@@ -2201,8 +2212,11 @@ struct Wall {
     /// s2c7：裸 `wl_display*`（0 拷贝模式建 EGL wayland 平台 display 要用）。
     /// 存成 usize 免得给整个 struct 加生命周期。
     dpy_ptr: usize,
-    /// s2c9：运行时设置（由控制面 `set` 改；界面按档位组合这些值）
+    /// s2c9：运行时设置（由控制面 `set` 改；界面按档位组合这些值）。
+    /// **唯一真源**：15–60，默认 25；没有任何别的路径会改它。
     fps: u64,
+    /// 最近一次 `set fps=` 的原始请求值（越界时和生效值并排回报）。
+    fps_requested: Option<u64>,
     /// 睡眠策略：never / fullscreen（默认）/ maximized
     sleep_mode: String,
     /// 渲染尺寸：physical（默认，锐）/ logical（省 GPU）
@@ -2336,6 +2350,12 @@ struct Wall {
     mouse_src: &'static str,
     /// s2：下一帧的时刻（按 SCENE_FPS 节流；睡眠时不参与 poll 超时 ⇒ 真正 0 唤醒）
     scene_next: Option<std::time::Instant>,
+    /// 排队中的换壁纸：apply 到来时如果 `eglSwapBuffers` 还在 `we-commit` 线程里
+    /// 没回来，就不能在这里丢旧渲染器（`Gl::drop` 会看到 Busy 而 `_exit(0)`），
+    /// 先记下来，等交帧回收后再走完整 apply。存 `(kind, path)`：图片/视频也要排队。
+    pending_apply: Option<(String, String)>,
+    /// 设置变更触发的渲染器重建，同样等交帧回收后再做。
+    pending_rebuild: bool,
     // ── 切换壁纸的过渡（淡入淡出）─────────────────────────────────────────
     /// 过渡时长（ms）。默认 400；`WE_FADE=0` / `WE_FADE_MS=0` ⇒ 关闭（老行为：预热清黑 + 硬切）。
     fade_ms: f32,
@@ -2606,6 +2626,43 @@ fn normalize_global(x: f32, y: f32, base: (f32, f32)) -> (f32, f32) {
         }
     }
 
+    /// 换壁纸的 apply 路径调用：把当前表面**移入 retired**，再给新渲染器开一套全新的
+    /// wl_surface。
+    ///
+    /// 两个问题一起解决：
+    /// 1. 0 拷贝渲染器的 `wl_egl_window`/EGLSurface 绑在 wl_surface 上。同一块表面上
+    ///    再建第二个 wl_egl_window 时，合成器仍保存上一轮的 buffer / frame-callback
+    ///    状态 ⇒ 第二次 `eglSwapBuffers` 可能永远等不到回收 ⇒ 必须换新表面。
+    /// 2. 旧表面如果**立刻销毁**，新渲染器建好之前桌上就是黑底（实测 ~350 ms）。
+    ///    所以旧表面留在合成器里继续显示最后一帧，等新画面首帧上屏后再丢
+    ///    （`drop_retired`）。
+    fn recreate_surfaces(&mut self) {
+        let Some(qh) = self.qh.clone() else { return };
+        if self.surfaces.is_empty() {
+            return;
+        }
+        let n = self.surfaces.len();
+        self.frame_cb = None;
+        self.frame_wait_since = None;
+        // 上一轮的退休表面还没等到首帧就又要换：直接丢（新的一套马上接上）。
+        self.retired.clear();
+        self.retired = std::mem::take(&mut self.surfaces);
+        self.create_surfaces(&qh);
+        println!(
+            "[层壳] 旧表面移入过渡层（{n} 块输出，继续显示旧画面）⇒ 新渲染器拿到全新 wl_surface"
+        );
+    }
+
+    /// 新画面已经真的上屏了 ⇒ 销毁过渡层的旧表面（合成器这时不再需要它们）。
+    fn drop_retired(&mut self) {
+        if self.retired.is_empty() {
+            return;
+        }
+        let n = self.retired.len();
+        self.retired.clear();
+        println!("[层壳] 新画面已上屏 ⇒ 销毁 {n} 块过渡表面");
+    }
+
     /// 把图片按 cover 画到某个表面的缓冲，attach + commit。
     /// 如果拿得到物理分辨率，就按物理尺寸渲染、再用 viewport 指定逻辑尺寸（分数缩放下更锐利）。
     fn draw(&mut self, index: usize) {
@@ -2625,7 +2682,7 @@ fn normalize_global(x: f32, y: f32, base: (f32, f32)) -> (f32, f32) {
             }
             return;
         }
-        // s2：scene 模式 —— 同样等拿到屏幕尺寸后再建渲染器，之后每帧由 tick_scene 提交
+        // s2：场景模式 —— 同样等拿到屏幕尺寸后再建渲染器，之后每帧由 tick_scene 提交
         if self.scene_path.is_some() {
             return;
         }
@@ -2661,6 +2718,10 @@ fn normalize_global(x: f32, y: f32, base: (f32, f32)) -> (f32, f32) {
             surf.layer.commit();
         }
         self.drawn += 1;
+        // 图片是同步 attach+commit：这一刻新表面已经有内容了，过渡层的旧表面可以丢
+        if self.scene_path.is_none() && self.video_path.is_none() {
+            self.drop_retired();
+        }
         println!(
             "  已上屏：{name}  逻辑 {lw}x{lh}  渲染缓冲 {bw}x{bh}  分数缩放 {}  绘制 {ms} ms",
             if routed {
@@ -2762,6 +2823,29 @@ impl Wall {
     /// **先抓旧帧再丢渲染器**，这样"重建"期间屏幕上是旧画面（干净地过渡过去），
     /// 而不是闪一下预热用的兜底纯色。
     fn rebuild_scene(&mut self) {
+        // 交帧还挂在 `we-commit` 线程里时**绝不能**丢渲染器：`Gl::drop` 看到 Busy 会
+        // `_exit(0)`，`capture_frame` 还会跨线程抢 EGL context。和换壁纸一样排队，
+        // 等 `finish_pending_switch` 在交帧回收后统一落地。
+        let in_flight = self
+            .scene
+            .as_ref()
+            .map(|s| s.commit_pending())
+            .unwrap_or(false)
+            || self
+                .video_gpu
+                .as_ref()
+                .map(|g| g.commit_pending())
+                .unwrap_or(false);
+        if in_flight {
+            self.pending_rebuild = true;
+            println!(
+                "[重建] 交帧还挂着（已挂 {} ms）⇒ 先排队，等 we-commit 回收后再重建（不在阻塞线程上丢渲染器）",
+                self.commit_pending_since
+                    .map(|t| t.elapsed().as_millis())
+                    .unwrap_or(0)
+            );
+            return;
+        }
         if self.fade_ms > 0.0 {
             if let Some(s) = self.scene.as_mut() {
                 if let Ok((w, h, px)) = s.capture_frame() {
@@ -2772,6 +2856,46 @@ impl Wall {
         self.fade_t_apply = Some(std::time::Instant::now());
         self.scene = None;
         self.scene_t0 = None;
+    }
+
+    /// 落地排队中的换壁纸 / 渲染器重建（主循环每轮调用一次）。
+    ///
+    /// `apply` 与 `rebuild_scene` 遇到交帧未回收时只记一笔（`pending_apply` /
+    /// `pending_rebuild`），**不碰**旧渲染器。交帧一回收（`commit_pending` 变 false），
+    /// 就在这里走完整路径：换源会先抓旧帧、销毁旧 EGL 表面、换新 wl_surface，再建新渲染器。
+    /// 顺序：必须在 `tick_scene` **之前**调用 —— 否则这一轮还会拿旧场景出一帧，
+    /// 用户看到的是"点了切换却没反应"。
+    fn finish_pending_switch(&mut self) {
+        if self.pending_apply.is_none() && !self.pending_rebuild {
+            return;
+        }
+        // 还有交帧在飞 ⇒ 这一轮什么也不做（不能丢渲染器）。commit_pending 在
+        // `we-commit` 线程把 swap 做完后自己变 false，不需要在这里 poll。
+        let in_flight = self
+            .scene
+            .as_ref()
+            .map(|s| s.commit_pending())
+            .unwrap_or(false)
+            || self
+                .video_gpu
+                .as_ref()
+                .map(|g| g.commit_pending())
+                .unwrap_or(false);
+        if in_flight {
+            return;
+        }
+        if let Some((kind, path)) = self.pending_apply.take() {
+            self.pending_rebuild = false;
+            println!("[apply] 交帧已回收 ⇒ 落地排队中的换壁纸（{kind}）：{path}");
+            if let Err(e) = self.apply_source(&kind, &path) {
+                eprintln!("[apply] 排队的换壁纸失败：{e}");
+            }
+            return;
+        }
+        if std::mem::take(&mut self.pending_rebuild) {
+            println!("[重建] 交帧已回收 ⇒ 落地排队中的渲染器重建");
+            self.rebuild_scene();
+        }
     }
 
     /// **app 存档恢复**：把「当前这一个场景」的属性覆盖表与帧率写回运行时。
@@ -2818,12 +2942,12 @@ impl Wall {
         if apply_actions_to_renderer(&actions) {
             self.rebuild_scene();
         }
-        // 内核自己那一半：fps 是 `Wall` 的字段（不是渲染器的），改完立刻按新节奏排下一帧
-        for a in &actions {
-            if let app_state::Action::SetFps(f) = a {
-                self.fps = *f;
-                self.scene_next = None;
-            }
+        // 内核自己那一半：**fps 不再从 app 存档恢复**（2026-12-04 单一真源）。
+        let mut actions = actions;
+        let had_fps = actions.iter().any(|a| matches!(a, app_state::Action::SetFps(_)));
+        actions.retain(|a| !matches!(a, app_state::Action::SetFps(_)));
+        if had_fps {
+            println!("[启动恢复] fps 不从 app 存档恢复（单一真源=控制面 set；当前 {} fps）", self.fps);
         }
     }
 
@@ -2841,6 +2965,42 @@ impl Wall {
         }
         let resolved_path = resolved.to_string_lossy().into_owned();
         let path = resolved_path.as_str();
+        // 上一帧的 `eglSwapBuffers` 还在 `we-commit` 线程里时不能丢旧渲染器：
+        // `Gl::drop` 会看到 Busy ⇒ `_exit(0)`，`capture_frame` 还会跨线程抢 EGL context。
+        // 先排队，等 tick 看到交帧回收后再走完整切换。
+        // 只要桌面上已经有东西（场景/图片/视频），换源就要换一套全新 wl_surface：
+        // 旧表面上可能有 0 拷贝 EGL 窗口，也可能有 shm buffer，复用会踩合成器状态。
+        let had_content = self.scene_path.is_some()
+            || self.image_path.is_some()
+            || self.video_path.is_some()
+            || self.scene.is_some()
+            || self.video_gpu.is_some();
+        // 旧渲染器的交帧没退：**任何**换源都不能在这里丢它（scene/视频 0 拷贝同一个
+        // `we-commit` 线程）。先排队，下一轮 `finish_pending_switch` 落地。
+        let commit_busy = self
+            .scene
+            .as_ref()
+            .map(|s| s.commit_pending())
+            .unwrap_or(false)
+            || self
+                .video_gpu
+                .as_ref()
+                .map(|g| g.commit_pending())
+                .unwrap_or(false);
+        if commit_busy {
+            self.pending_apply = Some((kind.to_string(), path.to_string()));
+            self.pending_rebuild = false;
+            self.fade_t_apply = Some(std::time::Instant::now());
+            println!(
+                "[apply] 上一帧还在交帧（已挂 {} ms）⇒ 先排队，等 we-commit 回收后再销毁旧表面（不在这里丢渲染器）",
+                self.commit_pending_since
+                    .map(|t| t.elapsed().as_millis())
+                    .unwrap_or(0)
+            );
+            return Ok(());
+        }
+        self.pending_apply = None;
+        self.pending_rebuild = false;
         self.ensure_surfaces();
         // 换任何源：视频的 0 拷贝状态（进程内解码器 + EGL 窗口）都要丢掉重建
         self.vdec = None;
@@ -2875,9 +3035,27 @@ impl Wall {
                     println!("[过渡] 没有旧场景 ⇒ 预热/淡出用兜底纯色 {fb:?}（绝不留纯黑）");
                 }
             }
-            self.scene = None; // 旧渲染器随 GL 上下文一起丢
+            self.scene = None; // 旧渲染器随 GL 上下文一起丢（eglDestroySurface + wl_egl_window）
+            // 旧 EGL 表面已同步销毁；把承载它的 wl_surface 也换掉：绝不在同一块
+            // wl_surface 上给第二个 wl_egl_window 建 EGLSurface（合成器会保留上一轮
+            // 的 buffer/frame-callback 状态 ⇒ 第二次 swap 可能永远等不到回收）。
+            if had_content {
+                self.recreate_surfaces();
+            }
             self.scene_next = None; // None ⇒ 下一轮事件循环立刻出首帧
             self.scene_path = Some(path.to_string());
+            let (fps, src) = fps_for_wallpaper(path);
+            if fps != self.fps {
+                println!(
+                    "[fps] 应用壁纸 {path} ⇒ {fps} fps（来源={src}；{} → {}）",
+                    self.fps, fps
+                );
+            } else {
+                println!("[fps] 应用壁纸 {path} ⇒ {fps} fps（来源={src}；值未变）");
+            }
+            self.fps = fps;
+            self.fps_requested = None;
+            self.scene_next = None;
             self.image_path = None;
             self.image = image::RgbaImage::new(1, 1);
             self.drawn = 0;
@@ -2895,6 +3073,12 @@ impl Wall {
         // 配乐跟着场景走：换到非场景源（图片/视频）立刻收掉，不然音乐会在别的壁纸上继续放
         self.audio = None;
         self.audio_for = None;
+        // 非 scene 分支同样要换新 wl_surface：上一轮的 0 拷贝渲染器（scene 或视频）
+        // 在这块表面上建过 wl_egl_window，合成器仍保留它的 buffer / frame-callback
+        // 状态 ⇒ 新源的首帧可能永远等不到回收（表现就是"换壁纸必挂"）。
+        if had_content {
+            self.recreate_surfaces();
+        }
         if kind == "video" {
             self.video = None; // Drop 里 kill 掉旧 ffmpeg，不留孤儿
             self.video_path = Some(path.to_string());
@@ -2951,7 +3135,7 @@ impl Wall {
             None => String::new(),
         };
         format!(
-            "{{\"ok\":true,\"kind\":\"{kind}\",\"path\":\"{}\",\"playing\":{},\"suppressed\":{},\"user_paused\":{},\"frames\":{},\"decode_w\":{dw},\"decode_h\":{dh},\"outputs\":{},\"cpu_s\":{cpu_s:.2},\"rss_mb\":{:.1},\"fps\":{},\"scene_time\":{:.3},\"sleep\":\"{}\",\"scale\":\"{}\",\"effects\":\"{}\",\"time_scale\":{},\"volume\":{},\"volume_sink\":\"{}\",\"polls\":{},\"ticks\":{},\"wl_wakes\":{},\"cmd_wakes\":{},\"last_to\":{},\"poll_err\":{},\"p_npos\":{},\"p_nzero\":{},\"p_nerr\":{},\"p_to0\":{},\"to_hist\":{:?},\"due_asked\":{},\"due_true\":{},\"audio_tracks\":{},\"audio_playing\":{},\"mouse\":\"{}\",\"mouse_events\":{},\"mouse_src\":\"{}\",\"pointer_events\":{},\"mouse_enter\":{},\"mouse_leave\":{},\"mouse_motion\":{},\"mouse_input\":{},\"pointer_bound\":{},\"pointer_global_ok\":{},\"pointer_global_ready\":{},\"pointer_global_events\":{},\"pointer_global_enter\":{},\"mouse_wl\":\"{}\",\"mouse_cs\":\"{}\",\"audio\":\"{}\",\"audio_sink\":\"{}\",\"cm_total\":{},\"cm_seen\":{},\"cb_done\":{},\"cb_gated\":{},\"cb_timeouts\":{},\"cb_gap_p50\":{:.1},\"cb_gap_p95\":{:.1},\"frame_cb\":{},\"ovcap\":\"{}\",\"commit_pending_ms\":{}}}",
+            "{{\"ok\":true,\"kind\":\"{kind}\",\"path\":\"{}\",\"playing\":{},\"suppressed\":{},\"user_paused\":{},\"frames\":{},\"decode_w\":{dw},\"decode_h\":{dh},\"outputs\":{},\"cpu_s\":{cpu_s:.2},\"rss_mb\":{:.1},\"fps\":{},\"fps_req\":{},\"fps_min\":{},\"fps_max\":{},\"scene_time\":{:.3},\"sleep\":\"{}\",\"scale\":\"{}\",\"effects\":\"{}\",\"time_scale\":{},\"volume\":{},\"volume_sink\":\"{}\",\"polls\":{},\"ticks\":{},\"wl_wakes\":{},\"cmd_wakes\":{},\"last_to\":{},\"poll_err\":{},\"p_npos\":{},\"p_nzero\":{},\"p_nerr\":{},\"p_to0\":{},\"to_hist\":{:?},\"due_asked\":{},\"due_true\":{},\"audio_tracks\":{},\"audio_playing\":{},\"mouse\":\"{}\",\"mouse_events\":{},\"mouse_src\":\"{}\",\"pointer_events\":{},\"mouse_enter\":{},\"mouse_leave\":{},\"mouse_motion\":{},\"mouse_input\":{},\"pointer_bound\":{},\"pointer_global_ok\":{},\"pointer_global_ready\":{},\"pointer_global_events\":{},\"pointer_global_enter\":{},\"mouse_wl\":\"{}\",\"mouse_cs\":\"{}\",\"audio\":\"{}\",\"audio_sink\":\"{}\",\"cm_total\":{},\"cm_seen\":{},\"cb_done\":{},\"cb_gated\":{},\"cb_timeouts\":{},\"cb_gap_p50\":{:.1},\"cb_gap_p95\":{:.1},\"frame_cb\":{},\"ovcap\":\"{}\",\"commit_pending_ms\":{}}}",
             serve::jesc(&path),
             self.video_path.is_some() || self.scene_path.is_some(),
             self.suppressed,
@@ -2962,6 +3146,9 @@ impl Wall {
             // s3：把当前四项设置也回给控制面 —— 界面据此显示"内核当前值"，
             // 也让 `we-ctl status` 不用再发一条空 `set` 就能看到档位是否生效。
             self.fps,
+            self.fps_requested.unwrap_or(self.fps),
+            FPS_MIN,
+            FPS_MAX,
             // 场景时刻（只给"播放速度是否真的生效"取证；time_scale=1 时就是墙钟秒）
             self.scene.as_ref().map(|s| s.scene_time()).unwrap_or(0.0),
             serve::jesc(&self.sleep_mode),
@@ -3167,8 +3354,17 @@ impl Wall {
             } => {
                 // 运行时改设置：只改字段（机制），档位怎么组合由界面决定（策略）
                 if let Some(v) = fps {
-                    self.fps = v.clamp(1, 240);
-                    self.scene_next = None; // 立刻按新节奏排下一帧
+                    let eff = v.clamp(FPS_MIN, FPS_MAX);
+                    if eff != v {
+                        eprintln!("[fps] 请求 {v} fps 越界，夹到 {eff}（范围 {FPS_MIN}..{FPS_MAX}）");
+                    }
+                    eprintln!(
+                        "[fps] set 请求 {v} → 生效 {eff} fps · 场景={} · 热改（不重建）",
+                        self.scene_path.as_deref().unwrap_or("(无)")
+                    );
+                    self.fps_requested = Some(v);
+                    self.fps = eff;
+                    self.scene_next = None;
                 }
                 if let Some(v) = sleep {
                     if v == "never" || v == "fullscreen" || v == "maximized" {
@@ -3768,6 +3964,9 @@ impl Wall {
         }
         self.video_gpu_errs = 0;
         // attach+commit 由 swap 做了（**一次**）；viewport 目标已在画之前下发，这里不再补 commit。
+        if !self.video_commit_hold {
+            self.drop_retired();
+        }
         let n = self.video_gpu.as_ref().map(|g| g.frames()).unwrap_or(0);
         if n == 1 {
             // 硬解状态只有解出帧之后才准（起解码器时还没有帧，那时读 wv_hw 一定是 0）
@@ -3839,6 +4038,7 @@ impl Wall {
             vp.set_destination(lw as i32, lh as i32);
         }
         self.surfaces[0].layer.commit();
+        self.drop_retired();
         let n = self.video.as_ref().map(|d| d.frames()).unwrap_or(0);
         if n % 60 == 0 {
             println!("[视频] 已上屏 {n} 帧（{fw}x{fh} → 逻辑 {lw}x{lh}，GPU 缩放）");
@@ -3912,6 +4112,8 @@ impl Wall {
         } else {
             // a presented frame means no commit is outstanding any more.
             self.commit_note_done();
+            // 新渲染器的首帧已经真的上屏 ⇒ 可以丢掉过渡层的旧表面了（全程无黑底）
+            self.drop_retired();
         }
         slowloop::mark(we_scene_render::trace::Mark::SceneEnd);
     }
@@ -4685,7 +4887,9 @@ fn fade_fallback_env() -> [u8; 3] {
 /// @20fps = 34.8% GPU / 0.103 核；@30fps = 51% GPU / ≈0.155 核；**@60fps = 103% ⇒ 做不到**。
 /// 再叠上 `eglSwapInterval=1` + 60Hz 合成器这一硬顶 ⇒ 实质上限就是 **60**，240 只是协议层的夹取。
 /// 功耗取向：留 20 更凉更省（少 ~16% GPU 占用），30 只是顺滑一点；默认值不该在"只做诊断"里改。
-const SCENE_FPS_DEFAULT: u64 = 20;
+const SCENE_FPS_DEFAULT: u64 = 25;
+const FPS_MIN: u64 = 15;
+const FPS_MAX: u64 = 60;
 
 /// 等 `wl_surface.frame` 回调的**兜底上限**（ms）。
 /// 为什么必须有：合成器**不调** `frame` 回调是完全合法的（表面被遮挡、输出被摘掉、
@@ -4694,12 +4898,53 @@ const SCENE_FPS_DEFAULT: u64 = 20;
 /// 到点就是异常 ⇒ 记一次 `cb_timeouts` 并放行，绝不把自己钉死。
 const FRAME_CB_MAX_WAIT_MS: u64 = 100;
 
-fn scene_fps() -> u64 {
-    std::env::var("WE_SCENE_FPS")
+fn initial_fps() -> u64 {
+    if let Ok(v) = std::env::var("WE_SCENE_FPS") {
+        eprintln!(
+            "[fps] 忽略 WE_SCENE_FPS={v}：帧率只认控制面 set（默认 {SCENE_FPS_DEFAULT}，范围 {FPS_MIN}..{FPS_MAX}）"
+        );
+    }
+    SCENE_FPS_DEFAULT
+}
+
+/// 逐壁纸配置文件名（与界面侧 `wallpaper_prefs::FILE_NAME` 一字不差）。
+const WALLPAPER_CFG: &str = ".wallpaper-hub.json";
+
+fn read_wallpaper_fps(dir: &str) -> Option<u64> {
+    let p = std::path::Path::new(dir).join(WALLPAPER_CFG);
+    let text = std::fs::read_to_string(&p).ok()?;
+    let raw = serve::num_field(&text, "fps")?;
+    let v = raw.clamp(FPS_MIN, FPS_MAX);
+    if v != raw {
+        eprintln!("[fps] {} 里 fps={raw} 越界，夹到 {v}", p.display());
+    }
+    Some(v)
+}
+
+fn read_global_fps() -> u64 {
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/home/dev".into());
+            std::path::PathBuf::from(home).join(".config")
+        });
+    let p = base
+        .join("cosmic")
+        .join("io.github.wallpaperhub.WallpaperHub")
+        .join("v1")
+        .join("default_fps");
+    std::fs::read_to_string(p)
         .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|v| *v >= 1 && *v <= 240)
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|v| v.clamp(FPS_MIN, FPS_MAX))
         .unwrap_or(SCENE_FPS_DEFAULT)
+}
+
+fn fps_for_wallpaper(dir: &str) -> (u64, &'static str) {
+    match read_wallpaper_fps(dir) {
+        Some(v) => (v, "壁纸配置"),
+        None => (read_global_fps(), "全局默认"),
+    }
 }
 
 /// 把一次「app 存档恢复」的动作序列里**属于渲染器的那一半真的写下去**（清表 + 逐条写属性），
@@ -5715,6 +5960,7 @@ mod gate_tests {
     }
 }
 
+#[cfg(test)]
 mod scene_sched_tests {
     use super::*;
     use std::time::{Duration, Instant};
@@ -5784,5 +6030,44 @@ mod scene_sched_tests {
             VideoCommitStep::ReleaseErr("io".into()),
             "a failed submit releases the frame, then counts one failure"
         );
+    }
+}
+
+#[cfg(test)]
+mod fps_model_tests {
+    use super::*;
+
+    fn dir(tag: &str) -> std::path::PathBuf {
+        let d = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp")
+            .join(format!(
+                "fps-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn wallpaper_file_fps_is_read_and_clamped() {
+        let d = dir("read");
+        std::fs::write(d.join(WALLPAPER_CFG), r#"{"version":1,"fps":30}"#).unwrap();
+        assert_eq!(read_wallpaper_fps(d.to_str().unwrap()), Some(30));
+        std::fs::write(d.join(WALLPAPER_CFG), r#"{"version":1,"fps":999}"#).unwrap();
+        assert_eq!(read_wallpaper_fps(d.to_str().unwrap()), Some(FPS_MAX));
+        std::fs::write(d.join(WALLPAPER_CFG), "not json").unwrap();
+        assert_eq!(read_wallpaper_fps(d.to_str().unwrap()), None);
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn defaults_are_the_agreed_ones() {
+        assert_eq!(SCENE_FPS_DEFAULT, 25);
+        assert_eq!((FPS_MIN, FPS_MAX), (15, 60));
     }
 }

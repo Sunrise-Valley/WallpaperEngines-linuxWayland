@@ -526,6 +526,7 @@ impl Plan {
 ///
 /// 空串 = 一个动作都没有 = **旧内核**（那段代码根本不存在）对运行时的影响。
 /// 开关关 / 跳过 / 没有当前场景 ⇒ 必须恒为空串 —— 这条不变量由单测钉住。
+#[cfg(test)]
 pub fn actions_bytes(actions: &[Action]) -> String {
     actions
         .iter()
