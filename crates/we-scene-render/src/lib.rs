@@ -15316,7 +15316,10 @@ impl SceneRenderer {
         self.wall_time = t;
         self.time_base = next;
         self.t0 = std::time::Instant::now();
-        self.time = next;
+        // 这里**不能**写 `self.time = next`：内核每帧都用墙钟调 set_time，
+        // 提前推进 self.time 会让 draw_frame 里的 dt 被压成约 0，
+        // 粒子的发射/积分就会停住（live 专属 bug）。
+        // self.time 由 draw_frame 末尾推进。
     }
 
     /// 把场景时间**精确设到 `t` 并冻结**（固定步长 0）：本帧的 `g_Time` = `t`，
