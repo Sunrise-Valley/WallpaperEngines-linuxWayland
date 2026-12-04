@@ -19,7 +19,7 @@ subscribe, does not download anything, and does not need Steam installed at all.
 scene wallpapers from plain directories on your disk — see
 [Where wallpapers come from](#where-wallpapers-come-from).
 
-**Version:** 0.2.0 · **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed, and the
+**Version:** 0.3.0 · **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed, and the
 `libc6` caveat for the prebuilt package.
 
 ---
@@ -84,9 +84,15 @@ Steam account, token or SteamID is ever read or stored.
   (`text`, `color`, `bool`, `combo`, `slider`) are editable in the UI and applied live:
   colours go through a circular colour wheel, text properties use the scene's own
   layout boxes, and scripted properties run the author's embedded JavaScript.
-* **Per-scene FPS, time scale and volume** — frame rate is pinned per wallpaper
-  (60/30/auto with adaptive downshift), playback speed is a 0.25–3.0 multiplier, and
-  audio volume/mute is per wallpaper.
+* **Per-wallpaper FPS, time scale and volume** — frame rate is 15–60, default 25, with a
+  single source of truth: only the control plane's `set fps=` changes it (hot, no renderer
+  rebuild), and each wallpaper can override it in `.wallpaper-hub.json` in its own
+  directory. Playback speed is a 0.25–3.0 multiplier, and audio volume/mute is per
+  wallpaper.
+* **Switching wallpapers without a gap** — every source change hands the renderer a fresh
+  `wl_surface`, while the old picture stays in the compositor until the first frame of the
+  new wallpaper is actually presented: repeated switches neither hang nor flash black
+  (measured zero black frames).
 * **Occlusion-aware sleeping** — when a fullscreen window covers the output (or the
   session locks), the kernel stops rendering and `SIGSTOP`s the ffmpeg child; CPU use
   drops to roughly nothing until the desktop is visible again.
@@ -124,10 +130,11 @@ Concretely, what the engine implements today:
   layer can sample another layer's output.
 * **Text objects** — author text is laid out using the scene's own layout box, rasterised
   with `ab_glyph`, and tinted the way the effect chain expects.
-* **GPU frame-rate adaptation** — the kernel measures frame cost and drops the render
-  scale (physical → logical pixels) when a scene cannot hold its target rate, telling
-  the user exactly which source ("per-scene table / user choice / default / adaptive")
-  produced the current value; it never silently overrides a user pin.
+* **One source of truth for frame rate** — 15–60, default 25; only the control plane's
+  `set fps` changes it (out-of-range values are clamped and the original request is
+  reported), with no renderer rebuild. Per-wallpaper overrides live in
+  `<wallpaper dir>/.wallpaper-hub.json` under `fps`; without that file the global default
+  applies and nothing is ever written implicitly.
 
 ---
 
@@ -236,7 +243,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 > git clone https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
 > cd WallpaperEngines-linuxWayland
 > packaging/build-deb.sh          # needs a Rust toolchain + the dev headers in docs/BUILDING.md
-> sudo apt install ./dist/wallpaper-hub_0.2.0_amd64.deb
+> sudo apt install ./dist/wallpaper-hub_0.3.0_amd64.deb
 > ```
 >
 > Read `libc6` of your own system with `ldd --version | head -1`; if it is below 2.43 the
@@ -247,7 +254,7 @@ install it.
 
 ```sh
 # 1. get the package (release asset, or build it yourself: see below)
-sudo apt install ./dist/wallpaper-hub_0.2.0_amd64.deb   # file lives in dist/ in this repo
+sudo apt install ./dist/wallpaper-hub_0.3.0_amd64.deb   # file lives in dist/ in this repo
 
 # 2. start it for the current user; the units are user units, no root involved
 systemctl --user daemon-reload
@@ -282,10 +289,41 @@ enable just the kernel (`systemctl --user enable --now wallpaper-native-kernel.s
 if you prefer to open the UI by hand.
 
 Restart policy differs on purpose. `wallpaper-hub.service` is `Restart=on-failure` with
-`SuccessExitStatus=0`, so **closing the window is a clean exit and is not respawned**;
-only a crash (non-zero exit or signal) is restarted. `wallpaper-native-kernel.service` is
-also `Restart=on-failure`, but there a non-zero exit is always real trouble — the renderer
-watchdog exits non-zero when it wedges — so a crashed kernel is pulled back up.
+`SuccessExitStatus=0`, so **a clean exit (tray → Quit, or SIGTERM) is not respawned**;
+only a crash (non-zero exit) is restarted. Note that **closing the window is not an exit**:
+the X button only minimizes it, and both the process and the kernel keep running (next
+section). `wallpaper-native-kernel.service` is also `Restart=on-failure`, but there a
+non-zero exit is always real trouble — the renderer watchdog exits non-zero when it
+wedges — so a crashed kernel is pulled back up.
+
+## Window, tray and single instance
+
+**Closing the window (X) minimizes it; it does not quit.** The process, the kernel and the
+wallpaper keep running. There are only two ways to really quit:
+
+* the tray menu's **Quit** item;
+* `systemctl --user stop wallpaper-hub` (same as `kill -TERM <pid>`).
+
+**Clicking the launcher/dock icon again brings the *existing* window back — it does not
+start a second process.** Single-instance is a unix socket at
+`$XDG_RUNTIME_DIR/wallpaper-hub-ui.sock` (fallback `~/.cache/wallpaper-hub/ui.sock`):
+
+* a second instance that can `connect` sends one `show` line and **exits 0 immediately**
+  without creating a window;
+* the running instance answers by taking the same path as the tray's *Show window* item
+  (`zcosmic_toplevel_manager_v1.activate`), restoring and focusing the minimized window;
+* a stale socket left by a crash (connect refused) is unlinked and taken over, so startup
+  never hangs on it.
+
+So no matter how often you click the icon, `pgrep -x wallpaper-hub | wc -l` stays 1.
+
+**Where is the tray icon?** Inside COSMIC's **"Notifications Tray"** applet on the right
+side of the panel (a StatusNotifierItem; it usually sits with network/volume/battery and may
+be collapsed into a popup you have to open first). Clicking the icon itself shows the main
+window; its menu has *Show window* and *Quit*. If the panel has no such area, right-click
+the panel → *Add applet* → *Notifications Tray*. The tray is not required: clicking the
+launcher icon again also restores the window, and `systemctl --user stop wallpaper-hub`
+quits.
 
 Rebuild the package from source (no sudo, no `/tmp`, output in `dist/`). Use this for an
 older `.deb` from a previous release, or on any distribution whose `libc6`/Wayland/ffmpeg
@@ -325,7 +363,7 @@ These are features, not debug leftovers — grouped by what they change.
 
 | Variable | Effect |
 |---|---|
-| `WE_FPS` / `WE_SCENE_FPS` | target frame rate / per-scene table override |
+| `WE_FPS` / `WE_SCENE_FPS` | **ignored**: frame rate comes only from the control plane's `set` (15–60, default 25) |
 | `WE_RENDER_SCALE` | `physical` (sharp) or `logical` (cheaper) render size |
 | `WE_EFFECTS` | enable/disable the effect chain |
 | `WE_SLEEP_MODE` | `never` / `fullscreen` / `maximized` sleep policy |

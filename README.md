@@ -16,7 +16,7 @@ GL/EGL 渲染器把画面画到 `wlr-layer-shell` 背景层上，并提供一个
 **引擎不依赖 Steam 客户端。** 它不登录、不订阅、不下载，甚至完全不需要装 Steam。它只读
 磁盘上普通的目录里的场景壁纸 —— 见[壁纸从哪来](#壁纸从哪来)。
 
-**版本：** 0.2.0 · **Changelog：** [CHANGELOG.md](CHANGELOG.md) —— 改了什么，以及预编译
+**版本：** 0.3.0 · **Changelog：** [CHANGELOG.md](CHANGELOG.md) —— 改了什么，以及预编译
 包的 `libc6` 注意事项。
 
 ---
@@ -74,8 +74,11 @@ token 或 SteamID。
 * **用户属性** —— 作者在 WE 里暴露的逐壁纸属性（`text`、`color`、`bool`、`combo`、
   `slider`）可以在界面里编辑并实时生效：颜色走圆形色轮，文本属性用场景自带的布局框，
   脚本属性执行作者内嵌的 JavaScript。
-* **逐场景帧率、时间倍率与音量** —— 帧率按壁纸固定（60/30/自动，自动会自适应降档），
+* **逐壁纸帧率、时间倍率与音量** —— 帧率 15–60、默认 25，单一真源：只认控制面的
+  `set fps=`（热改，不重建），每张壁纸可在自己目录的 `.wallpaper-hub.json` 里覆盖。
   播放速度是 0.25–3.0 的倍率，音频音量/静音也是逐壁纸的。
+* **换壁纸不中断** —— 换源时给渲染器一套全新 `wl_surface`，旧画面留在合成器里，直到
+  新壁纸首帧真的上屏才撤掉：连续切换不挂、不黑屏（实测 0 帧黑屏）。
 * **感知遮挡的休眠** —— 全屏窗口盖住输出（或会话锁屏）时，内核停止渲染并对 ffmpeg
   子进程发 `SIGSTOP`；CPU 占用降到几乎为零，桌面重新可见后恢复。
 * **音频响应场景** —— 从 PipeWire/PulseAudio 取 16 段频谱，来源可以是选定的 sink，也可
@@ -107,9 +110,9 @@ token 或 SteamID。
   图解析，好让一层能采样另一层的输出。
 * **文本对象** —— 作者文本按场景自带的布局框排版，用 `ab_glyph` 光栅化，再按特效链期望
   的方式上色。
-* **GPU 帧率自适应** —— 内核测量帧开销，场景扛不住目标帧率时降渲染比例（物理 → 逻辑
-  像素），并明确告诉用户当前值来自哪个来源（「逐场景表 / 用户选择 / 默认 / 自适应」）；
-  绝不静默覆盖用户钉死的设置。
+* **帧率单一真源** —— 15–60、默认 25；只认控制面 `set fps`（越界夹取并回报原始请求），
+  改帧率不重建渲染器。逐壁纸覆盖写在 `<壁纸目录>/.wallpaper-hub.json` 的 `fps`，
+  没有文件就用全局默认，绝不偷偷写盘。
 
 ---
 
@@ -216,7 +219,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 > git clone https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
 > cd WallpaperEngines-linuxWayland
 > packaging/build-deb.sh          # 需要 Rust 工具链 + docs/BUILDING.md 里的开发头文件
-> sudo apt install ./dist/wallpaper-hub_0.2.0_amd64.deb
+> sudo apt install ./dist/wallpaper-hub_0.3.0_amd64.deb
 > ```
 >
 > 用 `ldd --version | head -1` 看你自己的 `libc6`；低于 2.43 的话，预编译文件不是给你的。
@@ -225,7 +228,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 
 ```sh
 # 1. 拿到包（release 附件，或自己构建：见下）
-sudo apt install ./dist/wallpaper-hub_0.2.0_amd64.deb   # 文件在本仓库 dist/ 里
+sudo apt install ./dist/wallpaper-hub_0.3.0_amd64.deb   # 文件在本仓库 dist/ 里
 
 # 2. 给当前用户启动；unit 都是 user unit，不需要 root
 systemctl --user daemon-reload
@@ -258,10 +261,35 @@ apt 会拒绝这个包；在那里（或那个发行版的容器里）跑 `./pac
 （`systemctl --user enable --now wallpaper-native-kernel.service`）。
 
 重启策略是故意不同的。`wallpaper-hub.service` 是 `Restart=on-failure` 加
-`SuccessExitStatus=0`，所以**关窗口是正常退出，不会被重新拉起**；只有崩溃（非零退出或被
-信号杀掉）才重启。`wallpaper-native-kernel.service` 同样是 `Restart=on-failure`，但内核
+`SuccessExitStatus=0`，所以**正常退出（托盘「退出」/ SIGTERM）不会被重新拉起**；只有崩溃
+（非零退出）才重启。注意**关窗口不是退出**：X 只是把窗口最小化，进程和内核都继续跑（见下一节）。
+`wallpaper-native-kernel.service` 同样是 `Restart=on-failure`，但内核
 非零退出一定意味着真出事了 —— 渲染器 watchdog 卡死时就以非零退出 —— 所以崩掉的内核会被
 拉回来。
+
+## 窗口、托盘与单实例
+
+**关窗口（X）= 最小化，不是退出。** 进程、内核、壁纸都继续；真正退出只有两条路：
+
+* 托盘菜单「退出」；
+* `systemctl --user stop wallpaper-hub`（等价于 `kill -TERM <pid>`）。
+
+**再点一次任务栏/启动器图标 = 把原来那个窗口拿回来，不会开第二个进程。** 程序在
+`$XDG_RUNTIME_DIR/wallpaper-hub-ui.sock`（没有 `XDG_RUNTIME_DIR` 时用
+`~/.cache/wallpaper-hub/ui.sock`）上做单实例：
+
+* 第二个实例 `connect` 成功 ⇒ 发一行 `show`，自己 **立刻 `exit(0)`**，不开窗口；
+* 老实例收到 `show` ⇒ 走和托盘「显示主窗口」完全相同的路
+  （`zcosmic_toplevel_manager_v1.activate`）把最小化的窗口还原并聚焦；
+* socket 是上次崩溃留下的死文件（连不上）⇒ 删掉、由新进程接管，不会卡住启动。
+
+所以随便点多少次图标，`pgrep -x wallpaper-hub | wc -l` 始终是 1。
+
+**托盘图标在哪：** COSMIC 面板**右侧的「通知托盘 / Notifications Tray」**小程序里
+（StatusNotifierItem；通常和网络/音量/电池挤在一起，可能折叠在弹层里，要先点开那一块）。
+点图标本身 = 显示主窗口，菜单里是「显示主窗口」「退出」。面板上没有这一块时，右键面板 →
+「添加小程序」→「通知托盘 / Notifications Tray」。托盘不是必需的：再点一次启动器图标同样
+能把窗口叫回来，退出也可以用 `systemctl --user stop wallpaper-hub`。
 
 从源码重建包（不用 sudo、不用 `/tmp`，产物在 `dist/`）。用它来处理上一个 release 留下的
 旧 `.deb`，或者任何 `libc6`/Wayland/ffmpeg soname 与构建宿主不同的发行版：脚本会重编两个
@@ -298,7 +326,7 @@ sudo apt remove wallpaper-hub
 
 | 变量 | 作用 |
 |---|---|
-| `WE_FPS` / `WE_SCENE_FPS` | 目标帧率 / 覆盖逐场景表 |
+| `WE_FPS` / `WE_SCENE_FPS` | **已忽略**：帧率只认控制面 `set`（15–60，默认 25） |
 | `WE_RENDER_SCALE` | `physical`（清晰）或 `logical`（更省）的渲染尺寸 |
 | `WE_EFFECTS` | 开/关特效链 |
 | `WE_SLEEP_MODE` | `never` / `fullscreen` / `maximized` 休眠策略 |
@@ -347,4 +375,4 @@ sudo apt remove wallpaper-hub
 
 ---
 
-英文版：[**README.en.md（English）**](README.en.md) · 版本 0.2.0 · [CHANGELOG.md](CHANGELOG.md)
+英文版：[**README.en.md（English）**](README.en.md) · 版本 0.3.0 · [CHANGELOG.md](CHANGELOG.md)

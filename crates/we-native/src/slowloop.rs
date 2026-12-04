@@ -73,6 +73,7 @@ pub fn init_from_env() -> u64 {
     ms
 }
 
+#[allow(dead_code)]
 pub fn enabled() -> bool {
     trace::enabled()
 }
