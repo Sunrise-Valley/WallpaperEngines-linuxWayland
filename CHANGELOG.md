@@ -25,6 +25,8 @@
 * **`remapinitialvalue`**：按出生位置到控制点的距离，经 input/output 区间映射成
   初始 size 或 color（operation 支持 set/remap/add/subtract/multiply）；没有
   `output` 时与参照实现一致地跳过。
+* **`collisionsphere` / `collisionplane`**：球面/无限平面碰撞，推出表面并按
+  `collisionbehavior`（slide/bounce/stop/kill）处理速度；plane 支持 `bouncefactor`。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 

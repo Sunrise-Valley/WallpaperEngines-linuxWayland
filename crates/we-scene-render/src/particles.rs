@@ -961,6 +961,15 @@ pub struct Operator {
     /// `"slide"` / `"bounce"` / `"stop"` / `"kill"`（WE 编辑器的 Collision behavior）。
     #[serde(default, deserialize_with = "de_string_opt_lenient")]
     pub collisionbehavior: Option<String>,
+    /// `collisionsphere` 的碰撞半径（缺省 100）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub radius: Option<f32>,
+    /// `collisionplane` 的平面方程 `a b c d`（缺省 `0 1 0 0`）。
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    pub plane: String,
+    /// 碰撞反弹系数（plane/sphere 的 bounce；缺省 1.0）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub bouncefactor: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub stoprotationoncollision: Option<f32>,
     // ── 音频响应（`turbulence` / `vortex` 的 `audioprocessing*`；linux-WE
@@ -1732,6 +1741,46 @@ struct ReduceMovementCfg {
     reduction_outer: f32,
 }
 
+/// `collisionsphere`：粒子撞到以控制点为球心的球面时推出表面并处理速度。
+/// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:1800-1830`（center = CP + origin、
+/// radius 缺省 100、从外侧碰撞）；`collisionbehavior` 与 `collisionquad` 同一套
+/// slide/bounce/stop/kill。`bouncefactor` 用于 bounce（缺省 1.0）。
+#[derive(Debug, Clone, Copy)]
+struct CollideSphereCfg {
+    cp: usize,
+    center: [f32; 3],
+    radius: f32,
+    behavior: u8,
+    bounce: f32,
+}
+
+/// `collisionplane`：粒子越过 CP 处的无限平面时压回表面并反射速度。
+/// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:1768-1798`（plane `a b c d`，
+/// 缺省 `0 1 0 0`；平面偏移 `distance`）。没写 `collisionbehavior` 时按 bounce 处理，
+/// `bouncefactor` 缺省 1.0。
+#[derive(Debug, Clone, Copy)]
+struct CollidePlaneCfg {
+    cp: usize,
+    normal: [f32; 3],
+    /// 平面方程里的 `d`（`a x + b y + c z + d = 0`）。
+    plane_d: f32,
+    /// 沿法线的额外偏移（WE 的 `distance`，如 `-200`）。
+    distance: f32,
+    behavior: u8,
+    bounce: f32,
+}
+
+/// WE 的 `collisionbehavior` 字符串 → 0 slide / 1 bounce / 2 stop / 3 kill。
+fn collision_behavior(s: Option<&str>, default: u8) -> u8 {
+    match s {
+        Some("slide") => 0,
+        Some("bounce") => 1,
+        Some("stop") => 2,
+        Some("kill") | Some("die") | Some("destroy") | Some("remove") => 3,
+        _ => default,
+    }
+}
+
 /// `capvelocity`：把速度模钳到 `maxspeed`。
 /// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:1708-1732`（`maxspeed` 缺省 100、
 /// 速度 ≤ 上限或 < 1e-9 时跳过、有 blend 时向恒等 1.0 插值）、WE 官方 lightning 预设
@@ -2078,6 +2127,10 @@ pub struct ParticleSystem {
     boids: Option<BoidsCfg>,
     /// `collisionquad`（有限矩形、单面碰撞）。
     collide: Option<CollideCfg>,
+    /// `collisionsphere`（球面碰撞）。
+    collide_sphere: Option<CollideSphereCfg>,
+    /// `collisionplane`（无限平面碰撞）。
+    collide_plane: Option<CollidePlaneCfg>,
     /// `capvelocity`（速度模上限）。
     cap_velocity: Option<CapVelocityCfg>,
     /// `reducemovementnearcontrolpoint`（靠近控制点时减速；可多次出现）。
@@ -2143,6 +2196,8 @@ impl ParticleSystem {
         let mut vortex: Option<VortexCfg> = None;
         let mut boids: Option<BoidsCfg> = None;
         let mut collide: Option<CollideCfg> = None;
+        let mut collide_sphere: Option<CollideSphereCfg> = None;
+        let mut collide_plane: Option<CollidePlaneCfg> = None;
         let mut cap_velocity: Option<CapVelocityCfg> = None;
         let mut reduce_movement: Vec<ReduceMovementCfg> = Vec::new();
         let mut maintain_cp: Vec<MaintainDistanceCfg> = Vec::new();
@@ -2380,6 +2435,40 @@ impl ParticleSystem {
                         reduction_outer: op.reductionouter.unwrap_or(0.0),
                     });
                 }
+                // `collisionsphere`：见 `CollideSphereCfg`。
+                "collisionsphere" if new_ops_on() => {
+                    collide_sphere = Some(CollideSphereCfg {
+                        cp: cp_index(op.controlpoint),
+                        center: v3(&op.origin, [0.0, 0.0, 0.0]),
+                        radius: op.radius.unwrap_or(100.0),
+                        behavior: collision_behavior(op.collisionbehavior.as_deref(), 0),
+                        bounce: op.bouncefactor.unwrap_or(1.0),
+                    });
+                }
+                // `collisionplane`：见 `CollidePlaneCfg`。
+                "collisionplane" if new_ops_on() => {
+                    let nums: Vec<f32> = op
+                        .plane
+                        .split_whitespace()
+                        .filter_map(|s| s.parse::<f32>().ok())
+                        .collect();
+                    let n = if nums.len() >= 3 {
+                        let l = (nums[0] * nums[0] + nums[1] * nums[1] + nums[2] * nums[2])
+                            .sqrt()
+                            .max(1e-6);
+                        [nums[0] / l, nums[1] / l, nums[2] / l]
+                    } else {
+                        [0.0, 1.0, 0.0]
+                    };
+                    collide_plane = Some(CollidePlaneCfg {
+                        cp: cp_index(op.controlpoint),
+                        normal: n,
+                        plane_d: nums.get(3).copied().unwrap_or(0.0),
+                        distance: op.distance.unwrap_or(0.0),
+                        behavior: collision_behavior(op.collisionbehavior.as_deref(), 1),
+                        bounce: op.bouncefactor.unwrap_or(1.0),
+                    });
+                }
                 // `collisionquad`：见 `CollideCfg`（依据强度弱）。
                 "collisionquad" if new_ops_on() => {
                     let size = v2s(&op.size, [0.0, 0.0]);
@@ -2593,6 +2682,8 @@ impl ParticleSystem {
             attract,
             boids,
             collide,
+            collide_sphere,
+            collide_plane,
             cap_velocity,
             reduce_movement,
             maintain_cp,
@@ -3124,6 +3215,8 @@ impl ParticleSystem {
         let attract = self.attract;
         let boids = self.boids;
         let collide = self.collide;
+        let collide_sphere = self.collide_sphere;
+        let collide_plane = self.collide_plane;
         let cap_velocity = self.cap_velocity;
         let reduce_movement = self.reduce_movement.clone();
         let maintain_cp = self.maintain_cp.clone();
@@ -3470,6 +3563,73 @@ impl ParticleSystem {
                         p.pos[0] += (t - proj) * line[0];
                         p.pos[1] += (t - proj) * line[1];
                         p.pos[2] += (t - proj) * line[2];
+                    }
+                }
+            }
+            // `collisionsphere`：球面碰撞（从外侧）。推出到表面后按行为处理速度。
+            if let Some(c) = collide_sphere {
+                let cp = self.cp[c.cp];
+                let center = [
+                    cp[0] + c.center[0],
+                    cp[1] + c.center[1],
+                    cp[2] + c.center[2],
+                ];
+                let d = [p.pos[0] - center[0], p.pos[1] - center[1], p.pos[2] - center[2]];
+                let dist = len3(d);
+                if dist < c.radius && dist > 1e-9 {
+                    let n = [d[0] / dist, d[1] / dist, d[2] / dist];
+                    p.pos = [
+                        center[0] + n[0] * c.radius,
+                        center[1] + n[1] * c.radius,
+                        center[2] + n[2] * c.radius,
+                    ];
+                    let vn = dot3(p.vel, n);
+                    match c.behavior {
+                        1 => {
+                            let k = (1.0 + c.bounce) * vn;
+                            p.vel[0] -= n[0] * k;
+                            p.vel[1] -= n[1] * k;
+                            p.vel[2] -= n[2] * k;
+                        }
+                        2 => p.vel = [0.0, 0.0, 0.0],
+                        3 => p.age = p.life + 1.0,
+                        _ => {
+                            if vn < 0.0 {
+                                p.vel[0] -= n[0] * vn;
+                                p.vel[1] -= n[1] * vn;
+                                p.vel[2] -= n[2] * vn;
+                            }
+                        }
+                    }
+                }
+            }
+            // `collisionplane`：无限平面（方程 a·x + d = 0，按控制点平移，`distance` 再偏移）。
+            if let Some(c) = collide_plane {
+                let cp = self.cp[c.cp];
+                let plane_d = c.plane_d - dot3(c.normal, cp) - c.distance;
+                let sd = dot3(c.normal, p.pos) + plane_d;
+                if sd < 0.0 {
+                    for i in 0..3 {
+                        p.pos[i] -= c.normal[i] * sd;
+                    }
+                    let vn = dot3(p.vel, c.normal);
+                    if vn < 0.0 {
+                        match c.behavior {
+                            0 => {
+                                for i in 0..3 {
+                                    p.vel[i] -= c.normal[i] * vn;
+                                }
+                            }
+                            1 => {
+                                let k = (1.0 + c.bounce) * vn;
+                                for i in 0..3 {
+                                    p.vel[i] -= c.normal[i] * k;
+                                }
+                            }
+                            2 => p.vel = [0.0, 0.0, 0.0],
+                            3 => p.age = p.life + 1.0,
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -6346,6 +6506,64 @@ mod tests {
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
         );
+    }
+
+    /// `collisionsphere`：推出球面并按 slide 去掉法向速度。
+    #[test]
+    fn collisionsphere_pushes_out_and_slides() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10}],
+            "operator":[{"name":"collisionsphere","origin":"0 0 0","collisionbehavior":"slide"}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        ps.particles[0].pos = [50.0, 0.0, 0.0];
+        ps.particles[0].vel = [-10.0, 0.0, 0.0];
+        ps.update(1.0 / 30.0);
+        let p = &ps.particles[0];
+        assert!((p.pos[0] - 100.0).abs() < 1e-3, "应推到半径 100，实际 {}", p.pos[0]);
+        assert!(p.vel[0].abs() < 1e-3, "slide 应去掉法向速度，实际 {:?}", p.vel);
+    }
+
+    /// `collisionplane`：压回平面并按 bouncefactor 反射。
+    #[test]
+    fn collisionplane_reflects_with_bouncefactor() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10}],
+            "operator":[{"name":"collisionplane","plane":"0 1 0 0","distance":-200,"bouncefactor":0.7}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        ps.particles[0].pos = [0.0, -300.0, 0.0];
+        ps.particles[0].vel = [0.0, -10.0, 0.0];
+        ps.update(1.0 / 30.0);
+        let p = &ps.particles[0];
+        assert!((p.pos[1] + 200.0).abs() < 1e-3, "应压到 y=-200，实际 {}", p.pos[1]);
+        assert!((p.vel[1] - 7.0).abs() < 1e-3, "bounce 0.7 ⇒ +7，实际 {}", p.vel[1]);
     }
 
     /// `remapinitialvalue`：按到控制点的距离把初始颜色/大小映射到输出区间。
