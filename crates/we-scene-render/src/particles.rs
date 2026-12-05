@@ -865,6 +865,12 @@ pub struct Operator {
     /// `controlpointattract` 的作用半径（WE/OWE 默认 512，linux-WE 默认 1000）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub threshold: Option<f32>,
+    /// `maintaindistancetocontrolpoint` 要保持的距离（缺省 100）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub distance: Option<f32>,
+    /// `maintaindistancetocontrolpoint` 的弹簧强度；0 ⇒ 硬贴到球面上。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub variablestrength: Option<f32>,
     /// `controlpointattract` 的偏移（相对控制点中心，默认 (0,0,0)）。
     #[serde(default, deserialize_with = "de_string_lenient")]
     pub origin: String,
@@ -1574,6 +1580,18 @@ pub struct BoidsStats {
     pub separation_threshold: f32,
 }
 
+/// `maintaindistancetocontrolpoint`：把粒子约束在以控制点为球心、半径 `distance` 的球面上。
+/// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:1732-1767` —— `variablestrength <= 0`
+/// 时直接把粒子沿径向放到球面（按 blend 权重插值）；`> 0` 时给一个大小
+/// `(distance - dist) × variablestrength × blend` 的径向加速度（WE 的 orbit 环用它）。
+#[derive(Debug, Clone, Copy)]
+struct MaintainDistanceCfg {
+    cp: usize,
+    distance: f32,
+    variablestrength: f32,
+    blend: Option<Blend>,
+}
+
 /// `reducemovementnearcontrolpoint`：按到控制点的距离降低粒子速度。
 /// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:1270-1296` —— 距离 ≤ inner 用
 /// `reductioninner`，inner..outer 之间线性插值到 `reductionouter`（WE 字段；
@@ -1939,6 +1957,8 @@ pub struct ParticleSystem {
     cap_velocity: Option<CapVelocityCfg>,
     /// `reducemovementnearcontrolpoint`（靠近控制点时减速；可多次出现）。
     reduce_movement: Vec<ReduceMovementCfg>,
+    /// `maintaindistancetocontrolpoint`（把粒子约束在控制点球面上；可多次出现）。
+    maintain_cp: Vec<MaintainDistanceCfg>,
     /// `oscillatesize`：`(freqmin, freqmax, scalemin, scalemax, phasemin, phasemax)`。
     osc_size: Option<[f32; 6]>,
     /// `mapsequencearoundcontrolpoint`（初始化器）。
@@ -1998,6 +2018,7 @@ impl ParticleSystem {
         let mut collide: Option<CollideCfg> = None;
         let mut cap_velocity: Option<CapVelocityCfg> = None;
         let mut reduce_movement: Vec<ReduceMovementCfg> = Vec::new();
+        let mut maintain_cp: Vec<MaintainDistanceCfg> = Vec::new();
         let mut mapseq: Option<MapSeqCfg> = None;
         let mut init_audio = AudioCfg::default();
         let mut turb_audio = AudioCfg::default();
@@ -2204,6 +2225,15 @@ impl ParticleSystem {
                 "capvelocity" if new_ops_on() => {
                     cap_velocity = Some(CapVelocityCfg {
                         maxspeed: op.maxspeed.unwrap_or(100.0),
+                        blend: Blend::from_op(op),
+                    });
+                }
+                // `maintaindistancetocontrolpoint`：见 `MaintainDistanceCfg`。
+                "maintaindistancetocontrolpoint" if new_ops_on() => {
+                    maintain_cp.push(MaintainDistanceCfg {
+                        cp: cp_index(op.controlpoint),
+                        distance: op.distance.unwrap_or(100.0),
+                        variablestrength: op.variablestrength.unwrap_or(0.0),
                         blend: Blend::from_op(op),
                     });
                 }
@@ -2432,6 +2462,7 @@ impl ParticleSystem {
             collide,
             cap_velocity,
             reduce_movement,
+            maintain_cp,
             osc_size,
             mapseq,
             seq_index: 0,
@@ -2961,6 +2992,7 @@ impl ParticleSystem {
         let collide = self.collide;
         let cap_velocity = self.cap_velocity;
         let reduce_movement = self.reduce_movement.clone();
+        let maintain_cp = self.maintain_cp.clone();
         // boids 需要邻居的**上一帧**位置/速度（不能边算边改）；上限保护见 BoidsCfg 注释。
         let snap: Vec<([f32; 3], [f32; 3])> = if boids.is_some() && self.particles.len() <= 512 {
             self.particles.iter().map(|p| (p.pos, p.vel)).collect()
@@ -3188,6 +3220,40 @@ impl ParticleSystem {
                     while p.rot[i] < -std::f32::consts::PI {
                         p.rot[i] += two_pi;
                     }
+                }
+            }
+            // `maintaindistancetocontrolpoint`：硬约束（variablestrength=0）直接贴到
+            // 球面；软约束给径向弹簧加速度（wallpaper-scene-renderer 同款）。
+            for m in &maintain_cp {
+                let cp = self.cp[m.cp];
+                let d = [
+                    p.pos[0] - cp[0],
+                    p.pos[1] - cp[1],
+                    p.pos[2] - cp[2],
+                ];
+                let dist = len3(d);
+                if dist < 1e-6 {
+                    continue;
+                }
+                let w = m
+                    .blend
+                    .map(|b| b.weight(p.age / p.life))
+                    .unwrap_or(1.0);
+                if w <= 0.0 {
+                    continue;
+                }
+                if m.variablestrength <= 0.0 {
+                    let k = m.distance / dist;
+                    let target = [cp[0] + d[0] * k, cp[1] + d[1] * k, cp[2] + d[2] * k];
+                    p.pos[0] += (target[0] - p.pos[0]) * w;
+                    p.pos[1] += (target[1] - p.pos[1]) * w;
+                    p.pos[2] += (target[2] - p.pos[2]) * w;
+                } else {
+                    let pull = (m.distance - dist) * m.variablestrength * w;
+                    let inv = 1.0 / dist;
+                    p.vel[0] += d[0] * inv * pull * dt;
+                    p.vel[1] += d[1] * inv * pull * dt;
+                    p.vel[2] += d[2] * inv * pull * dt;
                 }
             }
             // `reducemovementnearcontrolpoint`：越靠近控制点速度衰减越强；每个子步
@@ -5983,6 +6049,36 @@ mod tests {
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
         );
+    }
+
+    /// `maintaindistancetocontrolpoint`：variablestrength=0 时硬贴到球面。
+    #[test]
+    fn maintaindistancetocontrolpoint_snaps_to_sphere() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10}],
+            "operator":[{"name":"maintaindistancetocontrolpoint","controlpoint":0,
+                         "distance":100,"variablestrength":0}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        ps.particles[0].pos = [50.0, 0.0, 0.0];
+        ps.particles[0].vel = [0.0, 0.0, 0.0];
+        ps.update(1.0 / 30.0);
+        let p = &ps.particles[0];
+        assert!((p.pos[0] - 100.0).abs() < 1e-3, "x 应贴到 100，实际 {}", p.pos[0]);
+        assert!(p.pos[1].abs() < 1e-3 && p.pos[2].abs() < 1e-3);
     }
 
     /// `reducemovementnearcontrolpoint`：控制点附近按 `1/(1+reduction·dt)` 降速。

@@ -12,6 +12,8 @@
   （官方 lightning 预设用到；实现依据 wallpaper-scene-renderer 的同名算子）。
 * **`reducemovementnearcontrolpoint`**：按到控制点的距离（inner/outer 半径 +
   reductioninner/outer）逐子步降低粒子速度；lightning 预设用它把电弧根部钉住。
+* **`maintaindistancetocontrolpoint`**：把粒子约束在以控制点为球心、半径 `distance`
+  的球面上；`variablestrength=0` 硬贴面，`>0` 为径向弹簧力。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 
