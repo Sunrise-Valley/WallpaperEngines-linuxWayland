@@ -89,8 +89,10 @@ fn gravity_local() -> bool {
     std::env::var("WE_PARTICLE_GRAVITY_LOCAL").ok().as_deref() != Some("0")
 }
 
-/// `alphafade` 缺失字段的缺省是否用参照实现的 **0.5 s**（`WE_PARTICLE_ALPHA_DEFAULTS`，
-/// 默认 1）。`=0` 回到旧口径（缺失 ⇒ 0 = 该端不淡，粒子会突然出现/消失）。
+/// `alphafade` 缺失字段的缺省是否用参照实现的 **0.5（归一化寿命位置）**
+/// （`WE_PARTICLE_ALPHA_DEFAULTS`，默认 1）。`=0` 回到旧口径（缺失 ⇒ 0）。
+/// 注意语义随 [`ParticleSystem::build`] 的 `WE_PARTICLE_ALPHA_NORM` 一起变：
+/// 归一化口径下 `fadeouttime=0` 是"从出生就开始淡出"，旧口径下 0 是"该端不淡"。
 fn alpha_default_on() -> bool {
     std::env::var("WE_PARTICLE_ALPHA_DEFAULTS").ok().as_deref() != Some("0")
 }
@@ -788,11 +790,13 @@ pub struct Operator {
     pub drag: Option<f32>,
     /// `angularmovement` 的角加速度（"x y z"，WE 默认 0）。
     pub force: String,
-    /// `alphafade` 的淡入/淡出秒数。**两份参照的缺省都是 0.5**（OWE
-    /// `ParticleParser.cpp:1428`、linux-WE `ObjectParser.cpp:691`），不是 0 ——
-    /// 显式的 `0` 才表示"该端不淡"。用 `Option` 才能区分"键缺失"与"写了 0"。
-    /// `WE_PARTICLE_ALPHA_DEFAULTS=0` 回到旧口径（缺失 ⇒ 0，Ice 碎屑会在寿命末尾
-    /// 突然消失）。
+    /// `alphafade` 的两个**归一化寿命位置**阈值（0..1，不是秒）：`fadeintime` =
+    /// 淡入结束处、`fadeouttime` = 淡出开始处。三份参照的缺省都是 0.5（OWE
+    /// `ParticleParser.cpp:1428`、linux-WE `ObjectParser.cpp:691`、
+    /// wallpaper-scene-renderer「alphafade」一节）。用 `Option` 才能区分"键缺失"
+    /// 与"写了 0"：缺席 ⇒ 0.5；显式 `fadeintime:0` = 不淡入；显式
+    /// `fadeouttime:0` = 从出生就开始淡出；`fadeouttime:1` = 不淡出。
+    /// `WE_PARTICLE_ALPHA_DEFAULTS=0` 回到旧口径（缺失 ⇒ 0）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub fadeintime: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
@@ -1377,6 +1381,38 @@ impl Rng {
     }
 }
 
+/// 单值随机初始化器的 WE 口径：`t = rand^exponent`，再 `lerp(t, min, max)`。
+///
+/// 三份参照一致：OWE `GenRandom`（`ParticleParser.cpp:34-38`）、
+/// linux-WE `createSizeRandomInitializer`（`std::pow(t, exponent)`）与
+/// wallpaper-scene-renderer `SingleRandom::get()`。旧实现整个忽略了 `exponent`
+/// ⇒ Gaze 的 `emberglow_small`（alpharandom 0.1~0.2、exponent 2）平均 alpha
+/// 比 WE 高约 13%，多颗大光斑叠加更接近纯白。`exponent` 缺失（解析成 0）或
+/// 非正时按 1 处理（参照缺省），保证没有该字段的预设逐位不变。
+#[inline]
+fn rand_exp(rng: &mut Rng, min: f32, max: f32, exponent: f32) -> f32 {
+    let e = if exponent.is_finite() && exponent > 0.0 {
+        exponent
+    } else {
+        1.0
+    };
+    let t = if e == 1.0 || !init_exponent_on() {
+        rng.f()
+    } else {
+        rng.f().powf(e)
+    };
+    min + (max - min) * t
+}
+
+/// `WE_PARTICLE_INIT_EXPONENT=0`：关掉单值随机初始化器的 `pow(rand, exponent)`
+/// （旧行为，A/B 与逐字节回归用）。默认开。进程级只读一次。
+fn init_exponent_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("WE_PARTICLE_INIT_EXPONENT").ok().as_deref() != Some("0")
+    })
+}
+
 #[derive(Debug, Clone, Copy)]
 struct VortexCfg {
     cp: usize,
@@ -1717,6 +1753,9 @@ pub struct ParticleSystem {
     rng: Rng,
     gravity: [f32; 3],
     drag: f32,
+    /// 是否声明了 `alphafade` 算子。必须与"两个阈值都是 0"区分开：归一化口径下
+    /// `fadeouttime=0` 是**从出生淡到死亡**，而没有该算子时不能淡出。
+    fade: bool,
     fadein: f32,
     fadeout: f32,
     /// `sizechange` / `colorchange` 算子：`(starttime, endtime, startvalue, endvalue)`
@@ -1833,6 +1872,7 @@ impl ParticleSystem {
     ) -> Self {
         let mut gravity = [0.0, 0.0, 0.0];
         let mut drag = 0.0;
+        let mut fade = false;
         let mut fadein = 0.0;
         let mut fadeout = 0.0;
         let mut osc = None;
@@ -1866,10 +1906,12 @@ impl ParticleSystem {
                     drag = op.drag.unwrap_or(0.0);
                 }
                 "alphafade" => {
-                    // ★ 缺省 0.5（两份参照一致），不是 0：Ice 的 `falling_debris` 只写了
-                    //   `fadeintime 0.3`，缺 `fadeouttime` ⇒ 旧代码让它整段寿命全不透明、
-                    //   到寿命末尾**突然消失**（用户看到的"不是逐渐消散"）。
+                    // ★ 缺省 0.5（三份参照一致），且是**归一化寿命位置**，不是秒：
+                    //   Ice 的 `falling_debris` 只写 `fadeintime 0.3`，缺
+                    //   `fadeouttime` ⇒ 旧代码让它整段寿命不透明、末尾突然消失；
+                    //   Gaze 的 glow（fadein 0.5、缺 fadeout）则反过来整段几乎不透明。
                     let d = if alpha_default_on() { 0.5 } else { 0.0 };
+                    fade = true;
                     fadein = op.fadeintime.unwrap_or(d);
                     fadeout = op.fadeouttime.unwrap_or(d);
                 }
@@ -2209,6 +2251,7 @@ impl ParticleSystem {
             rng,
             gravity,
             drag,
+            fade,
             fadein,
             fadeout,
             osc,
@@ -3092,17 +3135,32 @@ impl ParticleSystem {
                 // 以前漏了这个 ⇒ alpha 落到默认 1.0。`Fog 1` 声明 0.15~0.2，
                 // 12 片全不透明的大白雾就是这么糊满屏的（用户报的第 4 条）。
                 "alpharandom" => {
-                    alpha0 = self.rng.range(
+                    // Gaze `emberglow_small`：0.1~0.2 exponent 2 ⇒ 偏向 0.1 端。
+                    alpha0 = rand_exp(
+                        &mut self.rng,
                         v2f(&ini.min, [1.0, 1.0])[0],
                         v2f(&ini.max, [1.0, 1.0])[0],
+                        ini.exponent,
                     )
                 }
-                "lifetimerandom" => life = self.rng.range(v2f(&ini.min, [1.0, 1.0])[0], v2f(&ini.max, [10.0, 10.0])[0]),
+                "lifetimerandom" => {
+                    life = rand_exp(
+                        &mut self.rng,
+                        v2f(&ini.min, [1.0, 1.0])[0],
+                        v2f(&ini.max, [10.0, 10.0])[0],
+                        ini.exponent,
+                    )
+                }
                 // 量纲（见 `half_size` 字段说明）：参照实现把 sizerandom 的取值 **÷2** 再喂 shader。
                 // 两份独立实现（linux-wallpaperengine / open-wallpaper-engine）+ WE 官方顶点 shader
                 // 三方一致 ⇒ 屏幕全宽 = `sizerandom × sizeOverride ÷ 2`。
                 "sizerandom" => {
-                    let s = self.rng.range(v2f(&ini.min, [10.0, 10.0])[0], v2f(&ini.max, [50.0, 50.0])[0]);
+                    let s = rand_exp(
+                        &mut self.rng,
+                        v2f(&ini.min, [10.0, 10.0])[0],
+                        v2f(&ini.max, [50.0, 50.0])[0],
+                        ini.exponent,
+                    );
                     size = if self.half_size { s / 2.0 } else { s };
                 }
                 "colorrandom" => {
@@ -3441,15 +3499,41 @@ impl ParticleSystem {
         let aforce: Option<f32> = std::env::var("WE_PARTICLE_ALPHA_FORCE")
             .ok()
             .and_then(|v| v.parse::<f32>().ok());
+        // `alphafade` 的 `fadeintime`/`fadeouttime` 是**归一化寿命位置**（0..1 的
+        // age01），不是秒 —— 三份参照一致：
+        // * linux-WE `CParticle.cpp` 的 `createAlphaFadeOperator`：`life =
+        //   p.getLifetimePos()`（`age/lifetime`），再与 fadeInTime/fadeOutTime 比较；
+        // * OWE `ParticleParser.cpp` 的 `AlphaFadeOperator`：`LifetimePosition(...)`；
+        // * wallpaper-scene-renderer `WPParticleParser.cpp`（alphafade 一节）：注释明写
+        //   "FRACTION-OF-LIFETIME thresholds on normalised age"，缺省 0.5/0.5。
+        // 旧代码把两者当**秒**用 ⇒ Gaze 的 emberglow（fadeintime 0.5、缺 fadeouttime）
+        // 全寿命几乎不透明、多颗大光斑叠成一片死白；ember（fadeouttime 1）反被错误地
+        // 在生命最后 1 秒压暗。`WE_PARTICLE_ALPHA_NORM=0` 回旧口径做 A/B。
+        let norm_fade = std::env::var("WE_PARTICLE_ALPHA_NORM").ok().as_deref() != Some("0");
         for p in &self.particles {
             let t = p.age / p.life;
             // alphafade：淡入 + 淡出（起点用出生 alpha，不再是写死的 1.0）
             let mut a = p.alpha0;
-            if self.fadein > 0.0 {
-                a *= (p.age / self.fadein).clamp(0.0, 1.0);
-            }
-            if self.fadeout > 0.0 {
-                a *= ((p.life - p.age) / self.fadeout).clamp(0.0, 1.0);
+            if norm_fade && self.fade {
+                let age01 = t.clamp(0.0, 1.0);
+                // 参照实现是 **if / else if**（OWE、linux-WE 都是先判淡入、否则再判
+                // 淡出）⇒ 两个窗口重叠时以淡入为准，不能两边乘。
+                // fadeintime = 淡入结束的 age01（之前从 0 线性升到 1）。
+                if self.fadein > 0.0 && age01 <= self.fadein {
+                    a *= (age01 / self.fadein).clamp(0.0, 1.0);
+                // fadeouttime = 淡出开始的 age01（之后从 1 线性降到 0）；
+                // `>= 1` 表示不淡出（Gaze ember 的 `fadeouttime: 1`）。
+                } else if self.fadeout < 1.0 - 1e-6 && age01 > self.fadeout {
+                    a *= ((1.0 - age01) / (1.0 - self.fadeout)).clamp(0.0, 1.0);
+                }
+            } else if self.fade {
+                // 旧口径（秒）：`WE_PARTICLE_ALPHA_NORM=0` 逐字节复现。
+                if self.fadein > 0.0 {
+                    a *= (p.age / self.fadein).clamp(0.0, 1.0);
+                }
+                if self.fadeout > 0.0 {
+                    a *= ((p.life - p.age) / self.fadeout).clamp(0.0, 1.0);
+                }
             }
             a *= self.alpha;
             // oscillatealpha：乘在**上面那一串（alphafade 之后的 alpha）**上
@@ -5472,12 +5556,14 @@ mod tests {
         }
     }
 
-    /// ★ `alphafade` 缺失 `fadeouttime` ⇒ **0.5 s**（两份参照的缺省），不是 0：
-    /// Ice 的 `falling_debris` 只写 `fadeintime 0.3`，旧代码让粒子在寿命末尾**突然消失**。
-    /// 判据：寿命 3 s、age=2.75 ⇒ 剩余 0.25 s / 0.5 s = **0.5 alpha**；显式 `fadeouttime:0`
-    /// 则必须仍是 1.0（"显式 0" 与"键缺失"语义不同）。
+    /// ★ `alphafade` 的 `fadeouttime` 是**归一化寿命位置**（三份参照一致：OWE
+    /// `AlphaFadeOperator`、linux-WE `createAlphaFadeOperator`、
+    /// wallpaper-scene-renderer `alphafade` 一节），缺省 0.5 = 从半程开始淡出。
+    /// 判据：寿命 3 s、age=2.75 ⇒ age01 = 11/12；缺省 fadeout 0.5 ⇒
+    /// `(1−11/12)/(1−0.5) = 1/6`；显式 `fadeouttime:1` ⇒ **不淡出**（Gaze 的 ember
+    /// 就是 1）；显式 `fadeouttime:0` ⇒ 从出生淡到死亡 ⇒ `1/12`。
     #[test]
-    fn alphafade_missing_fadeout_defaults_to_half_a_second() {
+    fn alphafade_thresholds_are_normalised_lifetime_positions() {
         let preset = |extra: &str| -> ParticlePreset {
             serde_json::from_str(&format!(
                 r#"{{
@@ -5507,9 +5593,27 @@ mod tests {
             v[0][16]
         };
         let dflt = alpha_at("");
-        assert!((dflt - 0.5).abs() < 1e-3, "缺省 fadeout=0.5 ⇒ alpha 应≈0.5，实际 {dflt}");
+        assert!((dflt - 1.0 / 6.0).abs() < 1e-3, "缺省 fadeout=0.5 ⇒ alpha 应≈1/6，实际 {dflt}");
+        let one = alpha_at(r#","fadeouttime":1"#);
+        assert!((one - 1.0).abs() < 1e-3, "fadeouttime=1 ⇒ alpha 应=1（不淡出），实际 {one}");
         let zero = alpha_at(r#","fadeouttime":0"#);
-        assert!((zero - 1.0).abs() < 1e-3, "显式 fadeouttime=0 ⇒ alpha 应=1，实际 {zero}");
+        assert!((zero - 1.0 / 12.0).abs() < 1e-3, "fadeouttime=0 ⇒ alpha 应≈1/12，实际 {zero}");
+    }
+
+    /// `exponent` 必须真正参与单值随机：`t = rand^exponent` 再 lerp。
+    /// 旧实现把该字段解析了却从不使用 ⇒ Gaze emberglow 的 exponent 2 失效。
+    #[test]
+    fn single_random_applies_exponent_before_lerp() {
+        let mut a = Rng(12345);
+        let t = a.f();
+        let mut b = Rng(12345);
+        let got = rand_exp(&mut b, 0.1, 0.2, 2.0);
+        let want = 0.1 + 0.1 * t * t;
+        assert!((got - want).abs() < 1e-6, "exponent=2 ⇒ 应 {want}，实际 {got}");
+        // 缺失/非正 exponent ⇒ 1（逐位等同旧的 range）。
+        let mut c = Rng(12345);
+        let mut d = Rng(12345);
+        assert_eq!(rand_exp(&mut c, -3.0, 7.0, 0.0), d.range(-3.0, 7.0));
     }
 
     /// 方向：`angle*scale*0.5 + offset` 绕 `right` 轴偏转；`scale=0.1` ⇒ 只在 `forward` 附近 ±0.05π。

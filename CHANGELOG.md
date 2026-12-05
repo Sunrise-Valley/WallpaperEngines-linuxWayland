@@ -35,6 +35,17 @@
   颜色只写在 `colorrandom` 里，旧默认会回落到纯白；现在出生色 = `colorrandom` ×
   继承链 tint（只有对象/preset/材质显式写了颜色才乘）—— 与 OWE/linux-wallpaperengine
   的 `ColorRandomProgram` 一致，橙/暖色粒子和发射器光晕恢复。
+* **粒子颜色"发淡/死白"的两条公式修正**（三份参照——OWE、linux-wallpaperengine、
+  wallpaper-scene-renderer——一致）：
+  * `alphafade` 的 `fadeintime`/`fadeouttime` 是**归一化寿命位置**（0..1），不是秒，
+    缺省 0.5。旧代码按秒算 ⇒ Gaze 的 `emberglow_small`（fadein 0.5、缺 fadeout）
+    整段寿命几乎不透明，多颗大光斑叠加成一片死白；`ember`（fadeouttime 1）反而在
+    最后 1 秒被错误压暗。现在光晕按 WE 的三角形曲线淡入淡出，颜色更深、不再糊成白团，
+    火星临死前也保持应有的亮度。
+  * `alpharandom`/`lifetimerandom`/`sizerandom` 的 `exponent` 真正参与抽样：
+    `t = rand^exponent` 再 lerp。旧代码解析了却从不使用 ⇒ Gaze 光晕的 exponent 2
+    失效、平均 alpha 偏高。`WE_PARTICLE_ALPHA_NORM=0` / `WE_PARTICLE_INIT_EXPONENT=0`
+    可分别回到旧口径做 A/B（两者同时关 = 逐字节复现旧渲染，已用 Gaze 250 帧验证 md5）。
 * **UI**：搜索不再每敲一个字就全量扫盘；`entry_dir` 优先用扫描时记下的目录，
   详情/设置页每次 view 不再重读 `library_dirs` 并 stat 所有 Steam 根。
 * **commit 线程启动失败**不再让状态永远停在 `Requested`（否则每帧都被当成"交帧未回"）。
@@ -57,7 +68,14 @@ of aborting or hanging the kernel; the UI no longer rescans the library on every
 keystroke or re-reads library roots on every view. Particle birth colors again use
 `colorrandom` (the default chain had dropped it, turning Gaze's embers/glow white);
 the object/preset/material color chain is now a multiplier applied only when a layer
-explicitly sets a color.
+explicitly sets a color. Two more particle formulas now match all three reference
+implementations: `alphafade` treats `fadeintime`/`fadeouttime` as normalised lifetime
+positions (default 0.5) instead of seconds, so Gaze's glow pulses instead of stacking
+into a flat white blob (and embers no longer dim in their last second); and the
+`exponent` of `alpharandom`/`lifetimerandom`/`sizerandom` is actually applied
+(`t = rand^exponent`), so the glow's `exponent: 2` biases alpha toward the low end.
+`WE_PARTICLE_ALPHA_NORM=0` and `WE_PARTICLE_INIT_EXPONENT=0` restore the old math for
+A/B (both off reproduces the old render byte-for-byte).
 
 ## [0.3.0] - 2026-12-04
 
