@@ -840,6 +840,11 @@ pub struct Operator {
     /// `capvelocity` 的速度上限（wallpaper-scene-renderer 缺省 100）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub maxspeed: Option<f32>,
+    /// `reducemovementnearcontrolpoint` 的减速强度（内/外半径处；WE 字段名）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub reductioninner: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub reductionouter: Option<f32>,
     // ── `colorchange` / `sizechange` 用（WE 里同一字段既可能是数字也可能是 "r g b" 串 / 数字串）──
     #[serde(default)]
     pub startvalue: Option<serde_json::Value>,
@@ -1569,6 +1574,21 @@ pub struct BoidsStats {
     pub separation_threshold: f32,
 }
 
+/// `reducemovementnearcontrolpoint`：按到控制点的距离降低粒子速度。
+/// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:1270-1296` —— 距离 ≤ inner 用
+/// `reductioninner`，inner..outer 之间线性插值到 `reductionouter`（WE 字段；
+/// 参照实现按 0 处理），每子步 `v *= 1/(1 + reduction × dt)`。缺省 inner 0 / outer 100 /
+/// reductioninner 1 / reductionouter 0。lightning 预设用两处（inner 20 / outer 50 /
+/// reductioninner 1000）。
+#[derive(Debug, Clone, Copy)]
+struct ReduceMovementCfg {
+    cp: usize,
+    distance_inner: f32,
+    distance_outer: f32,
+    reduction_inner: f32,
+    reduction_outer: f32,
+}
+
 /// `capvelocity`：把速度模钳到 `maxspeed`。
 /// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:1708-1732`（`maxspeed` 缺省 100、
 /// 速度 ≤ 上限或 < 1e-9 时跳过、有 blend 时向恒等 1.0 插值）、WE 官方 lightning 预设
@@ -1917,6 +1937,8 @@ pub struct ParticleSystem {
     collide: Option<CollideCfg>,
     /// `capvelocity`（速度模上限）。
     cap_velocity: Option<CapVelocityCfg>,
+    /// `reducemovementnearcontrolpoint`（靠近控制点时减速；可多次出现）。
+    reduce_movement: Vec<ReduceMovementCfg>,
     /// `oscillatesize`：`(freqmin, freqmax, scalemin, scalemax, phasemin, phasemax)`。
     osc_size: Option<[f32; 6]>,
     /// `mapsequencearoundcontrolpoint`（初始化器）。
@@ -1975,6 +1997,7 @@ impl ParticleSystem {
         let mut boids: Option<BoidsCfg> = None;
         let mut collide: Option<CollideCfg> = None;
         let mut cap_velocity: Option<CapVelocityCfg> = None;
+        let mut reduce_movement: Vec<ReduceMovementCfg> = Vec::new();
         let mut mapseq: Option<MapSeqCfg> = None;
         let mut init_audio = AudioCfg::default();
         let mut turb_audio = AudioCfg::default();
@@ -2182,6 +2205,16 @@ impl ParticleSystem {
                     cap_velocity = Some(CapVelocityCfg {
                         maxspeed: op.maxspeed.unwrap_or(100.0),
                         blend: Blend::from_op(op),
+                    });
+                }
+                // `reducemovementnearcontrolpoint`：见 `ReduceMovementCfg`。
+                "reducemovementnearcontrolpoint" if new_ops_on() => {
+                    reduce_movement.push(ReduceMovementCfg {
+                        cp: cp_index(op.controlpoint),
+                        distance_inner: op.distanceinner.unwrap_or(0.0),
+                        distance_outer: op.distanceouter.unwrap_or(100.0),
+                        reduction_inner: op.reductioninner.unwrap_or(1.0),
+                        reduction_outer: op.reductionouter.unwrap_or(0.0),
                     });
                 }
                 // `collisionquad`：见 `CollideCfg`（依据强度弱）。
@@ -2398,6 +2431,7 @@ impl ParticleSystem {
             boids,
             collide,
             cap_velocity,
+            reduce_movement,
             osc_size,
             mapseq,
             seq_index: 0,
@@ -2926,6 +2960,7 @@ impl ParticleSystem {
         let boids = self.boids;
         let collide = self.collide;
         let cap_velocity = self.cap_velocity;
+        let reduce_movement = self.reduce_movement.clone();
         // boids 需要邻居的**上一帧**位置/速度（不能边算边改）；上限保护见 BoidsCfg 注释。
         let snap: Vec<([f32; 3], [f32; 3])> = if boids.is_some() && self.particles.len() <= 512 {
             self.particles.iter().map(|p| (p.pos, p.vel)).collect()
@@ -3154,6 +3189,32 @@ impl ParticleSystem {
                         p.rot[i] += two_pi;
                     }
                 }
+            }
+            // `reducemovementnearcontrolpoint`：越靠近控制点速度衰减越强；每个子步
+            // 乘 `1/(1 + reduction × dt)`（wallpaper-scene-renderer 同款）。
+            for r in &reduce_movement {
+                let cp = self.cp[r.cp];
+                let d = [
+                    p.pos[0] - cp[0],
+                    p.pos[1] - cp[1],
+                    p.pos[2] - cp[2],
+                ];
+                let dist = len3(d);
+                if dist >= r.distance_outer && r.distance_outer > 0.0 {
+                    continue;
+                }
+                let reduction = if dist <= r.distance_inner {
+                    r.reduction_inner
+                } else if r.distance_outer > r.distance_inner {
+                    let t = (dist - r.distance_inner) / (r.distance_outer - r.distance_inner);
+                    r.reduction_inner + (r.reduction_outer - r.reduction_inner) * t
+                } else {
+                    r.reduction_outer
+                };
+                let factor = 1.0 / (1.0 + reduction * dt);
+                p.vel[0] *= factor;
+                p.vel[1] *= factor;
+                p.vel[2] *= factor;
             }
             // `capvelocity`：把速度模钳到 `maxspeed`（blend-in/out 时向恒等 1.0 插值）。
             // 放在所有力项之后、位置积分之前 —— 只约束本帧的位移，不改速度方向。
@@ -5922,6 +5983,36 @@ mod tests {
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
         );
+    }
+
+    /// `reducemovementnearcontrolpoint`：控制点附近按 `1/(1+reduction·dt)` 降速。
+    #[test]
+    fn reducemovementnearcontrolpoint_slows_particles() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10}],
+            "operator":[{"name":"reducemovementnearcontrolpoint","controlpoint":0,
+                         "distanceinner":0,"distanceouter":100,"reductioninner":10}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        ps.particles[0].pos = [0.0, 0.0, 0.0];
+        ps.particles[0].vel = [100.0, 0.0, 0.0];
+        ps.update(1.0 / 30.0);
+        let sp = len3(ps.particles[0].vel);
+        let want = 100.0 / (1.0 + 10.0 / 30.0);
+        assert!((sp - want).abs() < 1e-2, "应≈{want}，实际 {sp}");
     }
 
     /// `capvelocity`：速度模钳到 `maxspeed`；blend 窗口外不生效。
