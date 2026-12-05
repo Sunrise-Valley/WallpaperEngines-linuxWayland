@@ -1294,12 +1294,15 @@ impl PuppetPose {
     }
 
     /// 组装：参考姿态（`reference` 优先，否则 `local_bind` —— 与改前一致）+ 层覆盖 + 父链 + `inv_bind`。
+    /// 诊断开关 `WE_MESH_BIND_POSE=1`：忽略 MDLSv2 的装配参考姿态、直接用 bind（散件）
+    /// 姿态 —— 用来判断"某块布料/部件被参考姿态搬到别处"还是"bind 本身就在那里"。
     pub fn new(rd: &RigData, anims: &[Animation], layers: &[PoseLayer]) -> PuppetPose {
         let n = rd.parents.len();
+        let bind_pose = std::env::var("WE_MESH_BIND_POSE").ok().as_deref() == Some("1");
         let base_mat: Vec<[f32; 16]> = (0..n)
             .map(|i| match &rd.reference {
-                Some(r) => r[i],
-                None => rd.local[i],
+                Some(r) if !bind_pose => r[i],
+                _ => rd.local[i],
             })
             .collect();
         let wb = chain_col(n, &rd.parents, &rd.local);

@@ -1035,6 +1035,23 @@ impl ParticlePreset {
         self.animationmode.as_deref() == Some("randomframe")
     }
 
+    /// `animationmode == "sequence"`（大小写不敏感）。
+    pub fn sequence_frame(&self) -> bool {
+        self.animationmode
+            .as_deref()
+            .map(|m| m.eq_ignore_ascii_case("sequence"))
+            .unwrap_or(false)
+    }
+
+    /// `flags` 的 **bit 1（值 2）= `spritenoframeblending`**：关掉精灵表相邻帧混合。
+    /// 出处：OWE `SceneObj/ParticleObject.cppm:99-100`（`wordspace=0` / `spritenoframeblending=1`，
+    /// 位值 `1<<1 = 2`）。`animationmode:"sequence"` 且该位为 0 时，WE 会给材质加
+    /// `SPRITESHEETBLEND=1`（`SceneParticleObjectParser.cpp:465-470`），片元对相邻两帧
+    /// 按 `v_TexCoordBlend` 插值 —— 否则 64 帧烟雾在 25 fps 下每次跳 1~2 帧，肉眼就是"一顿一顿"。
+    pub fn no_frame_blending(&self) -> bool {
+        (self.flags as i32) & 2 != 0
+    }
+
     /// 第一个 emitter 的**局部** origin（未乘对象 scale）。`lib.rs` 用它做
     /// `WE_PARTICLE_EMITTER_SCALE` 的作用域判断（乘 scale 会不会把发射点推出画布）。
     pub fn first_emitter_origin(&self) -> [f32; 3] {

@@ -62,6 +62,13 @@
     （starttime 10）延迟到第 10 秒才亮；现在首帧即稳态，与 Windows 首帧一致。
     惰性执行（第一次 `update` 时，此时 quad/motion 等 setter 已生效），
     `WE_PARTICLE_STARTTIME=delay` 回旧 A/B。
+* **粒子精灵表相邻帧混合（烟雾"一顿一顿"）**：`animationmode:"sequence"` 的 64 帧精灵表
+  现在按 WE 的 `SPRITESHEETBLEND=1` 对相邻两帧按 `v_TexCoordBlend` 插值（OWE
+  `SceneParticleObjectParser.cpp:465-470`；`flags` 的 bit1 `spritenoframeblending` 关掉）。
+  旧实现每帧只取一帧 ⇒ 25/30 fps 上 64 帧烟雾每次跳 1~2 格，看起来一顿一顿。
+  `WE_PARTICLE_SHEET_BLEND=0` 回旧口径。
+* **诊断**：`WE_MESH_BIND_POSE=1` 可忽略 MDLSv2 的装配参考姿态、直接用 bind/散件姿态，
+  用来区分"某块布料被参考姿态搬走"与"bind 本身就在那里"（Ice 裙摆排查用）。
 * **模糊/泛光参数读取**：Ice 的后处理层 `Слой постобработки` 用
   `effects/blur/effect.json`（`scale 0.55`、`VERTICAL=1`、`KERNEL=0`、1/4 分辨率
   FBO、`blur_combine_mask` 遮罩、`compositecolor 1 1 1`）——逐项已读（调试确认
@@ -113,7 +120,12 @@ driven by the effect JSON/material (scale 0.55, VERTICAL, KERNEL, quarter-res FB
 combine mask) and was verified end-to-end; scene `general.bloom` is now honoured by
 default (both open-source references key off it), with `WE_BLOOM=0` forcing it off. The
 `WE_MAT_COMBOS` comments were corrected to match the actual default-on behaviour that
-made the material-declared `VERTICAL=1` blur pass work.
+made the material-declared `VERTICAL=1` blur pass work. Sprite-sheet particles with
+`animationmode:"sequence"` now enable WE's `SPRITESHEETBLEND` (adjacent-frame
+interpolation, skipped when the `spritenoframeblending` flag is set), which removes the
+visible frame stepping in the 64-frame smoke/fog sequences; `WE_PARTICLE_SHEET_BLEND=0`
+restores the old stepping. A `WE_MESH_BIND_POSE=1` diagnostic was added while isolating
+the Ice dress/puppet issue.
 
 ## [0.3.0] - 2026-12-04
 
