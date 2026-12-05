@@ -20,6 +20,8 @@
   CP0→CP1 的分量投影掉（lightning 电弧的自然锯齿）。
 * **`hsvcolorrandom`**：HSV 随机出生色；色相是归一化 0..1，`huesteps` 分档，
   缺省值按 Windows 构造函数（0..1 / 6 档 / sat 0.5..1 / val 0.5..1）。
+* **`colorlist`**：从作者 `colors` 调色板随机取色（支持 `"r g b"` 与三元数组，
+  0..255 写法自动归一化）。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 

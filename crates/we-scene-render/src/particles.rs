@@ -787,6 +787,9 @@ pub struct Init {
     pub valuemin: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub valuemax: Option<f32>,
+    /// `colorlist` 的调色板：字符串 `"r g b"` 或三元数组（0..1 或 0..255）。
+    #[serde(default)]
+    pub colors: serde_json::Value,
     // ── `turbulentvelocityrandom` 的其余字段（此前**整组都没有** ⇒ 初速恒 0）
     // `turbulentvelocityrandom` 那一臂的长注释）──
     /// 方向基：`forward` = "噪声锥"的中心方向，默认 **`0 1 0`（向上）**
@@ -3554,6 +3557,35 @@ impl ParticleSystem {
                         self.rng.range(a[2], b[2]) / 255.0,
                     ];
                 }
+                // `colorlist`：从作者给的调色板里随机取一个颜色（官方 magic 预设用）。
+                "colorlist" => {
+                    let mut palette: Vec<[f32; 3]> = Vec::new();
+                    if let Some(arr) = ini.colors.as_array() {
+                        for c in arr {
+                            let mut rgb = if let Some(s) = c.as_str() {
+                                v3(s, [1.0, 1.0, 1.0])
+                            } else if let Some(a) = c.as_array() {
+                                let f = |i: usize| a.get(i).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                                [f(0), f(1), f(2)]
+                            } else {
+                                [1.0, 1.0, 1.0]
+                            };
+                            // 作者可能写 0..255；任一通道 > 1.5 就按 255 归一化。
+                            if rgb.iter().any(|v| *v > 1.5) {
+                                for v in &mut rgb {
+                                    *v /= 255.0;
+                                }
+                            }
+                            palette.push(rgb);
+                        }
+                    }
+                    if palette.is_empty() {
+                        palette.push([1.0, 1.0, 1.0]);
+                    }
+                    let idx = ((self.rng.f() * palette.len() as f32).floor() as usize)
+                        .min(palette.len() - 1);
+                    color = palette[idx];
+                }
                 // `hsvcolorrandom`：HSV 随机色（色相归一化 0..1；huesteps 把色相分成
                 // 有限几档）。缺省值见 Windows 构造函数 FUN_1401ba3e0。
                 "hsvcolorrandom" => {
@@ -6187,6 +6219,31 @@ mod tests {
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
         );
+    }
+
+    /// `colorlist`：从 `colors` 调色板里取色，0..255 写法自动归一化。
+    #[test]
+    fn colorlist_picks_from_palette() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10},
+                           {"name":"colorlist","colors":["0 0 1"]}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        let c = ps.particles[0].color;
+        assert!(c[0].abs() < 1e-6 && c[1].abs() < 1e-6 && (c[2] - 1.0).abs() < 1e-6, "应为蓝色，实际 {c:?}");
     }
 
     /// `hsvcolorrandom`：色相按归一化 0..1 处理，HSV→RGB 结果写进出生色。
