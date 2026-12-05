@@ -837,6 +837,9 @@ pub struct Operator {
     pub speedmin: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub speedmax: Option<f32>,
+    /// `capvelocity` 的速度上限（wallpaper-scene-renderer 缺省 100）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub maxspeed: Option<f32>,
     // ── `colorchange` / `sizechange` 用（WE 里同一字段既可能是数字也可能是 "r g b" 串 / 数字串）──
     #[serde(default)]
     pub startvalue: Option<serde_json::Value>,
@@ -1566,6 +1569,16 @@ pub struct BoidsStats {
     pub separation_threshold: f32,
 }
 
+/// `capvelocity`：把速度模钳到 `maxspeed`。
+/// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:1708-1732`（`maxspeed` 缺省 100、
+/// 速度 ≤ 上限或 < 1e-9 时跳过、有 blend 时向恒等 1.0 插值）、WE 官方 lightning 预设
+/// （`maxspeed 50` + `blendinstart/end 0.2`）。缺省无 blend ⇒ 全寿命生效。
+#[derive(Debug, Clone, Copy)]
+struct CapVelocityCfg {
+    maxspeed: f32,
+    blend: Option<Blend>,
+}
+
 /// `collisionquad`：一块**有限大小的矩形**、**只从一面**碰撞粒子。
 /// 依据强度：**弱**（同上，两份参照实现都没有 collisionquad）。
 /// · WE 编辑器文案："Collision rectangle" —— "Collides particles against a rectangle of
@@ -1902,6 +1915,8 @@ pub struct ParticleSystem {
     boids: Option<BoidsCfg>,
     /// `collisionquad`（有限矩形、单面碰撞）。
     collide: Option<CollideCfg>,
+    /// `capvelocity`（速度模上限）。
+    cap_velocity: Option<CapVelocityCfg>,
     /// `oscillatesize`：`(freqmin, freqmax, scalemin, scalemax, phasemin, phasemax)`。
     osc_size: Option<[f32; 6]>,
     /// `mapsequencearoundcontrolpoint`（初始化器）。
@@ -1959,6 +1974,7 @@ impl ParticleSystem {
         let mut vortex: Option<VortexCfg> = None;
         let mut boids: Option<BoidsCfg> = None;
         let mut collide: Option<CollideCfg> = None;
+        let mut cap_velocity: Option<CapVelocityCfg> = None;
         let mut mapseq: Option<MapSeqCfg> = None;
         let mut init_audio = AudioCfg::default();
         let mut turb_audio = AudioCfg::default();
@@ -2159,6 +2175,13 @@ impl ParticleSystem {
                         separation_threshold: op
                             .separationthreshold
                             .unwrap_or_else(|| op.neighborthreshold.unwrap_or(0.0)),
+                    });
+                }
+                // `capvelocity`：见 `CapVelocityCfg`。
+                "capvelocity" if new_ops_on() => {
+                    cap_velocity = Some(CapVelocityCfg {
+                        maxspeed: op.maxspeed.unwrap_or(100.0),
+                        blend: Blend::from_op(op),
                     });
                 }
                 // `collisionquad`：见 `CollideCfg`（依据强度弱）。
@@ -2374,6 +2397,7 @@ impl ParticleSystem {
             attract,
             boids,
             collide,
+            cap_velocity,
             osc_size,
             mapseq,
             seq_index: 0,
@@ -2901,6 +2925,7 @@ impl ParticleSystem {
         let attract = self.attract;
         let boids = self.boids;
         let collide = self.collide;
+        let cap_velocity = self.cap_velocity;
         // boids 需要邻居的**上一帧**位置/速度（不能边算边改）；上限保护见 BoidsCfg 注释。
         let snap: Vec<([f32; 3], [f32; 3])> = if boids.is_some() && self.particles.len() <= 512 {
             self.particles.iter().map(|p| (p.pos, p.vel)).collect()
@@ -3128,6 +3153,21 @@ impl ParticleSystem {
                     while p.rot[i] < -std::f32::consts::PI {
                         p.rot[i] += two_pi;
                     }
+                }
+            }
+            // `capvelocity`：把速度模钳到 `maxspeed`（blend-in/out 时向恒等 1.0 插值）。
+            // 放在所有力项之后、位置积分之前 —— 只约束本帧的位移，不改速度方向。
+            if let Some(c) = cap_velocity {
+                let sp = len3(p.vel);
+                if sp > c.maxspeed && sp > 1e-9 {
+                    let mut factor = c.maxspeed / sp;
+                    if let Some(b) = c.blend {
+                        let w = b.weight(p.age / p.life);
+                        factor = 1.0 + (factor - 1.0) * w;
+                    }
+                    p.vel[0] *= factor;
+                    p.vel[1] *= factor;
+                    p.vel[2] *= factor;
                 }
             }
             let y_before = p.pos[1];
@@ -5882,6 +5922,49 @@ mod tests {
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
         );
+    }
+
+    /// `capvelocity`：速度模钳到 `maxspeed`；blend 窗口外不生效。
+    #[test]
+    fn capvelocity_clamps_speed() {
+        let preset = |blend: &str| -> ParticlePreset {
+            serde_json::from_str(&format!(
+                r#"{{
+                "emitter":[{{"name":"sphererandom","distancemax":0,"rate":60}}],
+                "initializer":[{{"name":"lifetimerandom","min":10,"max":10}}],
+                "operator":[{{"name":"capvelocity","maxspeed":50{blend}}}],
+                "renderer":[{{"name":"sprite"}}],
+                "maxcount":1
+            }}"#
+            ))
+            .unwrap()
+        };
+        let mut ps = ParticleSystem::new(
+            preset(""),
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), 1);
+        ps.particles[0].vel = [1000.0, 0.0, 0.0];
+        ps.update(1.0 / 30.0);
+        let sp = len3(ps.particles[0].vel);
+        assert!((sp - 50.0).abs() < 1e-3, "速度应钳到 50，实际 {sp}");
+        // blend-in 结束前（t < 0.5）钳制不生效。
+        let mut ps = ParticleSystem::new(
+            preset(r#","blendinstart":0.5,"blendinend":0.5"#),
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        ps.particles[0].vel = [1000.0, 0.0, 0.0];
+        ps.update(1.0 / 30.0);
+        let sp = len3(ps.particles[0].vel);
+        assert!(sp > 900.0, "blend 窗口外不应钳制，实际 {sp}");
     }
 
     /// `exponent` 必须真正参与单值随机：`t = rand^exponent` 再 lerp。

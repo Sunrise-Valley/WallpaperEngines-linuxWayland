@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### Added — 补齐 Windows 粒子特性（2026-12-06）
+
+* **`capvelocity`**：把粒子速度模钳到 `maxspeed`，支持 `blendinstart/end` 窗口
+  （官方 lightning 预设用到；实现依据 wallpaper-scene-renderer 的同名算子）。
+
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 
 用 REA 7 + Ghidra 12.2 反编译官方 `wallpaper64.exe`（2.8.42），直接核对 scene/particle
