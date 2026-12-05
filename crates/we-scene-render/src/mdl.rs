@@ -938,6 +938,14 @@ fn parse_one_anim(c: &mut Cur, ver: i32, limit: usize) -> Result<Animation, Stri
         if bytes % 36 != 0 {
             return Err(format!("骨轨道字节数 {bytes} 不是 36 的整数倍"));
         }
+        // 先用**剩余文件长度**校验再分配：旧实现按声明值 `Vec::with_capacity(bytes/36)`，
+        // 一个 40 字节的文件写 `bytes=0xFFFFFFFC` 就会预留 ~4.3 GB。
+        if bytes > c.end.saturating_sub(c.o) {
+            return Err(format!(
+                "骨轨道声明 {bytes} 字节，但剩余只有 {} 字节",
+                c.end.saturating_sub(c.o)
+            ));
+        }
         let n = bytes / 36;
         let mut frames = Vec::with_capacity(n);
         for _ in 0..n {
@@ -1124,22 +1132,39 @@ fn chain_col(n: usize, parents: &[i32], mats: &[[f32; 16]]) -> Vec<[f32; 16]> {
         parents: &[i32],
         mats: &[[f32; 16]],
         w: &mut Vec<Option<[f32; 16]>>,
+        visiting: &mut Vec<bool>,
     ) -> [f32; 16] {
         if let Some(m) = w[i] {
             return m;
         }
+        // `parent` 链成环（parent 指向自己 / 0↔1 互指）时，旧实现无 visited 集，
+        // 会在记忆化之前无限递归 ⇒ 栈溢出 abort。这里把回边当成根：返回本骨自己的
+        // bind 矩阵，绝不继续往下钻。结果是一个确定的近似姿态，而不是打挂内核。
+        if visiting[i] {
+            return mats[i];
+        }
+        visiting[i] = true;
         let p = parents[i];
-        let m = if p < 0 || p as usize >= parents.len() {
+        let p_ok = p >= 0
+            && (p as usize) < w.len()
+            && (p as usize) < parents.len()
+            && (p as usize) < mats.len();
+        let m = if !p_ok || p as usize == i {
             mats[i]
         } else {
-            mat4_mul_col(&go(p as usize, parents, mats, w), &mats[i])
+            mat4_mul_col(&go(p as usize, parents, mats, w, visiting), &mats[i])
         };
+        visiting[i] = false;
         w[i] = Some(m);
         m
     }
+    // 输出长度必须保持调用方期望的 n（骨骼数）；只在数据实际存在的范围内求值，
+    // 超出范围的槽保持 None（末尾映射成默认值）⇒ 畸形数据也不会越界。
+    let limit = n.min(parents.len()).min(mats.len());
     let mut w: Vec<Option<[f32; 16]>> = vec![None; n];
-    for i in 0..n {
-        go(i, parents, mats, &mut w);
+    let mut visiting = vec![false; n];
+    for i in 0..limit {
+        go(i, parents, mats, &mut w, &mut visiting);
     }
     w.into_iter().map(|x| x.unwrap_or_default()).collect()
 }
@@ -2529,6 +2554,26 @@ mod skeleton_tests {
 #[cfg(test)]
 mod mesh_tests {
     use super::*;
+
+    /// 父链成环（0↔1 / 自己指自己）必须返回有限结果，不能无限递归到栈溢出。
+    /// 旧实现无 visited 集 ⇒ 1 个畸形 parent 字段就能 abort 内核。
+    #[test]
+    fn cyclic_parent_chain_terminates() {
+        let mut id = [0.0f32; 16];
+        id[0] = 1.0;
+        id[5] = 1.0;
+        id[10] = 1.0;
+        id[15] = 1.0;
+        let out = chain_col(2, &[1, 0], &[id, id]);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().flatten().all(|v| v.is_finite()));
+        let self_loop = chain_col(1, &[0], &[id]);
+        assert_eq!(self_loop.len(), 1);
+        assert!(self_loop.iter().flatten().all(|v| v.is_finite()));
+        // 父下标越界也只是退化成根，不 panic
+        let oob = chain_col(2, &[99, -3], &[id, id]);
+        assert_eq!(oob.len(), 2);
+    }
 
     /// 造一个最小合法 MDLV：头 + 网格块（2 个三角形）+ MDLS 尾巴
     fn synth() -> Vec<u8> {

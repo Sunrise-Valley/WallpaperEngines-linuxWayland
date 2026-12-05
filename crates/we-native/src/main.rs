@@ -3484,12 +3484,24 @@ impl Wall {
             serve::Cmd::SetProp { props, clear } => {
                 // 通用搬运：把（名字, 值）写进渲染器的用户属性覆盖表（`WE_PROP_*` / `--prop` 同一张表）。
                 // 内核不认识任何一个属性名 —— 属性定义在壁纸自己的 `project.json general.properties`。
+                let before_props = we_scene_render::user_props();
                 if clear {
                     we_scene_render::clear_user_props();
                 }
                 for (k, v) in &props {
                     we_scene_render::set_user_prop(k, v);
                 }
+                let applied = we_scene_render::user_props();
+                // 覆盖表**没有实际变化**时不要重建：UI 每次 apply 后都会补发
+                // `clear=true` 的整套属性，而内核刚在 `apply_source` 里从存档恢复过
+                // 同一套值 ⇒ 旧逻辑会让每次换壁纸多做一次 ~0.6 s 的全场景构建。
+                let props_changed = {
+                    let mut a = before_props.clone();
+                    let mut b = applied.clone();
+                    a.sort();
+                    b.sort();
+                    a != b
+                };
                 // 覆盖表是在 **build 时**逐对象/逐特效解析显隐的（`Visibility::resolve`）⇒
                 // 改完必须重建渲染器，否则只是改了表、画面纹丝不动（"改参数没反应"的老毛病）。
                 // 没带属性的空请求不算改动（不重建 ⇒ 不浪费那 ~0.3 秒）。
@@ -3502,7 +3514,7 @@ impl Wall {
                 // 只要有一条属性走不了这条路（`visible`/材质色/带底板的文字），整条请求照旧重建
                 // 宁可慢，不许错。
                 let mut fast_done: Vec<String> = Vec::new();
-                let mut need_rebuild = clear || !props.is_empty();
+                let mut need_rebuild = props_changed && (clear || !props.is_empty());
                 if !clear && !props.is_empty() && we_scene_render::setprop_fast_on() {
                     let mut all_fast = true;
                     for (k, v) in &props {
@@ -3524,7 +3536,6 @@ impl Wall {
                 if need_rebuild {
                     self.rebuild_scene();
                 }
-                let applied = we_scene_render::user_props();
                 let pairs: Vec<String> = applied
                     .iter()
                     .map(|(k, v)| format!("\"{}\":\"{}\"", serve::jesc(k), serve::jesc(v)))
@@ -3926,7 +3937,13 @@ impl Wall {
         // the decoder reuse a surface the GPU is still sampling).
         let frame = match self.vdec.as_mut().and_then(|d| d.next()) {
             Some(f) => *f,
-            None => return, // nothing decoded this lap (needs more packets / EOF wrap)
+            None => {
+                // 本圈没解出帧（要更多包 / EOF 回绕 / 解码器卡住）。必须把下一帧时刻
+                // 推后：否则 `video_due()` 恒真 ⇒ poll(0) 空转 100% CPU（解码器 EOF/错误
+                // 时就是永久空转）。
+                self.defer_video();
+                return;
+            }
         };
         // Bounded submit: eglSwapBuffers runs on the `we-commit` thread and this thread waits at
         // most `WE_COMMIT_DEADLINE_MS`. A late submit is not a render failure: the frame was drawn.

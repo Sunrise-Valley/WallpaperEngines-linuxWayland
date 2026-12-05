@@ -4,6 +4,51 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed — 架构/健壮性（2026-12-05）
+
+这一轮是架构检修：没有加新功能，修的是会在特定壁纸/多场景/坏文件上现形的结构性问题。
+
+* **省电档 `effects=none` 不再把壁纸画成纯色**：旧实现只跑第 0 趟，而默认开的场景 RT
+  让这一趟只写离屏缓冲、永远不上屏。现在按「底图 + 链收尾 + bloom + present」的保留集
+  绘制，链收尾改读本层底图 `comp`。
+* **场景时钟不再跳**：暂停/遮挡恢复时不再一次吞掉整个睡眠时长；速度从 3× 回到 1× 也
+  不会倒退。模型改为 `scene = offset + wall × scale`，1× 仍逐位等于墙钟（无浮点漂移），
+  倍率变化只重定 offset，墙钟跳变 > 0.5 s 时冻结场景时刻。
+* **动画起始相位表改为每次 build 的局部数据**：换壁纸不再沿用上一个场景的
+  `animationlayers[].visible` 起始帧（原来存在进程级 `OnceLock` 里，第二个场景永远用
+  第一个场景的系数）。
+* **`WE_PERF_SCISSOR` 默认改回关**（与 ARCHITECTURE.md 一致），并在插序粒子/光斑/
+  present 前显式清 scissor。包围盒只在首帧探一次，默认开会永久剪掉之后才移动/长大的内容。
+* **看门狗 / display_guard 的致命退出改用 `_exit`**：不再在 `we-commit` 仍卡在
+  `eglSwapBuffers` 时跑 atexit（`commit_guard` 已实测 `process::exit` 会 1/12 SIGSEGV）。
+* **`set-prop` 覆盖表没有实际变化时不再重建场景**：UI 每次 apply 后补发的
+  `clear=true` 整套属性不再触发第二次 ~0.6 s 的全场景构建。
+* **0 拷贝视频没有可解帧时不再忙等**：`next()` 返回 `None` 时推后 `video_next`，
+  不再 `poll(0)` 空转 100% CPU。
+* **作者内容健壮性**（都改为 `Err`/降级，不再 abort 或挂起内核）：截断 PNG 的越界
+  panic、MDLS 父链成环、MDLS 声明长度超过文件、视差父链成环、帧表达式深递归、boa
+  脚本死循环、LZ4 声明解压大小、资源名绝对路径 / `..` 越界读取。
+* **UI**：搜索不再每敲一个字就全量扫盘；`entry_dir` 优先用扫描时记下的目录，
+  详情/设置页每次 view 不再重读 `library_dirs` 并 stat 所有 Steam 根。
+* **commit 线程启动失败**不再让状态永远停在 `Requested`（否则每帧都被当成"交帧未回"）。
+
+### English summary
+
+Architecture hardening: power-save (`effects=none`) now still presents the base layers
+instead of a blank screen; the scene clock no longer jumps on pause/occlusion resume or
+when the speed returns to 1× (offset-based clock, 1× stays bit-identical to wall time);
+per-build animation-start phases no longer leak across wallpapers; `WE_PERF_SCISSOR` is
+off by default and sticky scissors are cleared before out-of-band particle/glow/present
+draws; fatal exits use `_exit` (no atexit race with a blocked `eglSwapBuffers`);
+`set-prop` skips the rebuild when the override table did not change; zero-copy video no
+longer busy-spins when no frame is available; malformed/author-controlled package data
+(truncated PNG, MDLS parent cycles/lengths, parallax cycles, deep frame expressions,
+runaway JS loops, LZ4 declared sizes, absolute/`..` asset paths) now fails soft instead
+of aborting or hanging the kernel; the UI no longer rescans the library on every
+keystroke or re-reads library roots on every view.
+
 ## [0.3.0] - 2026-12-04
 
 帧率模型重做的一版，同时修掉「换壁纸必挂」：连续切换场景不再把进程卡进

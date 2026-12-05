@@ -269,6 +269,14 @@ fn commit_loop(slot: Arc<CommitSlot>, dpy: usize, surf: usize, ctx: usize) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("[commit] thread could not load libEGL: {e}");
+            // 必须把结果写回 slot：否则状态永远停在 `Requested`/`Busy`，主循环把每一帧
+            // 都当成"交帧还没回来"，画面永久冻结（也不会有错误可诊断）。
+            let mut st = slot.st.lock().unwrap_or_else(|e| e.into_inner());
+            *st = CommitState::Finished(
+                Err(format!("commit thread could not load libEGL: {e}")),
+                0.0,
+            );
+            slot.cv.notify_all();
             return;
         }
     };
@@ -3558,6 +3566,11 @@ impl Gl {
         let Some(c) = self.committer.as_ref() else {
             return CommitOutcome::Done(Err("commit thread not started".into()));
         };
+        if c.thread.is_none() {
+            // `Builder::spawn` 失败：没有线程会消费 Requested，等满 deadline 也只会
+            // 得到 Pending ⇒ 画面永久冻结。直接报错，让上层走重建/回退。
+            return CommitOutcome::Done(Err("commit thread spawn failed".into()));
+        }
         if matches!(*c.lock(), CommitState::Requested | CommitState::Busy) {
             return CommitOutcome::StillPending;
         }
