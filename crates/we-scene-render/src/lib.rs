@@ -1999,13 +1999,18 @@ struct BloomCfg {
 }
 
 impl BloomCfg {
-    /// `WE_BLOOM=1` 开（**默认关**：默认路径必须逐字节不变，见六张回归护栏）。
+    /// **默认跟随场景 `general.bloom`**（WE 语义；两份开源参照都按这个字段决定是否
+    /// 建泛光链：linux-WE `CScene.cpp` 用 `camera.bloom.enabled` 注入泛光 image 对象，
+    /// OWE `SceneParser.cpp` 按 `metadata.general.bloom` 建 post-process）。
+    /// `WE_BLOOM=1` 强制开、`WE_BLOOM=0` 强制关（护栏/AB 用）。
     /// `WE_BLOOM_STRENGTH` / `WE_BLOOM_THRESHOLD` 覆盖场景值（用来判"量够不够"）。
     fn from_general(g: &we_scene::scene::General) -> BloomCfg {
-        let on = matches!(
-            std::env::var("WE_BLOOM").ok().as_deref(),
-            Some("1") | Some("on") | Some("true") | Some("yes")
-        );
+        let env = std::env::var("WE_BLOOM").ok();
+        let on = match env.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+            Some(v) if matches!(v.as_str(), "0" | "off" | "false" | "no") => false,
+            Some(v) if matches!(v.as_str(), "1" | "on" | "true" | "yes") => true,
+            _ => g.bloom,
+        };
         let f = |k: &str, d: f32| {
             std::env::var(k)
                 .ok()
@@ -2839,9 +2844,10 @@ fn merge_pass_combos(
     n
 }
 
-/// -1 的开关（**默认关**：不设或 ≠ "1" ⇒ 一个字节都不动）。
-/// 打开后：材质趟 / 特效趟 / 粒子材质 / shape 材质的 `passes[].combos` 会真的并进
-/// `#define` 列表（官方 `VERSION=2` / `VERTICAL=1` / `REFRACT=1` / `LIGHTING=1` …）。
+/// `WE_MAT_COMBOS`（**默认开**，`=0/off/false/no` 才关）：材质趟 / 特效趟 /
+/// 粒子材质 / shape 材质的 `passes[].combos` 会并进 `#define` 列表
+/// （官方 `VERSION=2` / `VERTICAL=1` / `REFRACT=1` / `LIGHTING=1` …）。
+/// 这是 WE 的默认语义；关掉只用于 A/B（例如排查 `3571777169` 的 LIGHTING 层）。
 fn mat_combos_on() -> bool {
     crate::flag_default_on("WE_MAT_COMBOS")
 }
@@ -4677,8 +4683,7 @@ impl SceneRenderer {
         .map(|(n, v)| (n.to_string(), *v))
         .collect();
         // 粒子材质自己声明的 `passes[].combos`。**并在这张硬编码表之后** ⇒
-        // 材质里写了就赢，没写才用上面的默认值。
-        // 开关 `WE_MAT_COMBOS=1`，默认关。
+        // 材质里写了就赢，没写才用上面的默认值。`WE_MAT_COMBOS=0` 可关（默认开）。
         if mat_combos_on() {
             let n = merge_pass_combos(&mut combos, &pmat_combos, &[&f_raw, &v_raw]);
             if n > 0 && pdbg {
@@ -5868,7 +5873,7 @@ impl SceneRenderer {
                     let cbm_active = cbm_combo.is_some() && cbm_slot.is_some();
                     // -1：**层材质自己声明的** `passes[].combos`（官方 `VERSION=2` 就在层材质里
                     // 本机命中 10 条场景 / 66 个可见层；以前这一整条通道没接 ⇒ `#ifndef VERSION`
-                    // 成立 ⇒ 走旧分支、丢掉 `g_Color4` 色偏）。开关 `WE_MAT_COMBOS=1`，默认关。
+                    // 成立 ⇒ 走旧分支、丢掉 `g_Color4` 色偏）。`WE_MAT_COMBOS=0` 可关（默认开）。
                     let mut base_combos: Vec<(String, i32)> = Vec::new();
                     if mat_combos_on() {
                         let n = merge_pass_combos(&mut base_combos, &base_pass.combos, &[&f_raw, &v_raw]);
@@ -8680,7 +8685,8 @@ impl SceneRenderer {
                     // -1：材质趟自己声明的 `passes[].combos`（官方 `VERTICAL` / `VERSION` /
                     // `REFRACT` / `LIGHTING` …）。优先级 = 高于 shader 的 `[COMBO]` 默认值、
                     // 低于场景级 `objects[].effects[].passes[].combos`（下面 `ov.combos` 的覆盖）。
-                    // 开关 `WE_MAT_COMBOS=1`，**默认关** ⇒ 一个字节都不动。
+                    // **默认开**（`WE_MAT_COMBOS=0` 才关）—— Ice 的模糊链就靠
+                    // `blur_gaussian_y` 材质里的 `VERTICAL=1` 决定纵向模糊。
                     if mat_combos_on() {
                         let n1 = merge_pass_combos(&mut combos, &mp.combos, &[&f_raw, &v_raw]);
                         let n2 = merge_pass_combos(&mut combos, &ep.combos, &[&f_raw, &v_raw]);
@@ -11519,8 +11525,7 @@ impl SceneRenderer {
             }
         }
         // ── Bloom（`general.bloom`）───────────────────────────────────────────
-        // **默认关**（`WE_BLOOM=1` 开）。为什么默认关：默认路径必须逐字节不变
-        // （六张 scene_score 是护栏；泛光会把它们全部推偏），所以新行为一律走开关。
+        // **默认跟随场景声明**（两份开源参照都这样；`WE_BLOOM=0` 可强制关做护栏/AB）。
         // 打开时 present 那一趟不再是"原样贴回"，而是"画面 + 泛光"（官方 `combine`）。
         let mut bloom_rt: Option<usize> = None;
         if let Some(sr) = self.scene_rt {
