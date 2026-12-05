@@ -46,6 +46,22 @@
     `t = rand^exponent` 再 lerp。旧代码解析了却从不使用 ⇒ Gaze 光晕的 exponent 2
     失效、平均 alpha 偏高。`WE_PARTICLE_ALPHA_NORM=0` / `WE_PARTICLE_INIT_EXPONENT=0`
     可分别回到旧口径做 A/B（两者同时关 = 逐字节复现旧渲染，已用 Gaze 250 帧验证 md5）。
+* **粒子实例覆盖/子层/预模拟（Ice 的窗口黄光、右下角火焰、剑身白块）**：
+  * `instanceoverride.color`/`colorn` 是**替换**粒子出生色，不是乘子；同时补上
+    `color`（0..255）与 `brightness`。依据 OWE `ApplyColorOverride` +
+    wallpaper-scene-renderer（其注释用 NieR 2B 的 shipped preview 验证过：暖橙
+    `colorrandom` + 青色 `colorn` 出来是青色火花）。Ice 的 `Light shafts 0`
+    预设色是暖黄、场景 `colorn 0.75294` 灰 ⇒ 旧“乘子”口径把窗口光染成黄色；
+    现在恢复中性白。`WE_PARTICLE_COLOR_OVERRIDE=mult` 回旧 A/B。
+  * **子粒子层继承父对象的 `instanceoverride`**（OWE `SceneParticleObjectParser`
+    构造子层时传 `override_state.clone()`）。旧实现给子层 `default()` ⇒ Ice 右下角
+    `Torch`（alpha 0.11 / count 0.4 / lifetime 1.17 / rate 0.46）的火屑完全没被
+    压暗/限量，比原版亮且多一个数量级。
+  * **`starttime` 是首帧前预模拟，不是延迟出场**（OWE `Warmup` +
+    wallpaper-scene-renderer `PreSimulate`）。旧实现把 `Light shafts 0`
+    （starttime 10）延迟到第 10 秒才亮；现在首帧即稳态，与 Windows 首帧一致。
+    惰性执行（第一次 `update` 时，此时 quad/motion 等 setter 已生效），
+    `WE_PARTICLE_STARTTIME=delay` 回旧 A/B。
 * **UI**：搜索不再每敲一个字就全量扫盘；`entry_dir` 优先用扫描时记下的目录，
   详情/设置页每次 view 不再重读 `library_dirs` 并 stat 所有 Steam 根。
 * **commit 线程启动失败**不再让状态永远停在 `Requested`（否则每帧都被当成"交帧未回"）。
@@ -75,7 +91,15 @@ into a flat white blob (and embers no longer dim in their last second); and the
 `exponent` of `alpharandom`/`lifetimerandom`/`sizerandom` is actually applied
 (`t = rand^exponent`), so the glow's `exponent: 2` biases alpha toward the low end.
 `WE_PARTICLE_ALPHA_NORM=0` and `WE_PARTICLE_INIT_EXPONENT=0` restore the old math for
-A/B (both off reproduces the old render byte-for-byte).
+A/B (both off reproduces the old render byte-for-byte). Particle instance overrides now
+match WE: `instanceoverride.color`/`colorn` replace the birth colour (Ice's window light
+shafts are neutral white instead of yellow), child particle layers inherit the parent
+object's override (the bottom-right torch's embers get its alpha 0.11 / count 0.4 /
+lifetime 1.17 / rate 0.46 instead of running at full strength), and `starttime` pre-runs
+the particle system before the first frame instead of delaying emission (Ice's light
+shafts are present from frame 1). New `color` and `brightness` overrides are parsed too.
+`WE_PARTICLE_COLOR_OVERRIDE=mult` and `WE_PARTICLE_STARTTIME=delay` restore the old
+behaviour for A/B.
 
 ## [0.3.0] - 2026-12-04
 
