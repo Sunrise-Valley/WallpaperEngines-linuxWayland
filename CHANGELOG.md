@@ -62,6 +62,15 @@
     （starttime 10）延迟到第 10 秒才亮；现在首帧即稳态，与 Windows 首帧一致。
     惰性执行（第一次 `update` 时，此时 quad/motion 等 setter 已生效），
     `WE_PARTICLE_STARTTIME=delay` 回旧 A/B。
+* **模糊/泛光参数读取**：Ice 的后处理层 `Слой постобработки` 用
+  `effects/blur/effect.json`（`scale 0.55`、`VERTICAL=1`、`KERNEL=0`、1/4 分辨率
+  FBO、`blur_combine_mask` 遮罩、`compositecolor 1 1 1`）——逐项已读（调试确认
+  `g_Scale=0.55`、材质 `VERTICAL=1` 生效、遮罩绑定、4 趟链建齐）。另外
+  `general.bloom`（Ice：true / 0.07 / 0.9）之前**解析了但默认不启用**；两份开源
+  参照（linux-WE `camera.bloom.enabled` 注入泛光层、OWE `general.bloom` 建
+  post-process）都按场景字段决定 ⇒ 现在默认跟随场景，`WE_BLOOM=0` 可强制关
+  （护栏/AB 用）。`WE_MAT_COMBOS` 的注释一直写成“默认关”，实际
+  `flag_default_on` 是默认开——注释已纠正（这正是模糊链 `VERTICAL` 生效的原因）。
 * **UI**：搜索不再每敲一个字就全量扫盘；`entry_dir` 优先用扫描时记下的目录，
   详情/设置页每次 view 不再重读 `library_dirs` 并 stat 所有 Steam 根。
 * **commit 线程启动失败**不再让状态永远停在 `Requested`（否则每帧都被当成"交帧未回"）。
@@ -99,7 +108,12 @@ lifetime 1.17 / rate 0.46 instead of running at full strength), and `starttime` 
 the particle system before the first frame instead of delaying emission (Ice's light
 shafts are present from frame 1). New `color` and `brightness` overrides are parsed too.
 `WE_PARTICLE_COLOR_OVERRIDE=mult` and `WE_PARTICLE_STARTTIME=delay` restore the old
-behaviour for A/B.
+behaviour for A/B. Blur parameters: Ice's post-processing layer (`effects/blur`) is fully
+driven by the effect JSON/material (scale 0.55, VERTICAL, KERNEL, quarter-res FBOs,
+combine mask) and was verified end-to-end; scene `general.bloom` is now honoured by
+default (both open-source references key off it), with `WE_BLOOM=0` forcing it off. The
+`WE_MAT_COMBOS` comments were corrected to match the actual default-on behaviour that
+made the material-declared `VERTICAL=1` blur pass work.
 
 ## [0.3.0] - 2026-12-04
 
