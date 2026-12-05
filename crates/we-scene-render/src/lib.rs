@@ -4583,7 +4583,11 @@ impl SceneRenderer {
             .and_then(json_color_rgb)
             .or_else(|| preset.tint.as_ref().and_then(json_color_rgb));
         let obj_rgb = if is_near_white(obj_color) { None } else { Some(obj_color) };
-        let base_rgb = obj_rgb.or(preset_rgb).or(mat_rgb).unwrap_or([1.0, 1.0, 1.0]);
+        let base_tint = obj_rgb.or(preset_rgb).or(mat_rgb);
+        // 继承链颜色是**乘性 tint**：只有某一层真的写了才乘到 `colorrandom` 上。
+        // 三层都没写 ⇒ `base_color_explicit=false`，粒子保留 colorrandom 的逐粒子色。
+        let base_explicit = base_tint.is_some();
+        let base_rgb = base_tint.unwrap_or([1.0, 1.0, 1.0]);
         let (shader_name, tex_name, additive, pmat_combos) = match mat_raw
             .and_then(|b| we_scene::json::from_slice::<shader::MaterialFile>(b).ok())
             .and_then(|m| m.passes.into_iter().next())
@@ -4752,7 +4756,7 @@ impl SceneRenderer {
         };
         let mut sys = particles::ParticleSystem::new(preset, origin, [sc[0], sc[1]], ov, frames);
         // ★ 颜色链：`base_color` 默认口径；`material_color` 只给 `=1` A/B 用。
-        sys.set_base_color(base_rgb);
+        sys.set_base_color(base_rgb, base_explicit);
         sys.set_material_color(mat_rgb.unwrap_or([1.0, 1.0, 1.0]));
         // ★ 精灵表一圈的秒数（`WE_PARTICLE_FRAME_MODE=loop` 用它推进帧号）。
         sys.set_frame_duration(frame_duration);

@@ -188,15 +188,20 @@ fn frame_speed() -> f32 {
 
 /// **粒子颜色口径**开关（`WE_PARTICLE_MATERIAL_COLOR`，三态）。
 ///
-/// * 未设 / `legacy`（**默认**）—— **逐级继承链**：
+/// 粒子出生色 = **`colorrandom`**（逐粒子随机色，缺省白）× 继承链 tint（若上层显式写了）
+/// × `colorn`（场景覆盖）；`colorchange` 再逐帧乘。
+///
+/// * 未设 / `legacy`（**默认**）—— 继承链 tint：
 ///   ① 场景粒子对象的 `color`/`tint`（已含 `newproperty` 等用户属性覆盖）
 ///   ② 粒子 preset 的 `color`/`tint`
 ///   ③ 材质 `passes[].color`/`tint`/`constantshadervalues.g_Color*`
-///   ④ 缺省白 (1,1,1)
-///   取**第一个写了**的层；`colorrandom` 不参与，但 `colorchange` 照常叠
-///   （Ice 的火焰暖色就来自它）。
-/// * `0` —— 旧口径：`colorrandom` × `colorn` + `colorchange`。
-/// * `1` —— 严格材质色（只取材质层、不叠 `colorchange`）；A/B 用，会把 Ice 的火烧成白色。
+///   取**第一个写了**的层作为**乘性 tint**；三层都没写 ⇒ 不乘，保留 `colorrandom`。
+///   依据：OWE `ColorRandomProgram::Initialize` 与 linux-WE
+///   `createColorRandomInitializer` 都把 `colorrandom` 直接写进粒子颜色
+///   （后者再乘 `colorn`）；genericparticle 的片元里只有 `v_Color`（= 每粒子色），
+///   没有任何材质色 uniform ⇒ 丢掉 `colorrandom` 会把 Gaze 的橙/暖色粒子变纯白。
+/// * `0` —— 旧口径：只用 `colorrandom`（不叠继承链 tint），`colorn`/`colorchange` 照常。
+/// * `1` —— 严格材质色（只取材质层、不叠 `colorchange`）；A/B 用。
 fn color_mode() -> ColorMode {
     match std::env::var("WE_PARTICLE_MATERIAL_COLOR").ok().as_deref() {
         Some("0") => ColorMode::Legacy,
@@ -1656,8 +1661,11 @@ pub struct ParticleSystem {
     /// ★ 材质自己声明的颜色（`materials/*.json` 的 `color` / `tint` /
     /// `constantshadervalues.g_Color*`；缺省 **白 (1,1,1)**）。仅 `=1` 口径用。
     material_color: [f32; 3],
-    /// ★ **逐级继承链**的结果（对象 → preset → 材质 → 白），默认口径用。
+    /// ★ **逐级继承链**的 tint（对象 → preset → 材质）；默认口径里作为乘性 tint。
     base_color: [f32; 3],
+    /// 继承链里**是否真有某一层显式写了颜色**。`false` ⇒ 不乘 tint，保留
+    /// `colorrandom` 的逐粒子颜色（Gaze 的橙/暖色粒子就只写在 colorrandom 里）。
+    base_color_explicit: bool,
     spawn_acc: f32,
     time: f32,
     /// `preset.starttime`：延迟出场（秒）。
@@ -2181,6 +2189,7 @@ impl ParticleSystem {
             color_mul,
             material_color: [1.0, 1.0, 1.0],
             base_color: [1.0, 1.0, 1.0],
+            base_color_explicit: false,
             spawn_acc: 0.0,
             // 模拟时钟从 0 起；延迟出场交给 `start_delay`（以前是把 time 直接初始化成 starttime，
             // 结果延迟**没生效**——粒子照样从第 0 秒开始铺）。
@@ -2305,9 +2314,11 @@ impl ParticleSystem {
         self.material_color = c;
     }
 
-    /// ★ 逐级继承链的结果（对象 → preset → 材质 → 白），默认口径的出生色。
-    pub fn set_base_color(&mut self, c: [f32; 3]) {
+    /// ★ 逐级继承链的 tint（对象 → preset → 材质）以及"是否真有某一层写了颜色"。
+    /// 默认口径下：显式写了才乘到 `colorrandom` 上；没写就保留 `colorrandom`。
+    pub fn set_base_color(&mut self, c: [f32; 3], explicit: bool) {
         self.base_color = c;
+        self.base_color_explicit = explicit;
     }
 
     /// 精灵四边要过的**对象缩放**（见 `quad_scale` 字段上的注释）。
@@ -3246,13 +3257,25 @@ impl ParticleSystem {
             vel[1] * self.speed_mul,
             vel[2] * self.speed_mul,
         ];
-        // ★ 颜色口径（`WE_PARTICLE_MATERIAL_COLOR`，默认 Chain = 继承链）：
-        //   · Chain：出生色 = 继承链（对象 → preset → 材质 → 白），不叠 colorrandom；
+        // ★ 颜色口径（`WE_PARTICLE_MATERIAL_COLOR`）：
+        //   · Chain（默认）：出生色 = `colorrandom`（上面循环已算好，缺省白）
+        //     × 继承链 tint（**只有上层显式写了颜色才乘**）；
         //   · StrictMaterial（=1）：只取材质色（错误口径，A/B 用）；
-        //   · Legacy（=0）：保留 colorrandom 的随机色。
-        //   `colorchange` 算子另算（见 build），Chain 下照常叠 —— Ice 的暖色火靠它。
+        //   · Legacy（=0）：只用 `colorrandom`（不乘继承链 tint）。
+        //   `colorchange` 算子另算（见 build），Chain/Legacy 下照常叠。
+        // ⚠ 不能把 `color` 直接赋成 `base_color`：Gaze 的 Ember/Glow 颜色只写在
+        //   `colorrandom`（橙 251,124,23→255,218,108 / 暖 255,196,175→255,221,155），
+        //   材质/预设/对象都没写 color ⇒ 赋值会把它们全变成纯白。
         match color_mode() {
-            ColorMode::Chain => color = self.base_color,
+            ColorMode::Chain => {
+                if self.base_color_explicit {
+                    color = [
+                        color[0] * self.base_color[0],
+                        color[1] * self.base_color[1],
+                        color[2] * self.base_color[2],
+                    ];
+                }
+            }
             ColorMode::StrictMaterial => color = self.material_color,
             ColorMode::Legacy => {}
         }
@@ -3755,6 +3778,75 @@ mod tests {
             // （颜色在新的 17 浮点布局里位于下标 13..16）
             assert!((verts[0][13] - 0.5).abs() < 0.02, "颜色乘子没生效：{:?}", verts[0]);
         }
+    }
+
+    /// Gaze（1195626192）的回归：Ember/Glow 的颜色只写在 `colorrandom` 里，
+    /// 对象/preset/材质都没写 color。默认 Chain 必须保留 colorrandom，不能回落成白；
+    /// 只有上层显式写了 tint 时才乘上去。
+    #[test]
+    fn colorrandom_survives_default_chain_and_is_tinted() {
+        let mk = || -> ParticlePreset {
+            serde_json::from_str(
+                r#"{
+                "emitter":[{"name":"sphererandom","origin":"0 0 0","directions":"1 1 0","distancemin":0,"distancemax":16,"rate":100}],
+                "initializer":[
+                    {"name":"lifetimerandom","min":2,"max":5},
+                    {"name":"sizerandom","min":10,"max":10},
+                    {"name":"colorrandom","min":"251 124 23","max":"251 124 23"}
+                ],
+                "operator":[{"name":"movement"}],
+                "renderer":[{"name":"sprite"}],
+                "material":"materials/presets/ember_small.json",
+                "maxcount":8
+            }"#,
+            )
+            .unwrap()
+        };
+        let mut ps = ParticleSystem::new(
+            mk(),
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        for _ in 0..10 {
+            ps.update(1.0 / 30.0);
+        }
+        let mut verts = Vec::new();
+        ps.build(&mut verts);
+        assert!(!verts.is_empty(), "应至少发射一个粒子");
+        // 顶点布局颜色在 13..16；colorrandom 251/255 ≈ 0.984
+        assert!(
+            (verts[0][13] - 251.0 / 255.0).abs() < 0.02,
+            "默认 Chain 把 colorrandom 丢了：{:?}",
+            verts[0]
+        );
+        assert!(
+            (verts[0][14] - 124.0 / 255.0).abs() < 0.02,
+            "绿色分量也不对：{:?}",
+            verts[0]
+        );
+
+        // 显式 tint（0.5,0.5,0.5）⇒ 新建系统（只含新粒子）在 colorrandom 上乘 0.5
+        let mut ps = ParticleSystem::new(
+            mk(),
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            2,
+        );
+        ps.set_base_color([0.5, 0.5, 0.5], true);
+        for _ in 0..10 {
+            ps.update(1.0 / 30.0);
+        }
+        let mut verts = Vec::new();
+        ps.build(&mut verts);
+        assert!(!verts.is_empty());
+        assert!(
+            (verts[0][13] - 251.0 / 255.0 * 0.5).abs() < 0.02,
+            "显式 tint 没有乘上：{:?}",
+            verts[0]
+        );
     }
 
     #[test]
