@@ -1959,6 +1959,8 @@ pub struct ParticleSystem {
     reduce_movement: Vec<ReduceMovementCfg>,
     /// `maintaindistancetocontrolpoint`（把粒子约束在控制点球面上；可多次出现）。
     maintain_cp: Vec<MaintainDistanceCfg>,
+    /// `maintaindistancebetweencontrolpoints`：把沿 CP0→CP1 的分量夹在线段内。
+    maintain_between: bool,
     /// `oscillatesize`：`(freqmin, freqmax, scalemin, scalemax, phasemin, phasemax)`。
     osc_size: Option<[f32; 6]>,
     /// `mapsequencearoundcontrolpoint`（初始化器）。
@@ -2019,6 +2021,7 @@ impl ParticleSystem {
         let mut cap_velocity: Option<CapVelocityCfg> = None;
         let mut reduce_movement: Vec<ReduceMovementCfg> = Vec::new();
         let mut maintain_cp: Vec<MaintainDistanceCfg> = Vec::new();
+        let mut maintain_between = false;
         let mut mapseq: Option<MapSeqCfg> = None;
         let mut init_audio = AudioCfg::default();
         let mut turb_audio = AudioCfg::default();
@@ -2227,6 +2230,11 @@ impl ParticleSystem {
                         maxspeed: op.maxspeed.unwrap_or(100.0),
                         blend: Blend::from_op(op),
                     });
+                }
+                // `maintaindistancebetweencontrolpoints`：把沿 CP0→CP1 的投影夹在
+                // 线段内，垂直偏移保持不变（wallpaper-scene-renderer 同款）。
+                "maintaindistancebetweencontrolpoints" if new_ops_on() => {
+                    maintain_between = true;
                 }
                 // `maintaindistancetocontrolpoint`：见 `MaintainDistanceCfg`。
                 "maintaindistancetocontrolpoint" if new_ops_on() => {
@@ -2463,6 +2471,7 @@ impl ParticleSystem {
             cap_velocity,
             reduce_movement,
             maintain_cp,
+            maintain_between,
             osc_size,
             mapseq,
             seq_index: 0,
@@ -2993,6 +3002,7 @@ impl ParticleSystem {
         let cap_velocity = self.cap_velocity;
         let reduce_movement = self.reduce_movement.clone();
         let maintain_cp = self.maintain_cp.clone();
+        let maintain_between = self.maintain_between;
         // boids 需要邻居的**上一帧**位置/速度（不能边算边改）；上限保护见 BoidsCfg 注释。
         let snap: Vec<([f32; 3], [f32; 3])> = if boids.is_some() && self.particles.len() <= 512 {
             self.particles.iter().map(|p| (p.pos, p.vel)).collect()
@@ -3318,6 +3328,24 @@ impl ParticleSystem {
                 for i in 0..3 {
                     let m = if i < 2 { motion[i] } else { 1.0 };
                     p.pos[i] += self.gravity[i] * age * dt * (1.0 - m);
+                }
+            }
+            // `maintaindistancebetweencontrolpoints`：把沿 CP0→CP1 的投影夹在
+            // [0,1]，垂直分量保留（wallpaper-scene-renderer 同款）。
+            if maintain_between && self.cp.len() >= 2 {
+                let cp0 = self.cp[0];
+                let cp1 = self.cp[1];
+                let line = [cp1[0] - cp0[0], cp1[1] - cp0[1], cp1[2] - cp0[2]];
+                let len2 = dot3(line, line);
+                if len2 > 1e-10 {
+                    let rel = [p.pos[0] - cp0[0], p.pos[1] - cp0[1], p.pos[2] - cp0[2]];
+                    let proj = dot3(rel, line) / len2;
+                    if proj < 0.0 || proj > 1.0 {
+                        let t = proj.clamp(0.0, 1.0);
+                        p.pos[0] += (t - proj) * line[0];
+                        p.pos[1] += (t - proj) * line[1];
+                        p.pos[2] += (t - proj) * line[2];
+                    }
                 }
             }
             // `collisionquad`：有限矩形、**只从 +y 一面**碰（见 `CollideCfg` 的依据说明与
@@ -6049,6 +6077,36 @@ mod tests {
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
         );
+    }
+
+    /// `maintaindistancebetweencontrolpoints`：把沿 CP0→CP1 的投影夹在线段内。
+    #[test]
+    fn maintaindistancebetweencontrolpoints_clamps_only_along_line() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10}],
+            "operator":[{"name":"maintaindistancebetweencontrolpoints"}],
+            "controlpoint":[{"id":0,"offset":"0 0 0"},{"id":1,"offset":"200 0 0"}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        ps.particles[0].pos = [300.0, 50.0, 0.0];
+        ps.particles[0].vel = [0.0, 0.0, 0.0];
+        ps.update(1.0 / 30.0);
+        let p = &ps.particles[0];
+        assert!((p.pos[0] - 200.0).abs() < 1e-3, "沿线段应夹到 x=200，实际 {}", p.pos[0]);
+        assert!((p.pos[1] - 50.0).abs() < 1e-3, "垂直偏移必须保留，实际 {}", p.pos[1]);
     }
 
     /// `maintaindistancetocontrolpoint`：variablestrength=0 时硬贴到球面。

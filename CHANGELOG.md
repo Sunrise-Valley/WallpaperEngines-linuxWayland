@@ -14,6 +14,8 @@
   reductioninner/outer）逐子步降低粒子速度；lightning 预设用它把电弧根部钉住。
 * **`maintaindistancetocontrolpoint`**：把粒子约束在以控制点为球心、半径 `distance`
   的球面上；`variablestrength=0` 硬贴面，`>0` 为径向弹簧力。
+* **`maintaindistancebetweencontrolpoints`**：把粒子沿 CP0→CP1 的投影夹在线段内，
+  垂直偏移（闪电的锯齿）保留。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 
