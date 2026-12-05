@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-05
+
 ### Fixed — 架构/健壮性（2026-12-05）
 
 这一轮是架构检修：没有加新功能，修的是会在特定壁纸/多场景/坏文件上现形的结构性问题。
@@ -356,6 +358,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[0.3.1]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases/tag/v0.1.0
