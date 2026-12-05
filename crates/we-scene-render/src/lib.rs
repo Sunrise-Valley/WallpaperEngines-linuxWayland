@@ -11267,8 +11267,13 @@ impl SceneRenderer {
                     }
                     continue;
                 };
-                // 子层没有自己的 `instanceoverride`（它不在 scene.json 的对象表里）。
-                let cov = particles::InstanceOverride::default();
+                // 子层没有自己的 `instanceoverride`（它不在 scene.json 的对象表里）——
+                // 它**继承父对象的那一份**：OWE `SceneParticleObjectParser.cpp:608-614`
+                // 构造子层时传 `instance_override = Some(override_state.clone())`。
+                // 旧实现用 `InstanceOverride::default()` ⇒ 父对象的 alpha/rate/count/
+                // lifetime/color/brightness 全部不作用于子层。实测 Ice 的右下角 Torch
+                // （alpha 0.11 / count 0.4 / lifetime 1.17 / rate 0.46）子层火屑完全没被
+                // 压暗，火屑比原版亮/多一个数量级。
                 let cname = format!("{}·{}", obj.name, ch.name.rsplit('/').next().unwrap_or(""));
                 // 子层与父层同一对象变换；`emit_m3` 不传（父层的 angles 旋转是 opt-in 诊断档，
                 // 子层跟随父层的**发射语义**即可 —— 本场景 angles=0，两者等价）。
@@ -11278,7 +11283,7 @@ impl SceneRenderer {
                     assets,
                     &cname,
                     cpreset,
-                    &cov,
+                    &ov,
                     birth,
                     sc,
                     emit_scale,

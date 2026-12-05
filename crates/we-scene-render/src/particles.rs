@@ -38,7 +38,7 @@
 //! `sequencemultiplier`（推进倍率）；帧号由 WE 官方顶点 shader 用
 //! `g_RenderVar1` + `a_TexCoordVec4C1.w` 选（见 `gl_ctx::GlBatch`）
 //!
-//! * 预设级 `starttime`：延迟出场（`start_delay`）
+//! * 预设级 `starttime`：首帧前**预模拟**（`prewarm`）
 //! 坐标系：**场景坐标**（4000x2736 那块屏），粒子按屏幕朝向的 billboard 画。
 
 use serde::Deserialize;
@@ -95,6 +95,13 @@ fn gravity_local() -> bool {
 /// 归一化口径下 `fadeouttime=0` 是"从出生就开始淡出"，旧口径下 0 是"该端不淡"。
 fn alpha_default_on() -> bool {
     std::env::var("WE_PARTICLE_ALPHA_DEFAULTS").ok().as_deref() != Some("0")
+}
+
+/// `starttime` 口径（`WE_PARTICLE_STARTTIME`）：默认 **prewarm**（WE 语义：首帧前
+/// 预模拟，OWE `Warmup` + wallpaper-scene-renderer `PreSimulate`）；`=delay` 回到
+/// 旧口径（到 starttime 秒才开始发射，A/B 用）。
+fn starttime_prewarm() -> bool {
+    std::env::var("WE_PARTICLE_STARTTIME").ok().as_deref() != Some("delay")
 }
 
 /// `turbulentvelocityrandom` 对 **2D 粒子**的扇形半角（度，`WE_PARTICLE_TVR_FAN`）。
@@ -190,8 +197,9 @@ fn frame_speed() -> f32 {
 
 /// **粒子颜色口径**开关（`WE_PARTICLE_MATERIAL_COLOR`，三态）。
 ///
-/// 粒子出生色 = **`colorrandom`**（逐粒子随机色，缺省白）× 继承链 tint（若上层显式写了）
-/// × `colorn`（场景覆盖）；`colorchange` 再逐帧乘。
+/// 粒子出生色 = **`colorrandom`**（逐粒子随机色，缺省白）× 继承链 tint（若上层显式写了）；
+/// 场景 `instanceoverride.color/colorn` 若存在则**替换**该结果（不是乘子），
+/// `brightness` 再乘在颜色上，`colorchange` 再逐帧乘。
 ///
 /// * 未设 / `legacy`（**默认**）—— 继承链 tint：
 ///   ① 场景粒子对象的 `color`/`tint`（已含 `newproperty` 等用户属性覆盖）
@@ -1059,9 +1067,21 @@ pub struct InstanceOverride {
     pub size: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub speed: Option<f32>,
-    /// 颜色乘子，形如 `"0.62 0.89 0.95"`（也可能是绑定对象 / 三元数组）。
+    /// 颜色覆盖（归一化 0..1），形如 `"0.62 0.89 0.95"`（也可能是绑定对象 / 三元数组）。
+    /// **语义是替换**（不是乘子）：OWE `ApplyColorOverride` 与
+    /// wallpaper-scene-renderer 都在初始化之后直接把粒子色设成该值；WE 编辑器里
+    /// 这个字段就是实例的“颜色”。Ice 的 `Light shafts 0` 预设 `colorrandom` 是暖黄
+    /// （110~170, 92~110, 20~40），场景用 `colorn 0.753` 灰色把它盖成中性白 ——
+    /// 旧实现按乘子算 ⇒ 光束一直是黄的（用户报的"窗口光线成了黄色"）。
+    /// 与 [`Self::color`] 互斥，`color` 优先（OWE 的 if/else 口径）。
     #[serde(default, deserialize_with = "de_string_opt_lenient")]
     pub colorn: Option<String>,
+    /// 颜色覆盖（0..255，WE 的 `color` 写法）。语义同样是**替换**，换算时 ÷255。
+    #[serde(default, deserialize_with = "de_string_opt_lenient")]
+    pub color: Option<String>,
+    /// 实例亮度（WE 的 `brightness`，缺省 1）。OWE 在初始化后把颜色乘上它。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub brightness: Option<f32>,
     // ── 本次：对象级**控制点覆盖** `controlpoint0`..`controlpoint7` ─────────────────
     /// WE 编辑器里每个粒子对象实例都能单独拖 8 个控制点的坐标，写进
     /// `instanceoverride.controlpointN`（本机 `1931934283` 6 处、`2861113973` 2 处、
@@ -1103,6 +1123,19 @@ impl InstanceOverride {
     /// 任意一个槽位有覆盖？
     pub fn has_cp_override(&self) -> bool {
         (0..8).any(|i| self.cp_override(i).is_some())
+    }
+
+    /// 颜色覆盖（**替换**语义，0..1）：`color`（0..255）优先，其次 `colorn`（0..1）。
+    /// 依据：OWE `ParticleObject.cpp` 的 if/else + `ParticleModify.h::ApplyColorOverride`
+    /// （`InitColor(...)` 直接写值）；wallpaper-scene-renderer 同。linux-WE 把它当乘子，
+    /// 与另外两份参照和 Windows 实测（Ice 光束中性白）不符。
+    pub fn color_override(&self) -> Option<[f32; 3]> {
+        if let Some(s) = self.color.as_deref() {
+            let c = v3(s, [255.0, 255.0, 255.0]);
+            Some([c[0] / 255.0, c[1] / 255.0, c[2] / 255.0])
+        } else {
+            self.colorn.as_deref().map(|s| v3(s, [1.0, 1.0, 1.0]))
+        }
     }
 }
 
@@ -1693,7 +1726,12 @@ pub struct ParticleSystem {
     size_mul: f32,
     life_mul: f32,
     speed_mul: f32,
+    /// 旧口径的 `colorn` **乘子**（`WE_PARTICLE_COLOR_OVERRIDE=mult` 才用，A/B）。
     color_mul: [f32; 3],
+    /// 默认口径：`instanceoverride.color`/`colorn` = **替换**粒子出生色（0..1）。
+    color_override: Option<[f32; 3]>,
+    /// `instanceoverride.brightness`（缺省 1）：乘在颜色上（OWE 口径）。
+    brightness: f32,
     /// ★ 材质自己声明的颜色（`materials/*.json` 的 `color` / `tint` /
     /// `constantshadervalues.g_Color*`；缺省 **白 (1,1,1)**）。仅 `=1` 口径用。
     material_color: [f32; 3],
@@ -1704,8 +1742,15 @@ pub struct ParticleSystem {
     base_color_explicit: bool,
     spawn_acc: f32,
     time: f32,
-    /// `preset.starttime`：延迟出场（秒）。
-    start_delay: f32,
+    /// `preset.starttime`：**预模拟**秒数（WE 语义：首帧之前先跑这么多秒，
+    /// 粒子在壁纸刚出现时就已经是稳态分布）。不是“延迟出场”。
+    start_time: f32,
+    /// 首帧是否已经做过一次预模拟（惰性，在第一次 `update` 时执行 ——
+    /// 这时 `lib.rs` 的 `set_quad_scale` / `set_motion_scale` 等配置都已就位）。
+    prewarmed: bool,
+    /// 旧口径（`WE_PARTICLE_STARTTIME=delay`）：把 `starttime` 当“延迟出场”，
+    /// 到点之前一颗都不发。仅用于 A/B 与复现旧画面。
+    legacy_delay: bool,
     /// ★ emitter **局部偏移**（`emitter.origin` + `distance*` 展布）要乘的缩放。
     ///
     /// 默认 `[1,1]` = **发射点局部偏移不乘对象的 sprite scale**（WE 语义：对象 `scale`
@@ -2209,11 +2254,20 @@ impl ParticleSystem {
                 }
             }
         }
-        let color_mul = ov
-            .colorn
-            .as_deref()
-            .map(|s| v3(s, [1.0, 1.0, 1.0]))
-            .unwrap_or([1.0, 1.0, 1.0]);
+        // 默认：`color`/`colorn` 是**替换**（WE 编辑器语义，OWE + wallpaper-scene-renderer）。
+        // `WE_PARTICLE_COLOR_OVERRIDE=mult` 回到旧的“乘子”口径做 A/B。
+        let color_replace =
+            std::env::var("WE_PARTICLE_COLOR_OVERRIDE").ok().as_deref() != Some("mult");
+        let color_override = if color_replace { ov.color_override() } else { None };
+        let color_mul = if color_replace {
+            [1.0, 1.0, 1.0]
+        } else {
+            ov.colorn
+                .as_deref()
+                .map(|s| v3(s, [1.0, 1.0, 1.0]))
+                .unwrap_or([1.0, 1.0, 1.0])
+        };
+        let brightness = ov.brightness.unwrap_or(1.0);
         let seq_mult = if preset.sequencemultiplier > 0.0 {
             preset.sequencemultiplier
         } else {
@@ -2229,14 +2283,23 @@ impl ParticleSystem {
             life_mul: ov.lifetime.unwrap_or(1.0),
             speed_mul: ov.speed.unwrap_or(1.0),
             color_mul,
+            color_override,
+            brightness,
             material_color: [1.0, 1.0, 1.0],
             base_color: [1.0, 1.0, 1.0],
             base_color_explicit: false,
             spawn_acc: 0.0,
-            // 模拟时钟从 0 起；延迟出场交给 `start_delay`（以前是把 time 直接初始化成 starttime，
-            // 结果延迟**没生效**——粒子照样从第 0 秒开始铺）。
+            // 模拟时钟从 0 起；`starttime` 在第一次 `update` 时做**预模拟**
+            // （见 `prewarm`）。旧实现把它当“延迟出场”，`Light shafts 0`
+            // （starttime 10）要到第 10 秒才亮 —— 与 WE 的首帧稳态不符。
             time: 0.0,
-            start_delay: preset.starttime.max(0.0),
+            start_time: if preset.starttime.is_finite() {
+                preset.starttime.max(0.0)
+            } else {
+                0.0
+            },
+            prewarmed: !starttime_prewarm(),
+            legacy_delay: !starttime_prewarm(),
             // 默认 = 新语义（局部偏移不乘对象 sprite scale）；见字段注释。
             emit_scale: [1.0, 1.0],
             // 默认 [1,1] = 旧行为；`set_quad_scale`/`set_trail_scale` 会按对象 scale 覆盖。
@@ -2689,7 +2752,31 @@ impl ParticleSystem {
     /// 而场景其余部分（`g_Time`、网格动画、脚本标量）走的是主循环夹过的 0.25 s
     /// ⇒ 慢帧时粒子与画面其余部分**脱同期**。
     /// 现在：总时长一分不丢，但一步也不跨太远（欧拉积分在大步长下会过冲/穿模）。
+    /// WE `starttime`：**首帧前预模拟**若干秒，让粒子在壁纸刚出现时已经是稳态。
+    /// 步长与离线确定性口径一致（1/30 s）；上限 60 s 防止脏数据写出天量 `starttime`
+    /// 把加载卡死（正常素材 ≤ 20 s）。
+    fn prewarm(&mut self) {
+        const PREWARM_DT: f32 = 1.0 / 30.0;
+        const PREWARM_MAX_SECS: f32 = 60.0;
+        let target = self.start_time.min(PREWARM_MAX_SECS);
+        self.start_time = 0.0;
+        if target <= 0.0 {
+            return;
+        }
+        let steps = (target / PREWARM_DT).floor() as usize;
+        for _ in 0..steps {
+            self.step(PREWARM_DT);
+        }
+    }
+
     pub fn update(&mut self, dt: f32) {
+        // 首帧前按 WE 语义预模拟 `starttime` 秒（OWE `ParticleSubSystem::Warmup`
+        // 与 wallpaper-scene-renderer `ParticleSystem::PreSimulate` 都是“首帧前先跑”）。
+        // 惰性执行保证 `lib.rs` 的 quad/motion/emit 等 setter 已经生效。
+        if !self.prewarmed {
+            self.prewarmed = true;
+            self.prewarm();
+        }
         let dt = dt.clamp(0.0, 0.25);
         // 正常路径（60 fps 的 16.7 ms、离线 1/30 的 33.3 ms）**只有一次子步、步长就是 dt**
         // ⇒ 与改动前逐字节相同。
@@ -2722,10 +2809,8 @@ impl ParticleSystem {
     /// 一个积分子步：先发射，再逐粒子积分 + 老化。`dt` 必须已在 `[0, MAX_SUBSTEP]` 内。
     fn step(&mut self, dt: f32) {
         self.time += dt;
-        // `starttime`：WE 用它做"延迟出场"。**以前完全忽略** ⇒ `Light shafts 0`（starttime 10、
-        // 尺寸 850~1000 单位、寿命 8~20 秒的暖橙大光柱）从第 0 秒就开始铺 ⇒ t=6s 时整屏被它糊成红橙色，
-        // 就是用户问的那条"红色斑块/竖带"（实测排除它红点 167686 → 7229）。
-        if self.time < self.start_delay {
+        // 旧口径（`WE_PARTICLE_STARTTIME=delay`）：到点之前不发射（A/B 用）。
+        if self.legacy_delay && self.time < self.start_time {
             return;
         }
         let maxcount = self.capacity();
@@ -3337,10 +3422,15 @@ impl ParticleSystem {
             ColorMode::StrictMaterial => color = self.material_color,
             ColorMode::Legacy => {}
         }
+        // `instanceoverride.color/colorn` 是**替换**（WE 编辑器语义）：OWE 把它放在
+        // 初始化器之后直接 `InitColor(...)`，所以它盖掉 `colorrandom` 与继承 tint。
+        if let Some(c) = self.color_override {
+            color = c;
+        }
         color = [
-            color[0] * self.color_mul[0],
-            color[1] * self.color_mul[1],
-            color[2] * self.color_mul[2],
+            color[0] * self.color_mul[0] * self.brightness,
+            color[1] * self.color_mul[1] * self.brightness,
+            color[2] * self.color_mul[2] * self.brightness,
         ];
 
         // 位置：场景坐标（origin + 局部偏移，再按对象变换放大/旋转）
@@ -3858,10 +3948,45 @@ mod tests {
         let mut verts = Vec::new();
         ps.build(&mut verts);
         if !verts.is_empty() {
-            // colorrandom 是白的（0..255 归一化后 = 1.0），乘 0.5 之后应该是 0.5
-            // （颜色在新的 17 浮点布局里位于下标 13..16）
-            assert!((verts[0][13] - 0.5).abs() < 0.02, "颜色乘子没生效：{:?}", verts[0]);
+            // colorrandom 是白的（0..255 归一化后 = 1.0），实例覆盖 colorn 0.5 灰色
+            // ⇒ 出生色应为 0.5（颜色在 17 浮点布局的下标 13..16）。
+            assert!((verts[0][13] - 0.5).abs() < 0.02, "实例颜色覆盖没生效：{:?}", verts[0]);
         }
+    }
+
+    /// `instanceoverride.colorn`/`color` 是**替换**，不是乘子：暖色 colorrandom 必须被
+    /// 场景覆盖色盖掉。依据 OWE `ApplyColorOverride`（`InitColor` 直接写值）与
+    /// wallpaper-scene-renderer；Ice 的光束 colorrandom 是暖黄、场景 colorn 0.753 灰，
+    /// Windows 里是中性白 —— 旧“乘子”口径会渲染成黄色（用户报的窗口黄光）。
+    #[test]
+    fn instance_override_color_replaces_colorrandom() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","origin":"0 0 0","directions":"1 1 0","distancemin":0,"distancemax":1,"rate":600}],
+            "initializer":[{"name":"lifetimerandom","min":8,"max":8},
+                           {"name":"sizerandom","min":10,"max":10},
+                           {"name":"colorrandom","min":"255 128 0","max":"255 128 0"}],
+            "renderer":[{"name":"sprite"}],"maxcount":4
+        }"#,
+        )
+        .unwrap();
+        let mk = |json: &str| {
+            let ov: InstanceOverride = serde_json::from_str(json).unwrap();
+            let mut ps = ParticleSystem::new(preset.clone(), [0.0, 0.0, 0.0], [1.0, 1.0], &ov, 1);
+            ps.update(1.0 / 30.0);
+            let mut v = Vec::new();
+            ps.build(&mut v);
+            [v[0][13], v[0][14], v[0][15]]
+        };
+        let c = mk(r#"{"colorn":"0.753 0.753 0.753"}"#);
+        assert!((c[0] - 0.753).abs() < 1e-3 && (c[1] - 0.753).abs() < 1e-3, "colorn 必须是替换值，实际 {c:?}");
+        // `color` 是 0..255 写法，且优先于 `colorn`（OWE if/else）。
+        let c255 = mk(r#"{"color":"64 128 255","colorn":"0.1 0.2 0.3"}"#);
+        assert!((c255[0] - 64.0 / 255.0).abs() < 1e-3, "color 应 ÷255 且优先，实际 {c255:?}");
+        assert!((c255[2] - 1.0).abs() < 1e-3, "color 蓝通道应为 1.0，实际 {c255:?}");
+        // 无覆盖 ⇒ 保留 colorrandom 的暖色。
+        let raw = mk("{}");
+        assert!((raw[0] - 1.0).abs() < 1e-3 && (raw[1] - 128.0 / 255.0).abs() < 1e-3, "无覆盖应保留 colorrandom，实际 {raw:?}");
     }
 
     /// Gaze（1195626192）的回归：Ember/Glow 的颜色只写在 `colorrandom` 里，
@@ -4468,10 +4593,14 @@ mod tests {
         );
     }
 
-    /// 预设级 `starttime` = 延迟出场：到点之前**一颗都不发**，到点之后才开始（WE 语义）
-    /// OWE `SceneParticleObjectParser` 把 `particle_obj.starttime` 交给子系统）。
+    /// 预设级 `starttime` = **首帧前预模拟**（WE 语义）：壁纸刚出现时粒子已经
+    /// 是稳态分布，不是“等 starttime 秒后才开始发射”。
+    /// 依据：OWE `ParticleSubSystem::Warmup`（先跑 `start_time/kFrameTime` 帧）、
+    /// wallpaper-scene-renderer `ParticleSystem::PreSimulate`（首帧前把整棵子系统
+    /// 推进 `MaxStartTime()` 秒）。`Light shafts 0`（starttime 10）旧实现要等 10 秒
+    /// 才亮，与 Windows 首帧就有白色光柱不符。
     #[test]
-    fn starttime_delays_spawn_and_animation() {
+    fn starttime_pre_simulates_before_the_first_frame() {
         let preset: ParticlePreset = serde_json::from_str(
             r#"{
             "emitter":[{"name":"sphererandom","origin":"0 0 0","directions":"1 1 0","distancemin":0,"distancemax":1,"rate":600}],
@@ -4481,14 +4610,15 @@ mod tests {
         )
         .unwrap();
         let mut ps = ParticleSystem::new(preset, [0.0, 0.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 1);
-        for _ in 0..29 {
-            ps.update(1.0 / 30.0); // 0.967 秒 < starttime 1
-        }
-        assert_eq!(ps.count(), 0, "starttime 之前不能有粒子");
-        for _ in 0..30 {
-            ps.update(1.0 / 30.0);
-        }
-        assert!(ps.count() > 0, "starttime 之后必须开始发射");
+        // 第一次 update 就会先预模拟 1 秒（30 步），所以这里立刻有粒子。
+        ps.update(1.0 / 30.0);
+        assert!(ps.count() > 0, "starttime>0 必须在首帧前已经完成预模拟");
+        let oldest = ps.particles.iter().map(|p| p.age).fold(0.0f32, f32::max);
+        assert!((oldest - 1.0).abs() < 0.08, "首帧时最老粒子应已活约 1 秒，实际 {oldest}");
+        // 预模拟只做一次：再跑一帧不会重复加 1 秒。
+        let before = ps.particles[0].age;
+        ps.update(1.0 / 30.0);
+        assert!((ps.particles[0].age - before - 1.0 / 30.0).abs() < 1e-4, "预模拟不能重复执行");
     }
 
     // ══════════════════════════════════════════════════════════════════════════════
