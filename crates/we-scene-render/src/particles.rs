@@ -790,6 +790,23 @@ pub struct Init {
     /// `colorlist` 的调色板：字符串 `"r g b"` 或三元数组（0..1 或 0..255）。
     #[serde(default)]
     pub colors: serde_json::Value,
+    // ── `remapinitialvalue` / `remapvalue` 共用字段（WE 的 remap 词汇）──
+    #[serde(default, deserialize_with = "de_string_opt_lenient")]
+    pub input: Option<String>,
+    #[serde(default, deserialize_with = "de_string_opt_lenient")]
+    pub output: Option<String>,
+    #[serde(default, deserialize_with = "de_string_opt_lenient")]
+    pub operation: Option<String>,
+    #[serde(default)]
+    pub inputrangemin: Option<f32>,
+    #[serde(default)]
+    pub inputrangemax: Option<f32>,
+    #[serde(default)]
+    pub outputrangemin: serde_json::Value,
+    #[serde(default)]
+    pub outputrangemax: serde_json::Value,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub inputcontrolpoint0: Option<f32>,
     // ── `turbulentvelocityrandom` 的其余字段（此前**整组都没有** ⇒ 初速恒 0）
     // `turbulentvelocityrandom` 那一臂的长注释）──
     /// 方向基：`forward` = "噪声锥"的中心方向，默认 **`0 1 0`（向上）**
@@ -1632,6 +1649,60 @@ pub struct BoidsStats {
 #[derive(Debug, Clone, Copy)]
 struct PositionOffsetCfg {
     distance: f32,
+}
+
+/// `remapinitialvalue`：出生时把 `distancetocontrolpoint` 经区间/曲线映射成
+/// 初始 size 或 color。依据：wallpaper-scene-renderer `WPParticleParser.cpp:310-382`
+/// （输入只支持到控制点的距离；输出 size/color；operation set/remap/add/subtract/
+/// multiply；缺省 inputrange 0..100、outputrange 0..1）。官方预览场景用它按到 CP1
+/// 的距离给粒子染蓝→红渐变；lightning 预设里没有 `output`（WE 原版行为未知，参照实现
+/// 选择丢弃）⇒ 这里同样不猜，跳过。
+#[derive(Debug, Clone, Copy)]
+struct RemapInitCfg {
+    in_min: f32,
+    in_max: f32,
+    out_min: [f32; 3],
+    out_max: [f32; 3],
+    /// 0 set/remap、1 add、2 subtract、3 multiply（未知/缺省按 WE 编辑器语义）。
+    op: u8,
+    /// 0 size、1 color。
+    output: u8,
+    cp: usize,
+}
+
+/// `"multiplysize"` 这类编辑器糖：拆出前缀操作与输出目标。
+fn remap_kind(s: &str) -> (u8, u8) {
+    let mut rest = s.trim().to_ascii_lowercase();
+    let mut op = u8::MAX;
+    for (prefix, o) in [
+        ("set", 0u8),
+        ("add", 1),
+        ("subtract", 2),
+        ("multiply", 3),
+        ("fade", 3),
+    ] {
+        if rest.len() > prefix.len() && rest.starts_with(prefix) {
+            rest = rest[prefix.len()..].to_string();
+            op = o;
+            break;
+        }
+    }
+    let output = match rest.as_str() {
+        "size" | "particlesize" => 0,
+        "color" | "particlecolor" | "coloropacity" => 1,
+        _ => u8::MAX,
+    };
+    (op, output)
+}
+
+#[inline]
+fn remap_op_apply(op: u8, current: f32, mapped: f32) -> f32 {
+    match op {
+        1 => current + mapped,
+        2 => current - mapped,
+        3 => current * mapped,
+        _ => mapped,
+    }
 }
 
 /// `maintaindistancetocontrolpoint`：把粒子约束在以控制点为球心、半径 `distance` 的球面上。
@@ -3506,6 +3577,7 @@ impl ParticleSystem {
         let mut rot = [0.0, 0.0, 0.0];
         let mut ang_vel = [0.0, 0.0, 0.0];
         let mut position_offset = 0.0;
+        let mut remap_init: Option<RemapInitCfg> = None;
         for ini in &self.preset.initializer {
             match ini.name.as_str() {
                 // 以前漏了这个 ⇒ alpha 落到默认 1.0。`Fog 1` 声明 0.15~0.2，
@@ -3747,6 +3819,38 @@ impl ParticleSystem {
                 "positionoffsetrandom" => {
                     position_offset = ini.distance.unwrap_or(0.0);
                 }
+                // `remapinitialvalue`：见 `RemapInitCfg`。
+                "remapinitialvalue" if new_ops_on() => {
+                    let out_s = ini.output.as_deref().unwrap_or("");
+                    let (prefix_op, out_kind) = remap_kind(out_s);
+                    if out_kind != u8::MAX {
+                        let explicit_op =
+                            ini.operation.as_deref().map(|s| s.trim().to_ascii_lowercase());
+                        let op = match explicit_op.as_deref() {
+                            Some("set") | Some("remap") => 0,
+                            Some("add") => 1,
+                            Some("subtract") => 2,
+                            Some("multiply") | Some("fade") => 3,
+                            Some("") | None => {
+                                if prefix_op != u8::MAX {
+                                    prefix_op
+                                } else {
+                                    0
+                                }
+                            }
+                            _ => 3,
+                        };
+                        remap_init = Some(RemapInitCfg {
+                            in_min: ini.inputrangemin.unwrap_or(0.0),
+                            in_max: ini.inputrangemax.unwrap_or(100.0),
+                            out_min: vec3_of(&ini.outputrangemin, [0.0, 0.0, 0.0]),
+                            out_max: vec3_of(&ini.outputrangemax, [1.0, 1.0, 1.0]),
+                            op,
+                            output: out_kind,
+                            cp: cp_index(ini.inputcontrolpoint0),
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -3916,6 +4020,29 @@ impl ParticleSystem {
             pos[0] += off[0];
             pos[1] += off[1];
             pos[2] += off[2];
+        }
+        // `remapinitialvalue`：用最终出生位置到控制点的距离重映射 size/color。
+        if let Some(ri) = remap_init {
+            let cp = self.cp[ri.cp];
+            let dist = len3([pos[0] - cp[0], pos[1] - cp[1], pos[2] - cp[2]]);
+            let t = if ri.in_max > ri.in_min {
+                ((dist - ri.in_min) / (ri.in_max - ri.in_min)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            match ri.output {
+                0 => {
+                    let mapped = ri.out_min[0] + (ri.out_max[0] - ri.out_min[0]) * t;
+                    size = remap_op_apply(ri.op, size, mapped);
+                }
+                1 => {
+                    for i in 0..3 {
+                        let mapped = ri.out_min[i] + (ri.out_max[i] - ri.out_min[i]) * t;
+                        color[i] = remap_op_apply(ri.op, color[i], mapped);
+                    }
+                }
+                _ => {}
+            }
         }
         let (freq, phase) = match self.osc {
             Some((fmin, fmax, _, _, _)) => (
@@ -6219,6 +6346,37 @@ mod tests {
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
         );
+    }
+
+    /// `remapinitialvalue`：按到控制点的距离把初始颜色/大小映射到输出区间。
+    #[test]
+    fn remapinitialvalue_maps_distance_to_color() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10},
+                           {"name":"remapinitialvalue","input":"distancetocontrolpoint",
+                            "inputcontrolpoint0":1,"inputrangemax":300,"operation":"remap",
+                            "output":"color","outputrangemin":"0 0 1","outputrangemax":"1 0 0"}],
+            "controlpoint":[{"id":0,"offset":"0 0 0"},{"id":1,"offset":"200 0 0"}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        let c = ps.particles[0].color;
+        // dist=200 / 300 ⇒ t=2/3 ⇒ (2/3, 0, 1/3)。
+        assert!((c[0] - 2.0 / 3.0).abs() < 1e-3, "red 应≈2/3，实际 {c:?}");
+        assert!(c[1].abs() < 1e-6);
+        assert!((c[2] - 1.0 / 3.0).abs() < 1e-3, "blue 应≈1/3，实际 {c:?}");
     }
 
     /// `colorlist`：从 `colors` 调色板里取色，0..255 写法自动归一化。

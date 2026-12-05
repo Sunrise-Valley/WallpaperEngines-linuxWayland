@@ -22,6 +22,9 @@
   缺省值按 Windows 构造函数（0..1 / 6 档 / sat 0.5..1 / val 0.5..1）。
 * **`colorlist`**：从作者 `colors` 调色板随机取色（支持 `"r g b"` 与三元数组，
   0..255 写法自动归一化）。
+* **`remapinitialvalue`**：按出生位置到控制点的距离，经 input/output 区间映射成
+  初始 size 或 color（operation 支持 set/remap/add/subtract/multiply）；没有
+  `output` 时与参照实现一致地跳过。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 
