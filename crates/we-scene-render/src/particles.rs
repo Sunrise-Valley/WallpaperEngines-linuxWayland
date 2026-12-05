@@ -767,6 +767,9 @@ pub struct Init {
     /// `leaves5.json` 的 `3`）⇒ 必须宽容解析成数字，声明成字符串会让整份预设解析失败。
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub offset: f32,
+    /// `positionoffsetrandom` 的最大抖动距离（缺省 0 ⇒ 不抖动）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub distance: Option<f32>,
     // ── `turbulentvelocityrandom` 的其余字段（此前**整组都没有** ⇒ 初速恒 0）
     // `turbulentvelocityrandom` 那一臂的长注释）──
     /// 方向基：`forward` = "噪声锥"的中心方向，默认 **`0 1 0`（向上）**
@@ -1578,6 +1581,16 @@ pub struct BoidsStats {
     /// 本帧的实际阈值（打印出来才能确认打印的"邻居数"是按哪个半径算的）。
     pub neighbour_threshold: f32,
     pub separation_threshold: f32,
+}
+
+/// `positionoffsetrandom`（初始化器）：给出生点加一个极小的随机抖动。
+/// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:258-287` ——
+/// `r = distance × 0.02 × cbrt(rand)`，方向取单位球面上的随机点；若场景声明了至少
+/// 两个控制点，把沿 CP0→CP1 的分量投影掉（只留垂直于连线的锯齿）。lightning 预设
+/// 用它给电弧加自然抖动（`distance 100` ⇒ 最大 ~2 单位）。
+#[derive(Debug, Clone, Copy)]
+struct PositionOffsetCfg {
+    distance: f32,
 }
 
 /// `maintaindistancetocontrolpoint`：把粒子约束在以控制点为球心、半径 `distance` 的球面上。
@@ -3451,6 +3464,7 @@ impl ParticleSystem {
         // （`ParticleParser.cpp:311` 的 `Target::Velocity` 分支）。
         let mut rot = [0.0, 0.0, 0.0];
         let mut ang_vel = [0.0, 0.0, 0.0];
+        let mut position_offset = 0.0;
         for ini in &self.preset.initializer {
             match ini.name.as_str() {
                 // 以前漏了这个 ⇒ alpha 落到默认 1.0。`Fog 1` 声明 0.15~0.2，
@@ -3633,6 +3647,10 @@ impl ParticleSystem {
                         self.rng.range(a[2], b[2]),
                     ];
                 }
+                // `positionoffsetrandom`：出生点的极小随机抖动（见 `PositionOffsetCfg`）。
+                "positionoffsetrandom" => {
+                    position_offset = ini.distance.unwrap_or(0.0);
+                }
                 _ => {}
             }
         }
@@ -3774,6 +3792,34 @@ impl ParticleSystem {
                 vel[1] += rot[1];
                 vel[2] += rot[2];
             }
+        }
+        // `positionoffsetrandom`：在出生点上加一个极小的随机偏移；有 ≥2 个控制点时
+        // 投影掉沿 CP0→CP1 的分量，只留垂直抖动（闪电的锯齿）。
+        if position_offset > 0.0 {
+            let r = position_offset * 0.02 * self.rng.f().cbrt();
+            let z = self.rng.range(-1.0, 1.0);
+            let phi = self.rng.range(0.0, std::f32::consts::TAU);
+            let rxy = (1.0 - z * z).max(0.0).sqrt();
+            let mut off = [rxy * phi.cos() * r, rxy * phi.sin() * r, z * r];
+            if self.cp.len() >= 2 {
+                let line = [
+                    self.cp[1][0] - self.cp[0][0],
+                    self.cp[1][1] - self.cp[0][1],
+                    self.cp[1][2] - self.cp[0][2],
+                ];
+                let len2 = dot3(line, line);
+                if len2 > 1e-10 {
+                    let inv = 1.0 / len2.sqrt();
+                    let dir = [line[0] * inv, line[1] * inv, line[2] * inv];
+                    let d = dot3(off, dir);
+                    off[0] -= dir[0] * d;
+                    off[1] -= dir[1] * d;
+                    off[2] -= dir[2] * d;
+                }
+            }
+            pos[0] += off[0];
+            pos[1] += off[1];
+            pos[2] += off[2];
         }
         let (freq, phase) = match self.osc {
             Some((fmin, fmax, _, _, _)) => (
@@ -6077,6 +6123,34 @@ mod tests {
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
         );
+    }
+
+    /// `positionoffsetrandom`：抖动上限 `distance×0.02`，且沿 CP0→CP1 的分量被投影掉。
+    #[test]
+    fn positionoffsetrandom_is_perpendicular_to_control_point_line() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10},
+                           {"name":"positionoffsetrandom","distance":100,"scale":0,"timescale":10}],
+            "controlpoint":[{"id":0,"offset":"0 0 0"},{"id":1,"offset":"200 0 0"}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        let p = &ps.particles[0];
+        assert!(p.pos[0].abs() < 1e-3, "沿 CP 线方向的分量应被投影掉，实际 {}", p.pos[0]);
+        let r = (p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]).sqrt();
+        assert!(r <= 2.0001, "抖动上限 distance×0.02=2，实际 {r}");
     }
 
     /// `maintaindistancebetweencontrolpoints`：把沿 CP0→CP1 的投影夹在线段内。

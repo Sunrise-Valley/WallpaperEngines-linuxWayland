@@ -16,6 +16,8 @@
   的球面上；`variablestrength=0` 硬贴面，`>0` 为径向弹簧力。
 * **`maintaindistancebetweencontrolpoints`**：把粒子沿 CP0→CP1 的投影夹在线段内，
   垂直偏移（闪电的锯齿）保留。
+* **`positionoffsetrandom`**：出生点加 `distance×0.02` 以内的随机抖动，并把沿
+  CP0→CP1 的分量投影掉（lightning 电弧的自然锯齿）。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 
