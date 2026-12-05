@@ -745,6 +745,22 @@ pub struct Init {
     /// 环上均匀分布的槽位数（WE 里可以是小数，如 3.02 / 2.2；OWE 用 `count` 当除数）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub count: Option<f32>,
+    // ── `mapsequencebetweencontrolpoints`（把粒子按序号摆在 CP0→CP1 之间）──
+    /// 位域：bit1（值 2）在实测数据里等价于镜像往返。
+    #[serde(default, deserialize_with = "de_f32_lenient")]
+    pub flags: f32,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub controlpointstart: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub controlpointend: Option<f32>,
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    pub limitbehavior: String,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub arcamount: Option<f32>,
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    pub arcdirection: String,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub sizereductionamount: Option<f32>,
     /// 环绕角度的区间（比例，默认 `0 1` ⇒ 一整圈）。
     #[serde(default, deserialize_with = "de_string_lenient")]
     pub bounds: String,
@@ -1650,6 +1666,23 @@ pub struct BoidsStats {
     pub separation_threshold: f32,
 }
 
+/// `mapsequencebetweencontrolpoints`（初始化器）：按序号把粒子摆在 CP0→CP1 之间，
+/// 可选抛物弧、镜像往返和沿绳尺寸衰减。依据：wallpaper-scene-renderer
+/// `WPParticleParser.cpp:383-476` + `WPMapSequenceParse.hpp`
+/// （count 缺省 1、cp 0/1、`limitbehavior=="mirror"` 或 flags 位 2 为镜像、
+/// `arcamount` 以弦长×4t(1-t) 沿 `arcdirection`（缺省屏幕垂线）鼓起、
+/// `sizereductionamount` 让尾端缩到 1-amount；粒子的速度被清零）。
+#[derive(Debug, Clone, Copy)]
+struct MapSeqBetweenCfg {
+    count: u32,
+    cp_start: usize,
+    cp_end: usize,
+    mirror: bool,
+    arc_amount: f32,
+    arc_dir: [f32; 3],
+    size_reduction: f32,
+}
+
 /// `positionoffsetrandom`（初始化器）：给出生点加一个极小的随机抖动。
 /// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:258-287` ——
 /// `r = distance × 0.02 × cbrt(rand)`，方向取单位球面上的随机点；若场景声明了至少
@@ -2143,6 +2176,8 @@ pub struct ParticleSystem {
     osc_size: Option<[f32; 6]>,
     /// `mapsequencearoundcontrolpoint`（初始化器）。
     mapseq: Option<MapSeqCfg>,
+    /// `mapsequencebetweencontrolpoints`（初始化器）。
+    mapseq_between: Option<MapSeqBetweenCfg>,
     /// `mapsequencearoundcontrolpoint` 的**跨粒子序号**（OWE/linux-WE 都是"每 spawn 一次 +1"）。
     seq_index: i32,
     /// `turbulentvelocityrandom` 的**噪声场采样点**（OWE `TurbulentVelocityRandomProgram::position`，
@@ -2203,6 +2238,7 @@ impl ParticleSystem {
         let mut maintain_cp: Vec<MaintainDistanceCfg> = Vec::new();
         let mut maintain_between = false;
         let mut mapseq: Option<MapSeqCfg> = None;
+        let mut mapseq_between: Option<MapSeqBetweenCfg> = None;
         let mut init_audio = AudioCfg::default();
         let mut turb_audio = AudioCfg::default();
         // 本次：各算子的 blend-in/out（见 [`Blend`]）
@@ -2507,6 +2543,21 @@ impl ParticleSystem {
         }
         // `mapsequencearoundcontrolpoint`（初始化器）—— 取第一个出现的。
         for ini in &preset.initializer {
+            if ini.name == "mapsequencebetweencontrolpoints" && new_ops_on() {
+                let count = ini.count.unwrap_or(1.0).max(1.0) as u32;
+                if count > 1 {
+                    mapseq_between = Some(MapSeqBetweenCfg {
+                        count,
+                        cp_start: cp_index(ini.controlpointstart),
+                        cp_end: cp_index(ini.controlpointend),
+                        mirror: ini.limitbehavior.eq_ignore_ascii_case("mirror")
+                            || (ini.flags as i64 & 2) != 0,
+                        arc_amount: ini.arcamount.unwrap_or(0.0),
+                        arc_dir: v3(&ini.arcdirection, [0.0, 0.0, 0.0]),
+                        size_reduction: ini.sizereductionamount.unwrap_or(0.0),
+                    });
+                }
+            }
             if ini.name == "mapsequencearoundcontrolpoint" && new_ops_on() {
                 mapseq = Some(MapSeqCfg {
                     cp: cp_index(ini.controlpoint),
@@ -2690,6 +2741,7 @@ impl ParticleSystem {
             maintain_between,
             osc_size,
             mapseq,
+            mapseq_between,
             seq_index: 0,
             tvr_pos: [0.0, 0.0, 0.0],
             emit_audio,
@@ -4152,6 +4204,63 @@ impl ParticleSystem {
                 vel[1] += rot[1];
                 vel[2] += rot[2];
             }
+        }
+        // `mapsequencebetweencontrolpoints`：按序号把粒子摆在 CP0→CP1 之间（含抛物弧、
+        // 镜像往返、尺寸衰减与相干噪声）；速度清零（WE 是"摆放"不是"发射"）。
+        if let Some(ms) = self.mapseq_between {
+            let seq = self.seq_index.max(0) as u32;
+            self.seq_index = self.seq_index.wrapping_add(1);
+            let period = if ms.mirror {
+                2 * (ms.count - 1)
+            } else {
+                ms.count
+            };
+            let pos_idx = seq % period;
+            let idx = if ms.mirror && pos_idx >= ms.count {
+                period - pos_idx
+            } else {
+                pos_idx
+            };
+            let t = idx as f32 / (ms.count - 1) as f32;
+            let cp0 = self.cp[ms.cp_start];
+            let cp1 = self.cp[ms.cp_end];
+            let line = [cp1[0] - cp0[0], cp1[1] - cp0[1], cp1[2] - cp0[2]];
+            let line_len = len3(line);
+            let mut path = [cp0[0] + line[0] * t, cp0[1] + line[1] * t, cp0[2] + line[2] * t];
+            let mut arc = ms.arc_dir;
+            if len3(arc) < 1e-6 {
+                arc = [-line[1], line[0], 0.0];
+            }
+            if len3(arc) < 1e-6 {
+                arc = [0.0, 0.0, 1.0];
+            }
+            let al = len3(arc);
+            arc = [arc[0] / al, arc[1] / al, arc[2] / al];
+            if ms.arc_amount.abs() > 1e-6 {
+                let k = ms.arc_amount * 4.0 * t * (1.0 - t) * line_len;
+                path[0] += arc[0] * k;
+                path[1] += arc[1] * k;
+                path[2] += arc[2] * k;
+            }
+            if ms.size_reduction > 1e-6 {
+                size *= (1.0 - ms.size_reduction * t).max(0.0);
+            }
+            // 与 WSR 相同的三阶正弦叠加；幅度 = 弦长×15%，两端用 sin(πt) 收口。
+            let mut perp = [-line[1], line[0], 0.0];
+            if len3(perp) < 1e-6 {
+                perp = [0.0, 0.0, 1.0];
+            }
+            let pl = len3(perp);
+            perp = [perp[0] / pl, perp[1] / pl, perp[2] / pl];
+            let noise = (t * 2.5 * std::f32::consts::PI).sin() * 0.55
+                + (t * 5.7 * std::f32::consts::PI).sin() * 0.30
+                + (t * 11.3 * std::f32::consts::PI).sin() * 0.15;
+            let amp = line_len * 0.15 * (t * std::f32::consts::PI).sin();
+            path[0] += perp[0] * noise * amp;
+            path[1] += perp[1] * noise * amp;
+            path[2] += perp[2] * noise * amp;
+            pos = path;
+            vel = [0.0, 0.0, 0.0];
         }
         // `positionoffsetrandom`：在出生点上加一个极小的随机偏移；有 ≥2 个控制点时
         // 投影掉沿 CP0→CP1 的分量，只留垂直抖动（闪电的锯齿）。
@@ -6506,6 +6615,40 @@ mod tests {
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
         );
+    }
+
+    /// `mapsequencebetweencontrolpoints`：粒子按序号均匀摆在 CP0→CP1 之间，速度清零。
+    #[test]
+    fn mapsequencebetween_places_particles_along_the_line() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":30}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10},
+                           {"name":"velocityrandom","min":"0 10 0","max":"0 10 0"},
+                           {"name":"mapsequencebetweencontrolpoints","count":8,
+                            "controlpointstart":0,"controlpointend":1}],
+            "controlpoint":[{"id":0,"offset":"0 0 0"},{"id":1,"offset":"210 0 0"}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":8
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            8,
+        );
+        for i in 0..8 {
+            ps.update(1.0 / 30.0);
+            assert_eq!(ps.particles.len(), i + 1);
+        }
+        for (i, p) in ps.particles.iter().enumerate() {
+            let want = i as f32 * 30.0;
+            assert!((p.pos[0] - want).abs() < 1e-3, "第 {i} 颗应在 x={want}，实际 {}", p.pos[0]);
+            assert_eq!(p.vel, [0.0, 0.0, 0.0], "mapsequence 后速度应清零");
+        }
     }
 
     /// `collisionsphere`：推出球面并按 slide 去掉法向速度。
