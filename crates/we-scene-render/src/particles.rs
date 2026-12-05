@@ -7,7 +7,7 @@
 //! * initializer：`lifetimerandom` / `sizerandom` / `colorrandom` / `alpharandom` / `velocityrandom` /
 //! `turbulentvelocityrandom` / `rotationrandom` / `angularvelocityrandom`
 //!
-//! * operator：`movement`（gravity + drag）/ `alphafade` / `sizechange` / `colorchange` /
+//! * operator：`movement`（gravity + drag）/ `alphafade` / **`alphachange`** / `sizechange` / `colorchange` /
 //! `oscillateposition` / `oscillatealpha` / `turbulence`（Perlin curl noise）/ `angularmovement` /
 //! **`oscillatesize`** / **`vortex`（含 `vortex_v2`）** / **`controlpointattract`** /
 //! **`boids`** / **`collisionquad`**
@@ -1732,6 +1732,21 @@ const MAX_SUBSTEP: f32 = 1.0 / 30.0;
 /// 子步判定的相对容差（见 `update` 里的说明：1/30 的墙钟差值会多出 1 ulp）。
 const SUBSTEP_EPS: f32 = 1e-4;
 
+/// Alpha 算子（`alphafade` / `alphachange`）。
+///
+/// 两者都按 preset 里的声明顺序执行，并且**每个算子都把 alpha 从出生 alpha 重新算一次**
+/// （linux-WE `CParticle.cpp`：`p.alpha = p.initial.alpha × multiplier`；Windows 的
+/// alpha 算子同样写 `initial.alpha × fadeValue(...)`）⇒ 多个 alpha 算子时是"最后一个
+/// 生效"，不是逐个累乘。`starttime`/`endtime` 与 `fadeintime`/`fadeouttime` 都是
+/// **归一化寿命位置**（0..1）。
+#[derive(Debug, Clone, Copy)]
+enum AlphaOp {
+    /// `alphafade`：`fadeintime` = 淡入结束处，`fadeouttime` = 淡出开始处。
+    Fade { fadein: f32, fadeout: f32 },
+    /// `alphachange`：`(starttime, endtime, startvalue, endvalue)`。
+    Change { st: f32, en: f32, sv: f32, ev: f32 },
+}
+
 pub struct ParticleSystem {
     pub preset: ParticlePreset,
     pub particles: Vec<Particle>,
@@ -1815,11 +1830,8 @@ pub struct ParticleSystem {
     rng: Rng,
     gravity: [f32; 3],
     drag: f32,
-    /// 是否声明了 `alphafade` 算子。必须与"两个阈值都是 0"区分开：归一化口径下
-    /// `fadeouttime=0` 是**从出生淡到死亡**，而没有该算子时不能淡出。
-    fade: bool,
-    fadein: f32,
-    fadeout: f32,
+    /// `alphafade` / `alphachange` 算子序列（见 [`AlphaOp`]），按 preset 里的声明顺序执行。
+    alpha_ops: Vec<AlphaOp>,
     /// `sizechange` / `colorchange` 算子：`(starttime, endtime, startvalue, endvalue)`
     /// （时间都是**寿命比例** 0..1，与 WE 一致；同区间后一个算子覆盖前一个）。
     size_ops: Vec<(f32, f32, f32, f32)>,
@@ -1934,9 +1946,7 @@ impl ParticleSystem {
     ) -> Self {
         let mut gravity = [0.0, 0.0, 0.0];
         let mut drag = 0.0;
-        let mut fade = false;
-        let mut fadein = 0.0;
-        let mut fadeout = 0.0;
+        let mut alpha_ops: Vec<AlphaOp> = Vec::new();
         let mut osc = None;
         let mut osc_alpha: Option<[f32; 6]> = None;
         let mut turb: Option<(f32, f32, f32, f32, [f32; 3])> = None;
@@ -1973,9 +1983,22 @@ impl ParticleSystem {
                     //   `fadeouttime` ⇒ 旧代码让它整段寿命不透明、末尾突然消失；
                     //   Gaze 的 glow（fadein 0.5、缺 fadeout）则反过来整段几乎不透明。
                     let d = if alpha_default_on() { 0.5 } else { 0.0 };
-                    fade = true;
-                    fadein = op.fadeintime.unwrap_or(d);
-                    fadeout = op.fadeouttime.unwrap_or(d);
+                    alpha_ops.push(AlphaOp::Fade {
+                        fadein: op.fadeintime.unwrap_or(d),
+                        fadeout: op.fadeouttime.unwrap_or(d),
+                    });
+                }
+                // `alphachange`：与 sizechange 同一套 `(starttime..endtime)` 寿命比例，
+                // 但作用在 alpha 上（`p.alpha = p.initial.alpha × multiplier`，linux-WE
+                // `createAlphaChangeOperator`）。Windows 2.8.42 的构造函数与 sizechange
+                // 共用同一个默认注入函数 FUN_1401bcfe0 ⇒ 缺省 startvalue=1 / endvalue=0 /
+                // starttime=0 / endtime=1。
+                "alphachange" if !legacy() => {
+                    let st = op.starttime.unwrap_or(0.0);
+                    let en = op.endtime.unwrap_or(1.0);
+                    let sv = op.startvalue.as_ref().map(|v| num_of(v, 1.0)).unwrap_or(1.0);
+                    let ev = op.endvalue.as_ref().map(|v| num_of(v, 0.0)).unwrap_or(0.0);
+                    alpha_ops.push(AlphaOp::Change { st, en, sv, ev });
                 }
                 // WE 的 sizechange：`p.size = p.initial.size × multiplier`（参照 CParticle.cpp:1160）
                 "sizechange" => {
@@ -1999,11 +2022,14 @@ impl ParticleSystem {
                         .as_ref()
                         .map(|v| vec3_of(v, [1.0, 1.0, 1.0]))
                         .unwrap_or([1.0, 1.0, 1.0]);
+                    // ★ 缺省 `endvalue = "0 0 0"`：Windows 2.8.42 的 colorchange 默认注入函数
+                    //   FUN_1401bd2a0 缺 `endvalue` 时写入 "0 0 0"（startvalue 才是 "1 1 1"）。
+                    //   旧实现两边都用白 ⇒ 只写 startvalue 的 colorchange 不会把粒子压黑。
                     let ev = op
                         .endvalue
                         .as_ref()
-                        .map(|v| vec3_of(v, [1.0, 1.0, 1.0]))
-                        .unwrap_or([1.0, 1.0, 1.0]);
+                        .map(|v| vec3_of(v, [0.0, 0.0, 0.0]))
+                        .unwrap_or([0.0, 0.0, 0.0]);
                     color_ops.push((st, en, sv, ev));
                 }
                 // 位移振荡：我们的简化实现（幅度取 scalemin/scalemax 的中点、sin 驱动）。
@@ -2331,9 +2357,7 @@ impl ParticleSystem {
             rng,
             gravity,
             drag,
-            fade,
-            fadein,
-            fadeout,
+            alpha_ops,
             osc,
             osc_alpha,
             turb,
@@ -3238,18 +3262,21 @@ impl ParticleSystem {
                 // 12 片全不透明的大白雾就是这么糊满屏的（用户报的第 4 条）。
                 "alpharandom" => {
                     // Gaze `emberglow_small`：0.1~0.2 exponent 2 ⇒ 偏向 0.1 端。
+                    // 缺省区间来自 Windows 2.8.42 的构造函数 FUN_1401baa10：min 0.05、
+                    // max 1.0、exponent 1.0（旧实现缺省 1.0~1.0 ⇒ 漏写 min/max 时恒为 1）。
                     alpha0 = rand_exp(
                         &mut self.rng,
-                        v2f(&ini.min, [1.0, 1.0])[0],
+                        v2f(&ini.min, [0.05, 0.05])[0],
                         v2f(&ini.max, [1.0, 1.0])[0],
                         ini.exponent,
                     )
                 }
                 "lifetimerandom" => {
+                    // Windows 构造函数 FUN_1401b9c40：min 0.0、max 1.0、exponent 1.0。
                     life = rand_exp(
                         &mut self.rng,
-                        v2f(&ini.min, [1.0, 1.0])[0],
-                        v2f(&ini.max, [10.0, 10.0])[0],
+                        v2f(&ini.min, [0.0, 0.0])[0],
+                        v2f(&ini.max, [1.0, 1.0])[0],
                         ini.exponent,
                     )
                 }
@@ -3257,17 +3284,22 @@ impl ParticleSystem {
                 // 两份独立实现（linux-wallpaperengine / open-wallpaper-engine）+ WE 官方顶点 shader
                 // 三方一致 ⇒ 屏幕全宽 = `sizerandom × sizeOverride ÷ 2`。
                 "sizerandom" => {
+                    // 缺省区间来自 Windows 2.8.42 的构造函数 FUN_1401b9e70：2D 场景
+                    // min 0.001 / max 1.0，3D 场景 5.0 / 50.0（exponent 1.0）。
+                    // 本渲染器目前只走 2D 场景 ⇒ 用 0.001..1.0（旧实现是 10..50）。
                     let s = rand_exp(
                         &mut self.rng,
-                        v2f(&ini.min, [10.0, 10.0])[0],
-                        v2f(&ini.max, [50.0, 50.0])[0],
+                        v2f(&ini.min, [0.001, 0.001])[0],
+                        v2f(&ini.max, [1.0, 1.0])[0],
                         ini.exponent,
                     );
                     size = if self.half_size { s / 2.0 } else { s };
                 }
                 "colorrandom" => {
-                    // WE 的 colorrandom 是 0..255，得归一化
-                    let a = v3j(&ini.min, [255.0, 255.0, 255.0]);
+                    // WE 的 colorrandom 是 0..255，得归一化。缺省区间来自 Windows
+                    // 2.8.42 的 colorrandom 构造函数：min "0 0 0"、max "255 255 255"
+                    // （旧实现 min 也用白 ⇒ 漏写 min 时粒子恒为白色）。
+                    let a = v3j(&ini.min, [0.0, 0.0, 0.0]);
                     let b = v3j(&ini.max, [255.0, 255.0, 255.0]);
                     color = [
                         self.rng.range(a[0], b[0]) / 255.0,
@@ -3619,28 +3651,48 @@ impl ParticleSystem {
         let norm_fade = std::env::var("WE_PARTICLE_ALPHA_NORM").ok().as_deref() != Some("0");
         for p in &self.particles {
             let t = p.age / p.life;
-            // alphafade：淡入 + 淡出（起点用出生 alpha，不再是写死的 1.0）
+            // alpha 算子按声明顺序执行；每个算子都从出生 alpha 重算（WE / linux-WE：
+            // `p.alpha = p.initial.alpha × multiplier`），不是逐个累乘 ⇒ 多个算子时
+            // 最后一个生效。
             let mut a = p.alpha0;
-            if norm_fade && self.fade {
-                let age01 = t.clamp(0.0, 1.0);
-                // 参照实现是 **if / else if**（OWE、linux-WE 都是先判淡入、否则再判
-                // 淡出）⇒ 两个窗口重叠时以淡入为准，不能两边乘。
-                // fadeintime = 淡入结束的 age01（之前从 0 线性升到 1）。
-                if self.fadein > 0.0 && age01 <= self.fadein {
-                    a *= (age01 / self.fadein).clamp(0.0, 1.0);
-                // fadeouttime = 淡出开始的 age01（之后从 1 线性降到 0）；
-                // `>= 1` 表示不淡出（Gaze ember 的 `fadeouttime: 1`）。
-                } else if self.fadeout < 1.0 - 1e-6 && age01 > self.fadeout {
-                    a *= ((1.0 - age01) / (1.0 - self.fadeout)).clamp(0.0, 1.0);
-                }
-            } else if self.fade {
-                // 旧口径（秒）：`WE_PARTICLE_ALPHA_NORM=0` 逐字节复现。
-                if self.fadein > 0.0 {
-                    a *= (p.age / self.fadein).clamp(0.0, 1.0);
-                }
-                if self.fadeout > 0.0 {
-                    a *= ((p.life - p.age) / self.fadeout).clamp(0.0, 1.0);
-                }
+            for op in &self.alpha_ops {
+                let factor = match *op {
+                    AlphaOp::Fade { fadein, fadeout } => {
+                        if norm_fade {
+                            let age01 = t.clamp(0.0, 1.0);
+                            // 参照实现是 **if / else if**（OWE、linux-WE 都是先判淡入、
+                            // 否则再判淡出）⇒ 两个窗口重叠时以淡入为准，不能两边乘。
+                            if fadein > 0.0 && age01 <= fadein {
+                                (age01 / fadein).clamp(0.0, 1.0)
+                            } else if fadeout < 1.0 - 1e-6 && age01 > fadeout {
+                                ((1.0 - age01) / (1.0 - fadeout)).clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            }
+                        } else {
+                            // 旧口径（秒）：`WE_PARTICLE_ALPHA_NORM=0` 逐字节复现。
+                            let mut f = 1.0;
+                            if fadein > 0.0 {
+                                f *= (p.age / fadein).clamp(0.0, 1.0);
+                            }
+                            if fadeout > 0.0 {
+                                f *= ((p.life - p.age) / fadeout).clamp(0.0, 1.0);
+                            }
+                            f
+                        }
+                    }
+                    // `alphachange`：与 sizechange 同一个 fadeValue 公式，只是乘在 alpha 上。
+                    AlphaOp::Change { st, en, sv, ev } => {
+                        if en > st {
+                            sv + (ev - sv) * ((t - st) / (en - st)).clamp(0.0, 1.0)
+                        } else if t >= en {
+                            ev
+                        } else {
+                            sv
+                        }
+                    }
+                };
+                a = p.alpha0 * factor;
             }
             a *= self.alpha;
             // oscillatealpha：乘在**上面那一串（alphafade 之后的 alpha）**上
@@ -5745,6 +5797,91 @@ mod tests {
         assert!((one - 1.0).abs() < 1e-3, "fadeouttime=1 ⇒ alpha 应=1（不淡出），实际 {one}");
         let zero = alpha_at(r#","fadeouttime":0"#);
         assert!((zero - 1.0 / 12.0).abs() < 1e-3, "fadeouttime=0 ⇒ alpha 应≈1/12，实际 {zero}");
+    }
+
+    /// `alphachange`：Windows 2.8.42 与 sizechange 共用默认注入函数 FUN_1401bcfe0
+    /// （startvalue=1 / endvalue=0 / starttime=0 / endtime=1），并在寿命比例上线性插值后
+    /// **替换**出生 alpha（linux-WE `createAlphaChangeOperator` 同：`p.initial.alpha × multiplier`）。
+    #[test]
+    fn alphachange_uses_start_end_values_and_defaults() {
+        let preset = |extra: &str| -> ParticlePreset {
+            serde_json::from_str(&format!(
+                r#"{{
+                "emitter":[{{"name":"sphererandom","distancemax":0,"rate":60}}],
+                "initializer":[{{"name":"lifetimerandom","min":4,"max":4}}],
+                "operator":[{{"name":"alphachange"{extra}}}],
+                "renderer":[{{"name":"sprite"}}],
+                "maxcount":1
+            }}"#
+            ))
+            .unwrap()
+        };
+        let alpha_at = |extra: &str, age: f32| -> f32 {
+            let mut ps = ParticleSystem::new(
+                preset(extra),
+                [0.0, 0.0, 0.0],
+                [1.0, 1.0],
+                &InstanceOverride::default(),
+                1,
+            );
+            ps.update(1.0 / 30.0);
+            assert_eq!(ps.particles.len(), 1);
+            ps.particles[0].age = age;
+            ps.particles[0].life = 4.0;
+            let mut v = Vec::new();
+            ps.build(&mut v);
+            v[0][16]
+        };
+        // 缺省 1 → 0，整个寿命线性。终点 alpha=0 会被 build 的 `a <= 0.001` 跳过，
+        // 所以在 97.5% 寿命处验证（=0.025）。
+        assert!((alpha_at("", 0.0) - 1.0).abs() < 1e-3);
+        assert!((alpha_at("", 2.0) - 0.5).abs() < 1e-3);
+        assert!((alpha_at("", 3.9) - 0.025).abs() < 1e-3);
+        // 显式窗口 [0.1, 0.3] 里 t=0.2 ⇒ 0.2..0.8 的中点 0.5。
+        let a = alpha_at(
+            r#","starttime":0.1,"endtime":0.3,"startvalue":0.2,"endvalue":0.8"#,
+            0.8,
+        );
+        assert!((a - 0.5).abs() < 1e-3, "t=0.2 ⇒ 0.5，实际 {a}");
+    }
+
+    /// Windows 2.8.42 的 random initializer 缺省区间（从构造函数反编译得到）：
+    /// lifetimerandom 0..1、alpharandom 0.05..1、sizerandom 2D 0.001..1（exponent 都是 1）。
+    #[test]
+    fn random_initializer_defaults_match_windows() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom"},{"name":"alpharandom"},{"name":"sizerandom"}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        let p = &ps.particles[0];
+        assert!(
+            (0.0..=1.0).contains(&p.life),
+            "lifetimerandom 缺省 0..1，实际 {}",
+            p.life
+        );
+        assert!(
+            (0.05..=1.0).contains(&p.alpha0),
+            "alpharandom 缺省 0.05..1，实际 {}",
+            p.alpha0
+        );
+        assert!(
+            p.size <= 0.5,
+            "sizerandom 缺省 0.001..1（÷2），实际 {}",
+            p.size
+        );
     }
 
     /// `exponent` 必须真正参与单值随机：`t = rand^exponent` 再 lerp。

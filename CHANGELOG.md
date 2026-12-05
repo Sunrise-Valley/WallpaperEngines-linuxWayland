@@ -6,6 +6,30 @@
 
 ## [Unreleased]
 
+### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
+
+用 REA 7 + Ghidra 12.2 反编译官方 `wallpaper64.exe`（2.8.42），直接核对 scene/particle
+解析构造函数里的缺省值与语义：
+
+* `alphafade` 的缺省 `fadeintime`/`fadeouttime` 都是 **0.5**（构造函数
+  `FUN_1401bce50`）——与我们的实现一致。
+* `sizechange` 的缺省 `startvalue=1 / endvalue=0 / starttime=0 / endtime=1`
+  （`FUN_1401bcfe0`）——一致。
+* `colorchange` 的缺省 `endvalue` 是 **"0 0 0"**（`FUN_1401bd2a0`；只有 `startvalue`
+  是 "1 1 1"）。旧实现两边都用白 ⇒ 只写 `startvalue` 的 colorchange 不会把粒子压黑。
+  已修正。
+* `colorrandom` 的缺省 `min` 是 **"0 0 0"**、`max` 是 "255 255 255"；旧实现 min 也用白
+  ⇒ 漏写 `min` 时粒子恒为白色。已修正。
+* 随机初始化器的缺省区间（同一批构造函数）：`alpharandom` 0.05..1、
+  `lifetimerandom` 0..1、`sizerandom`（2D）0.001..1（3D 为 5..50）、`rotationrandom`
+  0..2π、`angularvelocityrandom` 0 0 ±5，`exponent` 都是 1。前三项的旧缺省
+  （1..1 / 1..10 / 10..50）已按 2D 口径修正；后两项本来一致。
+* `alphachange` 与 `sizechange` 共用同一套 start/end 语义和缺省，作用在 alpha 上
+  （`p.alpha = p.initial.alpha × fadeValue(...)`）。此前完全没实现（官方资产里有 10 个
+  预设用到），现已补上；alpha 算子按 preset 声明顺序执行，每个算子都从出生 alpha
+  重算，多个算子时最后一个生效。
+* Ice 在相同场景时刻的离线渲染逐字节不变（278 个渲染器测试全过）。
+
 ## [0.3.1] - 2026-12-05
 
 ### Fixed — 架构/健壮性（2026-12-05）
