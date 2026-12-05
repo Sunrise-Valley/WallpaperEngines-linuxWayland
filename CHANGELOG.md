@@ -31,6 +31,10 @@
 * **作者内容健壮性**（都改为 `Err`/降级，不再 abort 或挂起内核）：截断 PNG 的越界
   panic、MDLS 父链成环、MDLS 声明长度超过文件、视差父链成环、帧表达式深递归、boa
   脚本死循环、LZ4 声明解压大小、资源名绝对路径 / `..` 越界读取。
+* **粒子颜色**：默认取色口径不再丢掉 `colorrandom`。Gaze（1195626192）的 Ember/Glow
+  颜色只写在 `colorrandom` 里，旧默认会回落到纯白；现在出生色 = `colorrandom` ×
+  继承链 tint（只有对象/preset/材质显式写了颜色才乘）—— 与 OWE/linux-wallpaperengine
+  的 `ColorRandomProgram` 一致，橙/暖色粒子和发射器光晕恢复。
 * **UI**：搜索不再每敲一个字就全量扫盘；`entry_dir` 优先用扫描时记下的目录，
   详情/设置页每次 view 不再重读 `library_dirs` 并 stat 所有 Steam 根。
 * **commit 线程启动失败**不再让状态永远停在 `Requested`（否则每帧都被当成"交帧未回"）。
@@ -50,7 +54,10 @@ longer busy-spins when no frame is available; malformed/author-controlled packag
 (truncated PNG, MDLS parent cycles/lengths, parallax cycles, deep frame expressions,
 runaway JS loops, LZ4 declared sizes, absolute/`..` asset paths) now fails soft instead
 of aborting or hanging the kernel; the UI no longer rescans the library on every
-keystroke or re-reads library roots on every view.
+keystroke or re-reads library roots on every view. Particle birth colors again use
+`colorrandom` (the default chain had dropped it, turning Gaze's embers/glow white);
+the object/preset/material color chain is now a multiplier applied only when a layer
+explicitly sets a color.
 
 ## [0.3.0] - 2026-12-04
 
