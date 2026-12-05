@@ -57,7 +57,8 @@ pub fn lost(reason: impl std::fmt::Display) -> ! {
     eprintln!(
         "[显示连接断开] {reason} => 退出 {EXIT_CODE}（合成器/EGL 不可用；systemd Restart=on-failure 会重拉）"
     );
-    std::process::exit(EXIT_CODE)
+    // 同看门狗：可能发生在 `we-commit` 仍卡在 `eglSwapBuffers` 时 ⇒ 只能 `_exit`。
+    crate::commit_guard::exit_now(EXIT_CODE)
 }
 
 /// Install the panic hook: khronos-egl panics become one line + exit(75);
@@ -77,7 +78,7 @@ pub fn install_panic_hook() {
                 msg,
                 EXIT_CODE
             );
-            std::process::exit(EXIT_CODE);
+            crate::commit_guard::exit_now(EXIT_CODE);
         }
         default(info);
     }));

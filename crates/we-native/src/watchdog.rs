@@ -330,7 +330,12 @@ pub fn spawn() {
                                 let _ = write!(e, "{}", dump_all_threads("开火现场"));
                             }
                             let _ = e.flush();
-                            std::process::exit(EXIT_CODE);
+                            // ⚠ 必须用 `_exit`，不能 `std::process::exit`：后者会跑
+                            // atexit（Mesa/LLVM 在 `eglSwapBuffers` 还卡着时拆状态 ⇒
+                            // `commit_guard` 实测过 1/12 SIGSEGV）。看门狗开火时正是
+                            // "交帧线程卡在 swap 里"这个场景 ⇒ 用 `process::exit` 可能
+                            // 让本该自愈的重启变成段错误/挂住。
+                            crate::commit_guard::exit_now(EXIT_CODE);
                         }
                     }
                     Verdict::Tolerate(late) => {

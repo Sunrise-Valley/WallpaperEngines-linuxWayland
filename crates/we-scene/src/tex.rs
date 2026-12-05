@@ -108,10 +108,13 @@ fn png_dims(b: &[u8]) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
-/// PNG 结尾（IEND 之后含 4 字节 CRC）
+/// PNG 结尾（IEND 之后含 4 字节 CRC）。
+///
+/// ⚠ 必须校验 `i + 8 <= b.len()`：截断的 PNG 里 `IEND` 可能落在最后 1..7 字节，
+/// 旧实现直接返回越界下标，调用点 `blob[..end]` 会 panic（内核 `panic=abort`）。
 fn png_end(b: &[u8]) -> Option<usize> {
     let i = find(b, b"IEND")?;
-    Some(i + 8)
+    i.checked_add(8).filter(|&end| end <= b.len())
 }
 
 // ── 小工具：按小端顺序读 ────────────────────────────────────────────────────
@@ -528,6 +531,13 @@ fn decode_standard(data: &[u8]) -> Option<Decoded> {
     if src_size <= 0 || w <= 0 || h <= 0 || decompressed < 0 {
         return None;
     }
+    // `decompressed` 直接来自文件头。不设上限 ⇒ 一个 30 字节的头就能要求 2GB 分配，
+    // 再叠 LZ4 的 RLE 放大（offset=1 可 ~255:1）。512MB 足够覆盖真实贴图；
+    // 坏/恶意文件在这里返回 None（上层按"这张贴图解不出"处理，不 abort 内核）。
+    const MAX_DECOMPRESSED: u64 = 512 * 1024 * 1024;
+    if lz4 && decompressed as u64 > MAX_DECOMPRESSED {
+        return None;
+    }
     let raw = r.take(src_size as usize)?;
     let bytes = if lz4 {
         lz4_decompress(raw, decompressed as usize)?
@@ -834,5 +844,18 @@ mod tests {
         // 不是 TEXV 头 ⇒ 说不清（调用方必须保持旧行为）
         assert_eq!(flags(b"not a tex file at all"), None);
         assert_eq!(repeat_wrap(&[]), None);
+    }
+
+    /// 截断的 PNG（`IEND` 落在最后 4 字节、缺 CRC）不能 panic：旧 `png_end` 返回
+    /// `len+4`，调用点 `blob[..end]` 越界（内核 panic=abort）。
+    #[test]
+    fn truncated_png_iend_is_rejected_not_panicking() {
+        let mut data = b"TEXV0005".to_vec();
+        data.extend_from_slice(&[0u8; 20]);
+        data.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        data.extend_from_slice(&[0u8; 20]); // 假 IHDR 区域
+        data.extend_from_slice(b"IEND"); // 没有 4 字节 CRC
+        // 只要不 panic 就行；解析成功/失败都是合法降级。
+        let _ = decode(&data);
     }
 }

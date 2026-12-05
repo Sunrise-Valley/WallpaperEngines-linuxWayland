@@ -481,9 +481,19 @@ pub fn unsupported_reason(wp_type: &str) -> Option<String> {
 }
 
 /// 这条壁纸在磁盘上的内容目录。
-/// 用 `external_id`（= 目录名）在**全部本地库根目录**里找（`~/Templates` 之类的用户
-/// 目录优先，Steam 工坊目录只是可选的额外来源）；否则退回 daemon 给的 `resource`。
+///
+/// **先看扫描时记下的 `resource`**（本地扫描写的就是实际目录）——它是一次 `is_dir`，
+/// 而 `resolve_id` 每次都要重读 `library_dirs` 并 stat 所有 Steam 根。详情/设置页的
+/// `current_fps` 每个 view 都会走这里，旧顺序等于每帧做一轮磁盘 I/O。
+/// `resource` 不是目录（视频/图片文件、或壁纸被移动过）时才按 `external_id`
+/// （= 目录名）在全部本地库根目录里重找；再不行退回文件的父目录。
 pub fn entry_dir(entry: &proto::WallpaperEntry) -> Option<PathBuf> {
+    if !entry.resource.is_empty() {
+        let p = PathBuf::from(&entry.resource);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
     if !entry.external_id.is_empty()
         && let Some(d) = crate::wp::library::resolve_id(&entry.external_id)
     {
@@ -492,12 +502,9 @@ pub fn entry_dir(entry: &proto::WallpaperEntry) -> Option<PathBuf> {
     if entry.resource.is_empty() {
         return None;
     }
-    let p = PathBuf::from(&entry.resource);
-    if p.is_dir() {
-        Some(p)
-    } else {
-        p.parent().map(|x| x.to_path_buf())
-    }
+    PathBuf::from(&entry.resource)
+        .parent()
+        .map(|x| x.to_path_buf())
 }
 
 /// 在目录里找内核能播的东西（有界递归）。

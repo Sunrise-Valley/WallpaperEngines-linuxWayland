@@ -100,13 +100,17 @@ pub fn resolve_font(assets: &Path, name: &str) -> Option<PathBuf> {
         }
         return None;
     }
-    // 壁纸目录 → WE assets
+    // 壁纸目录 → WE assets。作者给的字体名不可信：绝对路径 / `..` 越界不查。
     let mut cands: Vec<PathBuf> = Vec::new();
-    cands.push(assets.join(name));
-    cands.push(assets.join("fonts").join(name));
+    if crate::safe_asset_rel(name).is_some() {
+        cands.push(assets.join(name));
+        cands.push(assets.join("fonts").join(name));
+    }
     // 有些包把字体放在 `fonts/` 下但场景里写的是裸文件名
-    if let Some(fname) = Path::new(name).file_name() {
-        cands.push(assets.join("fonts").join(fname));
+    if let Some(fname) = Path::new(name).file_name().and_then(|f| f.to_str()) {
+        if crate::safe_asset_rel(fname).is_some() {
+            cands.push(assets.join("fonts").join(fname));
+        }
     }
     if let Some(p) = cands.into_iter().find(|p| p.exists()) {
         return Some(p);
@@ -240,14 +244,26 @@ pub fn clock_shim() -> Option<String> {
     Some(clock_shim_at(secs))
 }
 
+/// 建一个**带资源上限**的 boa 上下文：作者脚本是不可信输入。
+///
+/// boa 0.20 的默认 `loop_iteration_limit` 是 `u64::MAX`（无上限），而文本脚本在
+/// 建场景时**无条件执行** —— 一个 `while(true){}` 就能把内核主循环永久卡在场景构建里
+/// （看门狗 30 s 后退出重启，重启后又跑同一段脚本）。1000 万次迭代足够覆盖正常的
+/// 时钟/日期/音频响应脚本；死循环会变成 `Err`，渲染器退回初始文本。
+pub(crate) fn limited_context() -> boa_engine::Context {
+    let mut ctx = boa_engine::Context::default();
+    ctx.runtime_limits_mut().set_loop_iteration_limit(10_000_000);
+    ctx
+}
+
 /// 跑 WE 的文本脚本，返回要显示的字符串。
 ///
 /// `initial` 是脚本收到并应返回的初始值（WE 里就是上一帧的文本）；
 /// `time_secs` 只用于日志/调试（脚本里的 `new Date` 用真实时间，和 WE 一致）。
 pub fn eval_script(script: &str, initial: &str) -> Result<String, String> {
-    use boa_engine::{Context, Source};
+    use boa_engine::Source;
 
-    let mut ctx = Context::default();
+    let mut ctx = limited_context();
     let prelude = script_properties_shim();
     ctx.eval(Source::from_bytes(prelude))
         .map_err(|e| format!("垫片执行失败：{e}"))?;
@@ -984,6 +1000,13 @@ pub fn rasterize_legacy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 作者脚本的循环必须有上限：boa 0.20 默认是 `u64::MAX`（死循环会把内核卡在构建里）。
+    #[test]
+    fn limited_context_caps_script_loops() {
+        let ctx = limited_context();
+        assert_eq!(ctx.runtime_limits().loop_iteration_limit(), 10_000_000);
+    }
 
     #[test]
     fn static_value_handles_both_shapes() {

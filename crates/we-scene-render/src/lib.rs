@@ -583,9 +583,14 @@ fn perf_mask_dedupe_on() -> bool {
     *ON.get_or_init(|| env_flag("WE_PERF_MASK_DEDUPE", false))
 }
 
+/// `WE_PERF_SCISSOR`（默认**关**）：把每一趟剪到目标 RT 的内容包围盒。
+///
+/// ⚠ 以前默认开，但包围盒只在第 1 帧后探一次 ⇒ 之后才移动/长大的内容（粒子、动画层、
+/// 慢速淡入）会被永久剪掉；而且 scissor 是粘的，插序粒子/光斑会继承上一趟的矩形。
+/// 默认关与 ARCHITECTURE.md 的口径一致；需要省带宽时显式 `WE_PERF_SCISSOR=1`。
 fn perf_scissor_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| env_flag("WE_PERF_SCISSOR", true))
+    *ON.get_or_init(|| env_flag("WE_PERF_SCISSOR", false))
 }
 
 /// `WE_PERF_SCISSOR_PP`（默认**关**）：在「逐 RT 内容包围盒」之上再加一层**逐趟**包围盒。
@@ -1497,7 +1502,10 @@ fn anim_layer_kept(l: &we_scene::scene::AnimationLayer) -> bool {
 
 /// 一个对象的 `animationlayers` → puppet 姿态层（与 `build` 里建网格时**同一套过滤/取值**；
 /// 挂接锚点要用它才能跟着父 puppet 的动画走）。
-fn pose_layers_of(obj: &we_scene::scene::Object) -> Vec<mdl::PoseLayer> {
+fn pose_layers_of(
+    obj: &we_scene::scene::Object,
+    anim_start: &std::collections::HashMap<(i64, i64), (f32, f32)>,
+) -> Vec<mdl::PoseLayer> {
     if std::env::var("WE_ANIM_POSE").ok().as_deref() == Some("0") {
         return Vec::new();
     }
@@ -1509,7 +1517,7 @@ fn pose_layers_of(obj: &we_scene::scene::Object) -> Vec<mdl::PoseLayer> {
             additive: l.is_additive(),
             blend: layer_blend(l) * blend_scale(),
             rate: l.rate(),
-            start: anim_start_of(obj.id, l.animation),
+            start: anim_start.get(&(obj.id, l.animation)).copied().unwrap_or((0.0, 0.0)),
         })
         .collect()
 }
@@ -1547,22 +1555,11 @@ fn pose_layers_of(obj: &we_scene::scene::Object) -> Vec<mdl::PoseLayer> {
 // （`frameCount*0.8`、`0.5+frameCount*0.3` 都行；`frameCount*frameCount` 报不支持）；
 // 3. `End`（= MDLA 的 `length`）与 `fps` 由模型数据给 ⇒ 换成起始播放位置（见 `mdl::PoseLayer::start`）。
 // 开关：`WE_ANIM_STARTPHASE=0` ⇒ 整表为空 = **逐字节回旧行为**（全部从 0 帧）。
-static ANIM_START: std::sync::OnceLock<std::collections::HashMap<(i64, i64), (f32, f32)>> =
-    std::sync::OnceLock::new();
-
+// ⚠ 这张表**必须是每次 `build` 的局部数据**，不能是进程级 static：内核换壁纸时新建
+// 渲染器但进程不变，static/OnceLock 会让第二个场景永远沿用第一个场景的起始相位
+// （对象 id / 动画 id 在小整数上跨场景重复很常见 ⇒ 用错系数，puppet 从错误相位起步）。
 fn anim_startphase_on() -> bool {
     env_flag("WE_ANIM_STARTPHASE", true)
-}
-
-/// `(对象 id, 动画 id)` → `setFrame` 帧表达式；没脚本 / 解析不出 ⇒ `(0,0)`（= 0 帧）。
-fn anim_start_of(obj_id: i64, anim_id: i64) -> (f32, f32) {
-    if !anim_startphase_on() {
-        return (0.0, 0.0);
-    }
-    ANIM_START
-        .get()
-        .and_then(|m| m.get(&(obj_id, anim_id)).copied())
-        .unwrap_or((0.0, 0.0))
 }
 
 /// 线性式 `(a, b)` = `a·frameCount + b`。
@@ -1575,7 +1572,11 @@ fn eval_frame_expr(s: &str, props: &serde_json::Value) -> Option<Lin> {
         b: &'a [u8],
         i: usize,
         props: &'a serde_json::Value,
+        /// 递归深度（括号 / 一元负号）。作者脚本是 JSON 里的不可信字符串：
+        /// 10 万个嵌套括号会把这里的手写递归解析器直接栈溢出。64 层远超正常写法。
+        depth: usize,
     }
+    const MAX_DEPTH: usize = 64;
     impl<'a> P<'a> {
         fn ws(&mut self) {
             while self.i < self.b.len() && (self.b[self.i] as char).is_whitespace() {
@@ -1634,8 +1635,13 @@ fn eval_frame_expr(s: &str, props: &serde_json::Value) -> Option<Lin> {
         /// unary := ('-')? atom
         fn unary(&mut self) -> Option<Lin> {
             if self.peek()? == b'-' {
+                if self.depth >= MAX_DEPTH {
+                    return None;
+                }
+                self.depth += 1;
                 self.i += 1;
                 let v = self.unary()?;
+                self.depth -= 1;
                 return Some((-v.0, -v.1));
             }
             self.atom()
@@ -1644,12 +1650,17 @@ fn eval_frame_expr(s: &str, props: &serde_json::Value) -> Option<Lin> {
         fn atom(&mut self) -> Option<Lin> {
             let c = self.peek()?;
             if c == b'(' {
+                if self.depth >= MAX_DEPTH {
+                    return None;
+                }
+                self.depth += 1;
                 self.i += 1;
                 let v = self.expr()?;
                 if self.peek()? != b')' {
                     return None;
                 }
                 self.i += 1;
+                self.depth -= 1;
                 return Some(v);
             }
             if c.is_ascii_digit() || c == b'.' {
@@ -1692,6 +1703,7 @@ fn eval_frame_expr(s: &str, props: &serde_json::Value) -> Option<Lin> {
         b: s.as_bytes(),
         i: 0,
         props,
+        depth: 0,
     };
     let v = p.expr()?;
     p.ws();
@@ -1735,14 +1747,17 @@ fn parse_set_frame(script: &str, props: &serde_json::Value) -> Option<Lin> {
     None
 }
 
-/// 解析 scene.json 原文，建"每条动画层的起始帧"表并装进 [`ANIM_START`]。
-fn install_anim_start(json: &[u8]) -> usize {
+/// 解析 scene.json 原文，建"每条动画层的起始帧"表。**返回给本次 build 用**（不是全局）。
+fn parse_anim_start(json: &[u8]) -> std::collections::HashMap<(i64, i64), (f32, f32)> {
     let mut map = std::collections::HashMap::new();
+    if !anim_startphase_on() {
+        return map;
+    }
     let Ok(j) = serde_json::from_slice::<serde_json::Value>(json) else {
-        return 0;
+        return map;
     };
     let Some(objs) = j.get("objects").and_then(|o| o.as_array()) else {
-        return 0;
+        return map;
     };
     for obj in objs {
         let Some(oid) = obj.get("id").and_then(|v| v.as_i64()) else {
@@ -1770,9 +1785,7 @@ fn install_anim_start(json: &[u8]) -> usize {
             }
         }
     }
-    let n = map.len();
-    let _ = ANIM_START.set(map);
-    n
+    map
 }
 
 /// **诊断开关（默认 1.0 = 行为不变）**：统一缩放 puppet 加法层的 `blend`
@@ -3562,6 +3575,33 @@ fn scan_text_color_bindings(scene_bytes: &[u8]) -> HashMap<String, i64> {
     out
 }
 
+/// 场景 JSON 里的资源名 → **安全的相对路径**。
+///
+/// `Path::join` 遇到绝对路径会**丢掉 base**（`assets.join("/dev/zero") == "/dev/zero"`），
+/// 而 `..` 可以一路走到壁纸目录外。作者资源名只应该是
+/// `models/util/x.json` / `materials/y.tex` 这种包内相对路径 ⇒ 绝对路径、根、`..`
+/// 一律拒绝（返回 `None`，调用方按"资源读不到"降级，而不是读系统文件/无限分配）。
+pub(crate) fn safe_asset_rel(rel: &str) -> Option<&str> {
+    use std::path::Component;
+    let p = std::path::Path::new(rel);
+    if p.is_absolute() {
+        return None;
+    }
+    for c in p.components() {
+        match c {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir | Component::ParentDir => return None,
+        }
+    }
+    Some(rel)
+}
+
+/// `safe_asset_rel` + 读文件；越界/不存在都返回 `None`。
+pub(crate) fn safe_asset_read(assets: &std::path::Path, rel: &str) -> Option<Vec<u8>> {
+    let rel = safe_asset_rel(rel)?;
+    std::fs::read(assets.join(rel)).ok()
+}
+
 pub struct SceneRenderer {
     gl: gl_ctx::Gl,
     rts: Vec<gl_ctx::Rt>,
@@ -3662,6 +3702,23 @@ pub struct SceneRenderer {
     fx_slot_flip: bool,
     /// 特效链开关（省电档关掉 ⇒ 只画底图那一刻、不画粒子）
     effects_on: bool,
+    /// 省电档（`effects=none`）仍然必须绘制的趟下标：底图、链收尾、bloom、present。
+    /// 其余趟（特效链、遮罩烘焙、发布口）在省电档跳过。
+    /// **为什么不能只用 `passes.len().min(1)`**：场景 RT 默认开时底图趟的目标是
+    /// `scene_rt`，唯一的 `target: None` 是最后的 present 趟 —— 只跑第 0 趟等于
+    /// 只往离屏缓冲画、永远不上屏（屏幕只剩清屏色）。
+    fx_off_keep: std::collections::HashSet<usize>,
+    /// 省电档下这些趟**第 0 个贴图单元**要换成这个源：链收尾趟原本读链尾 RT，
+    /// 省电档跳过链后它必须改成读本层的底图 `comp`（否则读到一张没画过的空 RT）。
+    fx_off_src: std::collections::HashMap<usize, Src>,
+    /// 场景时钟 = `clock_offset + wall * time_scale`。
+    /// **为什么不每帧 delta 累加**：1× 时 `offset=0` ⇒ `g_Time` 逐位等于墙钟，
+    /// 不会因浮点累加漂移；变速/暂停只重定 `offset`，场景时刻保持连续。
+    clock_offset: f32,
+    /// 上一帧生效的倍率（倍率变化的那一帧要重定 `offset`）。
+    last_time_scale: f32,
+    /// 是否已经历过第一次 `set_time`（第一次直接 `scene = wall * scale`）。
+    clock_started: bool,
     /// 逐 RT 的**上报尺寸**（`WE_PERF_RES_SCALE` 的降采样 RT 用逻辑尺寸上报）。
     rt_report: Vec<Option<(u32, u32)>>,
     /// 逐 RT 的**内容包围盒**（GL 像素坐标，y 从底；`WE_PERF_SCISSOR`）。
@@ -4124,7 +4181,9 @@ impl SceneRenderer {
             HashMap::new()
         };
         // 动画起始相位表（`animationlayers[].visible` 的 `setFrame` 脚本；`WE_ANIM_STARTPHASE=0` 关）
-        let n_start = install_anim_start(scene_bytes);
+        // ⚠ 局部变量、随本次 build 生命周期存在：换场景重建渲染器时不会沿用上一个场景的表。
+        let anim_start = parse_anim_start(scene_bytes);
+        let n_start = anim_start.len();
         if std::env::var_os("WE_DEBUG_ANIMPHASE").is_some() {
             eprintln!("[动画相位] 从 scene.json 解析出 {n_start} 条起始帧");
         }
@@ -4252,6 +4311,11 @@ impl SceneRenderer {
             particle_systems: Vec::new(),
             proj_mvp: proj.transposed().column_major(),
             effects_on: true,
+            fx_off_keep: std::collections::HashSet::new(),
+            fx_off_src: std::collections::HashMap::new(),
+            clock_offset: 0.0,
+            last_time_scale: time_scale(),
+            clock_started: false,
             rt_report: Vec::new(),
             rt_bbox: Vec::new(),
             bbox_jobs: Vec::new(),
@@ -4333,7 +4397,16 @@ impl SceneRenderer {
             light_ambient,
             light_skylight,
         };
-        r.build(&pkg, &pkg_bytes, &assets, &scene, proj, scene_w, scene_h)?;
+        r.build(
+            &pkg,
+            &pkg_bytes,
+            &assets,
+            &scene,
+            &anim_start,
+            proj,
+            scene_w,
+            scene_h,
+        )?;
         if r.passes.is_empty() {
             return Err("没有可渲染的图层（贴图可能是不支持的格式）".into());
         }
@@ -4742,12 +4815,15 @@ impl SceneRenderer {
         pkg_bytes: &[u8],
         assets: &Path,
         scene: &we_scene::scene::SceneDoc,
+        anim_start: &std::collections::HashMap<(i64, i64), (f32, f32)>,
         proj: Mat4,
         scene_w: f32,
         scene_h: f32,
     ) -> Result<(), String> {
         let (out_w, out_h) = (self.gl.w, self.gl.h);
         self.alpha_off.clear();
+        self.fx_off_keep.clear();
+        self.fx_off_src.clear();
         self.fuse_tpl.clear();
         self.fuse_skip.clear();
         // K1：BLENDMODE 的"屏幕拷贝"趟表也每次 build 重算（与 alpha_off 同构）。
@@ -5300,7 +5376,8 @@ impl SceneRenderer {
             if let Some(b) = pkg.get(pkg_bytes, rel) {
                 return Some(b.to_vec());
             }
-            std::fs::read(assets.join(rel)).ok()
+            // 绝对路径 / `..` 越界一律不读（作者 JSON 不可信）。
+            safe_asset_read(assets, rel)
         };
 
         // **每个对象开始时的"趟数"** —— 粒子要按对象次序插进趟序列里
@@ -5481,7 +5558,7 @@ impl SceneRenderer {
                         if let Some(b) = pkg.get(pkg_bytes, rel) {
                             return Some(b.to_vec());
                         }
-                        std::fs::read(assets.join(rel)).ok()
+                        safe_asset_read(assets, rel)
                     };
                     // ⚠ WE 的**内置模型/材质**（`models/util/*.json`、`materials/util/*.json` …）**不在壁纸
                     // 包里**，只在官方 assets 目录里。以前这里只在 pkg 里找 ⇒ 内置层全部解析失败 ⇒ 其中最
@@ -5610,7 +5687,10 @@ impl SceneRenderer {
                                             rate: l.rate(),
                                             // `visible` 字段脚本里的 `setFrame(...)`
                                             // ⇒ 起始相位（win 的 80%/70%）。`WE_ANIM_STARTPHASE=0` 关。
-                                            start: anim_start_of(obj.id, l.animation),
+                                            start: anim_start
+                                                .get(&(obj.id, l.animation))
+                                                .copied()
+                                                .unwrap_or((0.0, 0.0)),
                                         })
                                         .collect()
                                 };
@@ -6390,7 +6470,7 @@ impl SceneRenderer {
                             we_scene::json::from_slice(&read_bytes(image)?).ok()?;
                         let ppath = mj.get("puppet").and_then(|p| p.as_str())?;
                         let bytes = read_bytes(ppath)?;
-                        let mesh = mdl::parse_with_layers(&bytes, &pose_layers_of(pobj), 0.0).ok()?;
+                        let mesh = mdl::parse_with_layers(&bytes, &pose_layers_of(pobj, &anim_start), 0.0).ok()?;
                         let pose = mesh.pose?;
                         let atts = mdl::parse_attachments(&bytes).ok()?;
                         if atts.is_empty() {
@@ -6728,7 +6808,16 @@ impl SceneRenderer {
                     par_root.and_then(|o| o.disable_propagation).unwrap_or(false),
                 )];
                 let mut cur = par_root.and_then(|o| o.parent);
+                // 父链必须防环：`parent` 成环（对象的 parent 指回自己/祖先）时旧实现
+                // 会无限循环 + Vec 无限增长（挂起主循环）。visited + 深度上限双保险。
+                let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+                if let Some(r) = par_root {
+                    seen.insert(r.id);
+                }
                 while let Some(pid) = cur {
+                    if seen.len() >= 64 || !seen.insert(pid) {
+                        break;
+                    }
                     let Some(po) = by_id.get(&pid) else { break };
                     chain_depths.push((po.parallax_depth.clone(), po.disable_propagation.unwrap_or(false)));
                     cur = po.parent;
@@ -7390,6 +7479,8 @@ impl SceneRenderer {
                     // 网格图层的时间动画（每帧按 t 重算装配顶点并重传）
                     mesh_anim: mesh_anim_h.take(),
                 });
+                // 省电档也必须画这一趟（底图）；链收尾会把它的结果搬进场景。
+                self.fx_off_keep.insert(self.passes.len() - 1);
                 // 相机视差：这一趟就是"把层放进场景"的那一趟（合成/透传层除外 —— 那类层的
                 // 语义是整屏 1:1 采样，位移由 `composelayer` 自己的几何决定）。
                 if let Some(pi) = par_info {
@@ -7430,6 +7521,8 @@ impl SceneRenderer {
                         blend,
                         mesh_anim: None,
                     });
+                    // 被引用层的“发布 → 场景”搬运趟：没有特效链也得上屏。
+                    self.fx_off_keep.insert(self.passes.len() - 1);
                 }
                 continue;
             }
@@ -8312,6 +8405,8 @@ impl SceneRenderer {
                 // 逐帧装配改由**收尾合成趟**承担（见下方 composite）。
                 mesh_anim: if self.cur_mesh_uvspace { None } else { mesh_anim_h.take() },
             });
+            // 省电档保留这一层的底图趟（目标 = comp）；链收尾会把它搬进场景。
+            self.fx_off_keep.insert(self.passes.len() - 1);
             // 遮罩烘焙趟必须用**这一趟的 MVP**（同一几何变换 ⇒ 遮罩跟着网格走）。
             if self.cur_mask_warp_src.is_some() {
                 self.cur_mask_warp_mvp = self.passes.last().map(|p| p.mvp);
@@ -10602,9 +10697,13 @@ impl SceneRenderer {
                     eprintln!("[fuse] 层{} blit 趟 #{} 读 {prev:?}", obj.id, self.passes.len());
                 }
                 self.alpha_off.insert(self.passes.len());
+            // 省电档：跳过特效链后，链尾 RT 是一张没画过的空缓冲 ⇒ 这趟必须改读本层底图
+            // `comp`（底图趟刚写过它）。目标本身就是 `comp` 的“不可见链接层”不保留：
+            // comp → comp 会变成自反馈，而 comp 里已经是底图，不需要再搬一次。
+            let tail_target = off_rt.or(self.scene_rt);
             self.passes.push(Pass {
                 layer: blit,
-                target: off_rt.or(self.scene_rt),
+                target: tail_target,
                 units: vec![(0, prev)],
                 scalars: vec![],
                 // 图层空间下这一趟就是参照的**收尾趟 "Screen" 几何**：用对象的场景几何
@@ -10616,6 +10715,10 @@ impl SceneRenderer {
                 // uv-空间方案：**逐帧装配在这里**（底图遈只画静态展开图）
                 mesh_anim: if mesh_comp.is_some() { mesh_anim_h.take() } else { None },
             });
+            if tail_target != Some(comp) {
+                self.fx_off_keep.insert(self.passes.len() - 1);
+                self.fx_off_src.insert(self.passes.len() - 1, Src::Rt(comp));
+            }
             // 相机视差：图层空间下**收尾趟**才是"把层放进场景"（链内趟都跑在缓冲空间里）。
             if let (Some(pi), true) = (par_info, layer_space) {
                 self.parallax_passes.insert(self.passes.len() - 1, pi);
@@ -11456,6 +11559,8 @@ impl SceneRenderer {
                         self.pending_present = Some(pp);
                     } else {
                         self.passes.push(pp);
+                        // present 是省电档唯一通往屏幕的趟，必须保留。
+                        self.fx_off_keep.insert(self.passes.len() - 1);
                     }
                 }
             }
@@ -11730,10 +11835,10 @@ impl SceneRenderer {
         name: &str,
     ) -> i32 {
         // assets 旁边有同名 PNG ⇒ 上传的是 PNG（已是 RGBA8888），没有通道格式语义。
-        if assets
-            .join("materials")
-            .join(format!("{name}.png"))
-            .is_file()
+        let png_rel = format!("materials/{name}.png");
+        if safe_asset_rel(&png_rel)
+            .map(|r| assets.join(r).is_file())
+            .unwrap_or(false)
         {
             return 0;
         }
@@ -11743,8 +11848,7 @@ impl SceneRenderer {
             .or_else(|| pkg.find_suffix(&format!("{name}.tex")));
         let hdr = match pkg_entry {
             Some(e) => pkg.slice(pkg_bytes, e).and_then(Self::we_tex_format_code),
-            None => std::fs::read(assets.join("materials").join(format!("{name}.tex")))
-                .ok()
+            None => safe_asset_read(assets, &format!("materials/{name}.tex"))
                 .and_then(|b| Self::we_tex_format_code(&b)),
         };
         if let Some(f) = hdr {
@@ -11904,8 +12008,8 @@ impl SceneRenderer {
     /// （只有粒子 albedo 且 shader 侧不转换时才真；判据见 [`SceneRenderer::particle_tex0_format`]）。
     /// PNG 分支不受影响（PNG 已是 RGBA8888）。
     fn load_resource(&mut self, assets: &Path, name: &str, cpu_fmt: bool) -> Option<Src> {
-        let png = assets.join("materials").join(format!("{name}.png"));
-        if let Ok(bytes) = std::fs::read(&png) {
+        // 作者给的名字不可信：绝对路径 / `..` 越界直接当"没有这张贴图"（见 safe_asset_rel）。
+        if let Some(bytes) = safe_asset_read(assets, &format!("materials/{name}.png")) {
             if let Ok(img) = image::load_from_memory(&bytes) {
                 let mut rgba = cap_texture(img.to_rgba8(), self.tex_cap, name);
                 // 链趟里的打包贴图按数据规则定 V 方向（见 `FxTexVFlip`；RT 槽不走这里）。
@@ -11922,8 +12026,7 @@ impl SceneRenderer {
             }
         }
         // WE 自带 assets 里的 `.tex`（与"包内素材"同一套解码 + 同一套 V 规则）
-        let tex = assets.join("materials").join(format!("{name}.tex"));
-        if let Ok(bytes) = std::fs::read(&tex) {
+        if let Some(bytes) = safe_asset_read(assets, &format!("materials/{name}.tex")) {
             if let Some(mut rgba) = self.tex_to_rgba(name, &bytes) {
                 // 只有"粒子 albedo 且 shader 侧不转换"才在 CPU 侧按 WE `ConvertTexture0Format`
                 // 补通道语义（`cpu_fmt`；遮罩/其它槽传 false）—— 见 `apply_channel_fmt_from_tex`
@@ -12757,6 +12860,8 @@ impl SceneRenderer {
             s.extend(extra);
             s
         };
+        // 省电档：present 趟会读 `_rt_Bloom`，所以 bloom 的三趟必须跟着跑；否则合成读空缓冲。
+        let keep_from = self.passes.len();
         // pass0：降采样到 1/4 + 阈值 + 强度 + 染色
         self.passes.push(Pass {
             layer: l0,
@@ -12794,6 +12899,9 @@ impl SceneRenderer {
             blend: gl_ctx::Blend::Opaque,
             mesh_anim: None,
         });
+        for i in keep_from..self.passes.len() {
+            self.fx_off_keep.insert(i);
+        }
         println!(
             "  [bloom] 场景 {out_w}x{out_h} ⇒ 1/4 {q}x{qh} + 1/8 {e}x{eh}；强度 {:.4} 阈值 {:.4} 染色 {:?}",
             cfg.strength, cfg.threshold, cfg.tint
@@ -14044,12 +14152,13 @@ impl SceneRenderer {
             }
         }
         let sp_passes = ftime::Span::new(&ftime::PASSES);
-        // 省电档：只跑底图那一刻（passes[0] 就是底图，目标=None ✓），特效与粒子都跳过
-        let npasses = if self.effects_on {
-            self.passes.len()
-        } else {
-            self.passes.len().min(1)
-        };
+        // 省电档（effects=none）：**不能**只跑第 0 趟 —— 场景 RT 默认开时底图趟写的是
+        // 离屏 `scene_rt`（target=Some），唯一 target=None 的 present 在趟表末尾 ⇒ 只跑
+        // 第 0 趟等于只画进离屏缓冲、永不上屏（屏幕只剩清屏色）。
+        // 正确做法：按 `fx_off_keep` 挑出「底图 + 链收尾 + bloom + present」，
+        // 跳过特效链/遮罩烘焙/发布口；链收尾的输入换成底图 `comp`（见 `fx_off_src`）。
+        let fx_off = !self.effects_on;
+        let npasses = self.passes.len();
         // 场景级 RT 每帧必须先清。以前逐层直接画屏幕（屏幕每帧被清），换成场景 RT 后
         // 忘了清它 ⇒ 第一层若是半透明（Ice Princess 的 `фон мин`）就会把残留混出来 ⇒ 整幅发软。
         if let Some(sr) = self.scene_rt {
@@ -14588,6 +14697,11 @@ impl SceneRenderer {
 
 
         for (pi, p) in self.passes.iter().take(npasses).enumerate() {
+            if fx_off && !self.fx_off_keep.contains(&pi) {
+                // 省电档：特效链、遮罩烘焙、发布口全部跳过，但帧序号/下标不变
+                // （`fx_scripts`、`parallax_passes`、`alpha_off` 都按原始下标登记）。
+                continue;
+            }
             if bake_skip.contains(&pi) || self.fuse_skip.contains(&pi) {
                 continue;
             }
@@ -14630,7 +14744,13 @@ impl SceneRenderer {
                 }
             }
             units.clear();
-            for (u, s) in &p.units {
+            for (u, s0) in &p.units {
+                // 省电档：链收尾趟原本读链尾 RT；跳过链后那张 RT 是空的 ⇒ 改读底图 `comp`。
+                let s = if fx_off && *u == 0 {
+                    self.fx_off_src.get(&pi).unwrap_or(s0)
+                } else {
+                    s0
+                };
                 let (t, tw, th) = self.src_tex(*s);
                 // 逐贴图尺寸（`WE_TEXRES`，默认开）：RT 报**图层自己的画布**（`rt_logical`），
                 // 贴图报上传尺寸；`.xy`（源）与 `.zw`（采样）今天恒等 —— 差别只在
@@ -14838,6 +14958,10 @@ impl SceneRenderer {
                         continue;
                     }
                     // 目标 = 场景 RT（这批粒子在"场景合成"的中间位置，必须落在同一张缓冲里）
+                    // scissor 是**粘的**：上一趟若把目标剪到它自己的内容包围盒，这里不撤掉
+                    // 就会把粒子剪到一张完全无关的矩形里（粒子缺失/切边）。粒子不属于任何
+                    // 单趟的内容盒 ⇒ 画之前显式关掉。
+                    self.gl.scissor(None);
                     let target = self.scene_rt.map(|k| &self.rts[k]);
                     self.gl
                         .draw_batch(&inst.batch, target, proj_mvp, &pvbuf[i], inst.additive)?;
@@ -14881,6 +15005,8 @@ impl SceneRenderer {
                 if pvbuf[i].is_empty() {
                     continue;
                 }
+                // scissor 可能还停在最后一趟的目标包围盒上（见趟循环）⇒ 粒子画之前关掉。
+                self.gl.scissor(None);
                 let target = final_rt.map(|k| &self.rts[k]);
                 self.gl
                     .draw_batch(&inst.batch, target, proj_mvp, &pvbuf[i], inst.additive)?;
@@ -14891,6 +15017,7 @@ impl SceneRenderer {
                 if pvbuf[i].is_empty() {
                     continue;
                 }
+                self.gl.scissor(None);
                 let target = final_rt.map(|k| &self.rts[k]);
                 self.gl
                     .draw_batch(&inst.batch, target, proj_mvp, &pvbuf[i], inst.additive)?;
@@ -14908,7 +15035,7 @@ impl SceneRenderer {
         // 数据驱动（光源 = 粒子本身，不认对象名）；位置就是粒子位置，所以和火苗
         // 严格同心、跟着动画/摆动一起走。原理与依据见文件上方 `GlowCfg`。
         let sp_glow = ftime::Span::new(&ftime::GLOW);
-        if self.glow.particles {
+        if self.glow.particles && self.effects_on {
             let (radius, pstrength) = (self.glow.radius, self.glow.pstrength);
             let mut gv = std::mem::take(&mut self.glow_verts);
             gv.clear();
@@ -14949,6 +15076,8 @@ impl SceneRenderer {
                 }
             }
             if let Some(batch) = self.glow_batch.as_ref() {
+                // 同上：光斑不属于任何一趟的内容盒，不能继承趟循环留下的 scissor。
+                self.gl.scissor(None);
                 let target = final_rt.map(|i| &self.rts[i]);
                 self.gl.draw_batch(batch, target, proj_mvp, &gv, true)?;
             }
@@ -14957,7 +15086,8 @@ impl SceneRenderer {
 
         // ── Glow（全屏辉光）：读"含粒子的整帧屏幕" ⇒ 大半径暖色模糊 ⇒ 加法叠回屏幕 ──
         // 必须排在粒子**之后**：否则 `copy_screen_into_rt` 抓到的画面里没有火苗。
-        if let Some(src) = self.glow_src {
+        // 省电档（effects=none）把 glow 一起跳过；present 仍会照常执行。
+        if let Some(src) = self.glow_src.filter(|_| self.effects_on) {
             if let Some(rt) = self.rts.get(src) {
                 if glow_pre {
                     // 源 = **场景 RT**（含粒子），不是屏幕 —— glow 必须是场景光，
@@ -14986,6 +15116,7 @@ impl SceneRenderer {
                         time: Some(self.time * fx_time_scale()),
                         blend: p.blend,
                     };
+                    self.gl.scissor(None);
                     self.gl.color_mask(true, true, true, true);
                     if let Err(e) = self.gl.draw_pass(&p.layer, &ctx) {
                         result = Err(format!("glow 趟失败：{e}"));
@@ -15024,6 +15155,8 @@ impl SceneRenderer {
                     let (t, tw, th) = self.src_tex(*s);
                     units.push(gl_ctx::UnitTex::new(*u, t, tw, th));
                 }
+                // scissor 可能还停在某个 glow 趟的矩形上；present 是整屏搬运，必须关掉。
+                self.gl.scissor(None);
                 self.gl.color_mask(true, true, true, true);
                 let r = {
                     let ctx = gl_ctx::DrawCtx {
@@ -15312,7 +15445,19 @@ impl SceneRenderer {
         // 一起按倍率走。音频（独立 `pw-play`/`pw-cat` 子进程）与鼠标
         // （`g_PointerPosition`，即时输入）**不经过这里**，因此不受影响。
         // 默认 1.0 = 原样赋值（与改动前逐字节一致）。
-        let next = advance_scene_time(self.time, self.wall_time, t, time_scale());
+        let scale = time_scale();
+        let (next, off) = scene_clock_step(
+            self.time,
+            self.wall_time,
+            t,
+            scale,
+            self.last_time_scale,
+            self.clock_started,
+            self.clock_offset,
+        );
+        self.clock_offset = off;
+        self.last_time_scale = scale;
+        self.clock_started = true;
         self.wall_time = t;
         self.time_base = next;
         self.t0 = std::time::Instant::now();
@@ -15330,6 +15475,9 @@ impl SceneRenderer {
         self.t0 = std::time::Instant::now();
         self.time = t;
         self.wall_time = t;
+        self.clock_offset = 0.0;
+        self.last_time_scale = time_scale();
+        self.clock_started = true;
         self.fixed_dt = Some(0.0);
     }
 
@@ -15505,6 +15653,11 @@ impl SceneRenderer {
 
     /// 特效链开关：关掉只画底图那一刻（省电档的最大杠杆；粒子也一起停）
     pub fn set_effects(&mut self, on: bool) {
+        if self.effects_on != on {
+            // 省电档第一帧只画底图；静态缓存若在此时给冻结点记了签名，重新开特效后
+            // 那些趟会被 `sig != 0` 永久跳过（层永远透明）。切档就整表作废。
+            self.static_cache = None;
+        }
         self.effects_on = on;
     }
 
@@ -16061,21 +16214,46 @@ pub fn time_scale() -> f32 {
     f32::from_bits(TIME_SCALE.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-/// **纯函数**：把内核喂进来的**墙钟时刻**换算成**场景时刻**（播放速度的唯一落点）。
+/// 墙钟一次跳变超过它 ⇒ 视为暂停/遮挡/长卡顿：场景时钟停在原处，不把整段跳变吞进去。
+/// 正常帧间隔最大 1/15 s ≈ 67 ms（内核帧率下限），0.5 s 留了足够余量。
+pub const CLOCK_REBASE_GAP: f32 = 0.5;
+
+/// **纯函数**：场景时钟走一步。模型是 `scene = offset + wall * scale`，返回
+/// `(新的场景时刻, 新的 offset)`。
 ///
-/// * `scale == 1.0` ⇒ 原样返回 `wall`（默认路径逐字节不变，也不引入任何浮点误差；
-/// CLI 的 `--t` 绝对定位照旧是"给几秒就是几秒"）；
-///
-/// * 否则按**增量**累加：`prev_scene + clamp(wall - prev_wall, 0, 0.25) * scale`。
-/// · 增量夹到 0.25 s 与粒子步长同口径 ⇒ 挡屏睡眠/暂停醒来那一下不会把场景时间
-/// 一口吞掉一大段（乘 3.0 更明显）；
-/// · 累加而不是乘绝对时刻 ⇒ 拖动速度滑杆的那一帧连续，画面不会往回跳。
-pub fn advance_scene_time(prev_scene: f32, prev_wall: f32, wall: f32, scale: f32) -> f32 {
-    if !(scale.is_finite() && scale > 0.0) || (scale - 1.0).abs() < f32::EPSILON {
-        return wall;
+/// * 正常帧：保持 `offset` ⇒ 1× 时 `scene` **逐位等于墙钟**（`offset=0`、乘 1.0 精确），
+///   不逐帧累加 ⇒ 长时间运行也没有浮点漂移；变速时是一条精确的分段线性函数；
+/// * 倍率变化：重定 `offset`，但**本帧仍按新倍率前进一个帧间隔**（拖速度滑杆不冻画面）；
+/// * 墙钟回退，或跳变 > [`CLOCK_REBASE_GAP`]（暂停/遮挡/长卡顿）：场景时刻停在
+///   `prev_scene`，只重定 `offset` ⇒ 恢复后不会一次跳过整个睡眠时长；
+/// * 第一次调用：`offset = 0`、`scene = wall * scale`（保持 `--t` 一类绝对定位的语义）。
+fn scene_clock_step(
+    prev_scene: f32,
+    prev_wall: f32,
+    wall: f32,
+    scale: f32,
+    last_scale: f32,
+    started: bool,
+    offset: f32,
+) -> (f32, f32) {
+    if !(scale.is_finite() && scale > 0.0) {
+        return (prev_scene, offset);
     }
-    let d = (wall - prev_wall).clamp(0.0, 0.25);
-    prev_scene + d * scale
+    if !started {
+        return (wall * scale, 0.0);
+    }
+    let d = wall - prev_wall;
+    if d < 0.0 || d > CLOCK_REBASE_GAP {
+        // 暂停/遮挡/长卡顿：时刻冻结，偏移重定到"当前场景时刻"。
+        let off = prev_scene - wall * scale;
+        return (prev_scene, off);
+    }
+    if (scale - last_scale).abs() > f32::EPSILON {
+        // 倍率变化：连续 + 本帧按新倍率前进（off = prev_scene - prev_wall*scale）。
+        let off = prev_scene - prev_wall * scale;
+        return (off + wall * scale, off);
+    }
+    (offset + wall * scale, offset)
 }
 
 /// 运行时覆盖的取景模式（`255` = 没设过，回落到 `WE_FIT` 环境变量）。
@@ -18264,6 +18442,18 @@ impl SceneRenderer {
 mod setprop_fast_tests {
     use super::*;
 
+    /// 作者资源名不能把读取带出 assets 目录：绝对路径、`..`、根都拒绝。
+    #[test]
+    fn asset_paths_cannot_escape_the_wallpaper_dir() {
+        assert_eq!(safe_asset_rel("models/util/fullscreenlayer.json"), Some("models/util/fullscreenlayer.json"));
+        assert_eq!(safe_asset_rel("./materials/a.tex"), Some("./materials/a.tex"));
+        assert_eq!(safe_asset_rel("/dev/zero"), None);
+        assert_eq!(safe_asset_rel("/etc/passwd"), None);
+        assert_eq!(safe_asset_rel("../../secret"), None);
+        assert_eq!(safe_asset_rel("materials/../../secret"), None);
+        assert_eq!(safe_asset_rel("C:\\Windows\\x"), Some("C:\\Windows\\x")); // Unix 上只是文件名
+    }
+
     fn style<'a>(halign: &'a str, color: [f32; 3]) -> crate::text::TextStyle<'a> {
         crate::text::TextStyle {
             font_px: 64.0,
@@ -18371,35 +18561,53 @@ mod setprop_fast_tests {
         assert!(!setprop_fast_on() || std::env::var("WE_SETPROP_FAST").is_ok());
     }
 
-    /// 播放速度：默认 1.0 时**必须逐位**等于原墙钟（默认路径不许有任何浮点漂移）。
+    /// 播放速度 1×：`offset=0` 时场景时刻**逐位**等于墙钟（无浮点漂移）。
     #[test]
     fn clock_scale_default_is_bit_identical() {
-        for wall in [0.0f32, 1.0, 12.345_679, 3600.5] {
-            for prev_wall in [0.0f32, 0.5, 11.9] {
-                assert_eq!(
-                    advance_scene_time(3.0, prev_wall, wall, 1.0).to_bits(),
-                    wall.to_bits(),
-                    "scale=1 必须原样返回墙钟（prev_wall={prev_wall} wall={wall}）"
-                );
-            }
+        for wall in [0.016f32, 1.0, 12.345_679, 3600.5] {
+            // 正常帧（间隔 16 ms）：prev 与 wall 同一条线性函数，offset 保持 0。
+            let prev = wall - 0.016;
+            let (next, off) = scene_clock_step(prev, prev, wall, 1.0, 1.0, true, 0.0);
+            assert_eq!(next.to_bits(), wall.to_bits(), "1× 必须原样等于墙钟");
+            assert_eq!(off, 0.0);
         }
     }
 
-    /// 倍率只乘**增量**（增量夹在 0.25 s 内，与粒子步长同口径）。
+    /// 倍率变化：本帧按**新倍率**前进，场景时刻连续；暂停/遮挡造成的墙钟跳变则冻结。
     #[test]
-    fn clock_scale_multiplies_the_delta_only() {
-        // 一帧 0.2 s 的墙钟：2× ⇒ 场景走 0.4 s；0.25× ⇒ 0.05 s；3× ⇒ 0.6 s
-        assert!((advance_scene_time(10.0, 10.0, 10.2, 2.0) - 10.4).abs() < 1e-6);
-        assert!((advance_scene_time(10.0, 10.0, 10.2, 0.25) - 10.05).abs() < 1e-6);
-        assert!((advance_scene_time(10.0, 10.0, 10.2, 3.0) - 10.6).abs() < 1e-6);
-        // 卡了一大帧（10 s）：增量先夹到 0.25 s，再乘倍率 ⇒ 不会一口吞掉 20 s
-        assert!((advance_scene_time(10.0, 10.0, 20.0, 2.0) - 10.5).abs() < 1e-6);
+    fn clock_scale_changes_are_continuous_and_gaps_freeze() {
+        // 1× → 3×，本帧 0.2 s：场景走 0.6 s（10 → 10.6），不冻结
+        let (n, off) = scene_clock_step(10.0, 10.0, 10.2, 3.0, 1.0, true, 0.0);
+        assert!((n - 10.6).abs() < 1e-4, "1×→3× 本帧应前进 0.6s，得到 {n}");
+        assert!((off - (10.0 - 10.0 * 3.0)).abs() < 1e-4);
+        // 3× → 1×（场景已走到 30）：本帧 0.2 s ⇒ 30.2，绝不回跳
+        let (n, _) = scene_clock_step(30.0, 10.0, 10.2, 1.0, 3.0, true, 0.0);
+        assert!((n - 30.2).abs() < 1e-4, "3×→1× 不允许回跳，得到 {n}");
+        // 正常 3×（offset=0、从 0 起步）：墙钟 10.2 ⇒ 场景 30.6
+        let (n, _) = scene_clock_step(30.0, 10.0, 10.2, 3.0, 3.0, true, 0.0);
+        assert!((n - 30.6).abs() < 1e-4);
+        // 暂停/遮挡：墙钟从 10 跳到 20 ⇒ 场景时刻停在 10；恢复后继续按增量走
+        let (n, off) = scene_clock_step(10.0, 10.0, 20.0, 1.0, 1.0, true, 0.0);
+        assert_eq!(n, 10.0, "暂停恢复不允许跳过整段睡眠");
+        assert!((off - (-10.0)).abs() < 1e-4);
+        let (n2, _) = scene_clock_step(10.0, 20.0, 20.1, 1.0, 1.0, true, off);
+        assert!((n2 - 10.1).abs() < 1e-4, "恢复后按增量继续，得到 {n2}");
         // 墙钟倒退（不该发生）⇒ 场景时刻停住，绝不倒退
-        assert_eq!(advance_scene_time(10.0, 10.0, 9.0, 2.0), 10.0);
-        // 连续两帧累加：10.0 →(0.1s×2) 10.2 →(0.1s×2) 10.4
-        let a = advance_scene_time(10.0, 10.0, 10.1, 2.0);
-        let b = advance_scene_time(a, 10.1, 10.2, 2.0);
-        assert!((b - 10.4).abs() < 1e-6);
+        let (n, _) = scene_clock_step(10.0, 10.0, 9.0, 2.0, 2.0, true, 0.0);
+        assert_eq!(n, 10.0);
+        // 第一次调用：按绝对墙钟定位（`--t`/离线语义）
+        let (n, off) = scene_clock_step(0.0, 0.0, 5.0, 1.0, 1.0, false, 0.0);
+        assert_eq!(n, 5.0);
+        assert_eq!(off, 0.0);
+    }
+
+    /// 作者脚本里的帧表达式不可信：10 万层嵌套括号不能把递归解析器打爆。
+    #[test]
+    fn frame_expr_rejects_deep_nesting() {
+        let mut s = "(".repeat(100_000);
+        s.push('1');
+        s.push_str(&")".repeat(100_000));
+        assert_eq!(eval_frame_expr(&s, &serde_json::json!({})), None);
     }
 
     /// 夹取：非法值 → 1.0；越界 → 边界；合法值原样。

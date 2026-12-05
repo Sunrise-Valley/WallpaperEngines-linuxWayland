@@ -1916,9 +1916,11 @@ impl cosmic::Application for AppModel {
 
             Message::SearchChanged(text) => {
                 self.search = text;
-                // 搜索词一变 ⇒ 列表条数/内容变 ⇒ 回到第 1 页
+                // 搜索词一变 ⇒ 列表条数/内容变 ⇒ 回到第 1 页。
+                // **只改内存里的过滤词**：列表已经扫好了，`filtered_wallpapers()` 会按
+                // `self.search` 过滤。以前这里调 `refresh_wallpapers()` ⇒ 每敲一个字
+                // 重扫所有库根 + 解析每个 project.json（UI 线程卡顿、磁盘狂转）。
                 self.installed_page = 1;
-                self.refresh_wallpapers();
             }
 
             Message::DiscoverQueryChanged(text) => {

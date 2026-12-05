@@ -285,7 +285,8 @@ impl NumScript {
         init_value: f32,
         scriptproperties: Option<&serde_json::Value>,
     ) -> Result<Self, String> {
-        let mut ctx = Context::default();
+        // 带循环上限的上下文（作者脚本不可信；见 `text::limited_context`）。
+        let mut ctx = crate::text::limited_context();
         // ① `createScriptProperties`（与文字脚本共用同一份实现）
         ctx.eval(Source::from_bytes(crate::text::script_properties_shim()))
             .map_err(|e| format!("属性垫片执行失败：{e}"))?;
