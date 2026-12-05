@@ -4668,8 +4668,19 @@ impl SceneRenderer {
             Some("0") => false,
             _ => rgba_fmt_on && tex0_format == 0,
         };
+        // `animationmode:"sequence"` 的精灵表**相邻帧混合**（WE 的 `SPRITESHEETBLEND`）。
+        // 依据 OWE `SceneParticleObjectParser.cpp:465-470`：sequence 且
+        // `flags` 的 bit1（`spritenoframeblending`）为 0 时给材质加该 combo；
+        // 片元对当前帧/下一帧按 `v_TexCoordBlend` 插值（官方 `genericparticle.frag`）。
+        // 不开时 64 帧烟雾在 25 fps 上每帧跳 1~2 格 = 用户看到的"一顿一顿"。
+        // `WE_PARTICLE_SHEET_BLEND=0` 回旧行为做 A/B。
+        let sheet_blend = frames > 1
+            && preset.sequence_frame()
+            && !preset.no_frame_blending()
+            && std::env::var("WE_PARTICLE_SHEET_BLEND").ok().as_deref() != Some("0");
         let mut combos: Vec<(String, i32)> = [
             ("SPRITESHEET", i32::from(frames > 1)),
+            ("SPRITESHEETBLEND", i32::from(sheet_blend)),
             ("THICKFORMAT", 1),
             ("TEX0FORMAT", tex0_format),
             ("LIGHTING", 0),
