@@ -322,7 +322,7 @@ pub enum Message {
     GlobalFpsSet(u64),
     /// 高级：渲染尺寸 物理(锐) ↔ 逻辑(省 GPU)
     PerfScaleToggle,
-    /// 高级：特效链 全部 ↔ 无
+    /// 高级：特效链 全部 ↔ 静态帧（省电：出一帧满特效画面后冻结，0 出帧）
     PerfEffectsToggle,
     /// 高级：睡眠策略循环 从不 → 全屏时 → 最大化时
     PerfSleepCycle,
@@ -4675,7 +4675,8 @@ fn scale_label(value: &str) -> &'static str {
 
 fn effects_label(value: &str) -> &'static str {
     if value == "none" {
-        "无特效"
+        // 语义不是"降级渲染无特效"，而是**输出一帧满特效画面后冻结**（0 出帧）。
+        "静态帧（省电）"
     } else {
         "全部特效"
     }
@@ -7537,6 +7538,12 @@ impl AppModel {
         ));
         col = col.push(we_ui::label(
             "改哪一项只动哪一项；档位是**三项**（渲染尺寸/特效/睡眠）的一组预设，改过就显示「自定义」。",
+            11.0,
+            we_ui::ink_dim(),
+        ));
+        col = col.push(we_ui::label(
+            "「静态帧（省电）」= 先输出一帧满特效画面，然后冻结为静态壁纸（不再出帧）；\
+             切回「全部特效」会从同一帧恢复动画，不会跳帧。",
             11.0,
             we_ui::ink_dim(),
         ));

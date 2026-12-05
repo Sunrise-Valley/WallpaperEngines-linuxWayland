@@ -1543,6 +1543,8 @@ fn main() {
         volume_stream: None,
         volume_note: None,
         effects_on: std::env::var("WE_EFFECTS").map(|v| v != "none").unwrap_or(true),
+        // 省电档：先出**一帧**满特效画面，再由 `tick_scene` 把它冻成静态壁纸。
+        scene_static_hold: false,
         // 鼠标输入：seat 已在上面的全局绑定处拿到（`WE_MOUSE_POINTER=0` 时为 None）
         seat,
         pointer: None,
@@ -1616,6 +1618,7 @@ fn main() {
         commit_lost_ms: commit_guard::limit_from(
             std::env::var("WE_COMMIT_MAX_PENDING_MS").ok().as_deref(),
         ),
+        commit_stall_hold: false,
         dump_skips: 0,
         image_path: image_arg.as_ref().map(|p| p.to_string_lossy().into_owned()),
         user_paused: false,
@@ -1904,10 +1907,14 @@ fn main() {
             // ⚠ `due_left` 是**精确**剩余时间，补睡用它（见 `scene_due_left` 的注释）；
             // `scene_due_in_ms` 已向上取整，睡满会把每帧多等最多 1ms。
             let mut due_left: Option<Duration> = None;
-            let timeout_ms = if wall.is_active()
-                && (wall.scene_path.is_some() || wall.zerocopy_video_active())
-            {
-                let (left, due) = if wall.zerocopy_video_active() {
+            // 省电档静态帧已上屏 ⇒ **不排练 scene 帧**（否则 `scene_due_left` 返回 None
+            // 会被当成 0ms，poll(0) 空转）。这和"被遮挡/用户暂停"同一条零唤醒路径。
+            let scene_running = wall.scene_path.is_some()
+                && !wall.scene_static_hold
+                && !wall.commit_stall_hold;
+            let video_running = wall.zerocopy_video_active();
+            let timeout_ms = if wall.is_active() && (scene_running || video_running) {
+                let (left, due) = if video_running {
                     (wall.video_due_left(), wall.video_due_in_ms())
                 } else {
                     (wall.scene_due_left(), wall.scene_due_in_ms())
@@ -1922,6 +1929,7 @@ fn main() {
             } else {
                 timeout_ms
             };
+            // 交帧冻结中 ⇒ 和"被遮挡/暂停"一样走 poll(-1)：只等窗口/控制面事件唤醒。
             // probe: wake up at the scheduled kill time even when idle.
             let timeout_ms = if let Some(ms) = debug_kill_wl_ms {
                 let left = ms.saturating_sub(loop_start.elapsed().as_millis() as u64);
@@ -2236,6 +2244,11 @@ struct Wall {
     volume_note: Option<String>,
     /// 特效链开不开（省电档的最大杠杆）
     effects_on: bool,
+    /// **省电档的静态帧已经输出**：`effects=none` 时不再逐帧渲染 —— 把当前（满特效的）
+    /// 已上屏帧冻结为静态壁纸，主循环不再排 scene 帧（0 唤醒）。换壁纸/重建/重新开特效
+    /// 时清掉，让它先出一帧再冻。**不把 renderer 的 `effects_on` 关掉**：冻结的这帧
+    /// 要保持满特效质量，换壁纸/调色重建时出的新静态帧也是满特效的。
+    scene_static_hold: bool,
 
     // ── 鼠标输入───────────────────────────────────────────────
     /// `wl_seat`（必须持有：丢了代理就没 capabilities 事件）
@@ -2381,7 +2394,14 @@ struct Wall {
     /// default 15 s, 0 = off). Every stall on record resolved by itself within 8.5 s, so a real
     /// recovery is never punished; a submit that is gone forever stops the picture at 15 s instead
     /// of freezing the desktop until someone restarts the unit.
+    /// ⚠ 有最大化/全屏窗口盖住壁纸时**不走这个退出**：那多半是合成器不再给被遮挡的
+    /// layer surface 送 frame callback，而不是合成器死了。见 [`commit_stall_hold`]。
     commit_lost_ms: u64,
+    /// **交帧长期未回收的"冻结"状态**：当有最大化/全屏窗口盖住壁纸、且 `eglSwapBuffers`
+    /// 超过 [`COMMIT_STALL_FREEZE_MS`] 没回来时，停止排 scene 帧（画面冻结在最后一帧），
+    /// **不退出**。每 1s 空转一次去 poll 交帧线程；交帧回收（或窗口恢复）后自动继续。
+    /// 这修的是"最大化终端盖住壁纸 ⇒ 每 15 s exit 76 ⇒ systemd 重启 ⇒ 再卡"的循环。
+    commit_stall_hold: bool,
     /// dump frames dropped because a commit was still outstanding. One
     /// rate-limited line (first + every 60th): a present that never comes back during
     /// `we-ctl dump` used to look like "the dump silently stopped". Nothing is consumed and
@@ -2795,6 +2815,9 @@ impl Wall {
                 self.scene = None;
                 self.scene_t0 = None;
                 self.video_gpu = None;
+                // 新表面是空的：省电档的静态帧也随旧表面一起没了 ⇒ 必须重新出一帧
+                // （否则 `scene_static_hold` 还挂着 true，新表面永远收不到 buffer）。
+                self.scene_static_hold = false;
                 self.fade_t_apply = Some(std::time::Instant::now());
                 let s = self.surfaces.remove(index);
                 println!(
@@ -2846,6 +2869,11 @@ impl Wall {
             );
             return;
         }
+        // 这次真的会丢渲染器 ⇒ 新渲染器要出**一帧**（省电档下就是新的静态帧），
+        // 出完由 `tick_scene` 重新落 hold。排队路径不会走到这里（返回上面）。
+        // 显式重建同样解除交帧冻结，先尝试出帧。
+        self.clear_commit_stall("重建渲染器");
+        self.scene_static_hold = false;
         if self.fade_ms > 0.0 {
             if let Some(s) = self.scene.as_mut() {
                 if let Ok((w, h, px)) = s.capture_frame() {
@@ -3001,6 +3029,10 @@ impl Wall {
         }
         self.pending_apply = None;
         self.pending_rebuild = false;
+        // 显式换源 ⇒ 解除交帧冻结，先尝试出首帧（卡住就再冻）。
+        self.clear_commit_stall("应用新壁纸");
+        // 新源必须先出一帧（省电档下这一帧就是新的静态壁纸，出完再落 hold）。
+        self.scene_static_hold = false;
         self.ensure_surfaces();
         // 换任何源：视频的 0 拷贝状态（进程内解码器 + EGL 窗口）都要丢掉重建
         self.vdec = None;
@@ -3135,7 +3167,7 @@ impl Wall {
             None => String::new(),
         };
         format!(
-            "{{\"ok\":true,\"kind\":\"{kind}\",\"path\":\"{}\",\"playing\":{},\"suppressed\":{},\"user_paused\":{},\"frames\":{},\"decode_w\":{dw},\"decode_h\":{dh},\"outputs\":{},\"cpu_s\":{cpu_s:.2},\"rss_mb\":{:.1},\"fps\":{},\"fps_req\":{},\"fps_min\":{},\"fps_max\":{},\"scene_time\":{:.3},\"sleep\":\"{}\",\"scale\":\"{}\",\"effects\":\"{}\",\"time_scale\":{},\"volume\":{},\"volume_sink\":\"{}\",\"polls\":{},\"ticks\":{},\"wl_wakes\":{},\"cmd_wakes\":{},\"last_to\":{},\"poll_err\":{},\"p_npos\":{},\"p_nzero\":{},\"p_nerr\":{},\"p_to0\":{},\"to_hist\":{:?},\"due_asked\":{},\"due_true\":{},\"audio_tracks\":{},\"audio_playing\":{},\"mouse\":\"{}\",\"mouse_events\":{},\"mouse_src\":\"{}\",\"pointer_events\":{},\"mouse_enter\":{},\"mouse_leave\":{},\"mouse_motion\":{},\"mouse_input\":{},\"pointer_bound\":{},\"pointer_global_ok\":{},\"pointer_global_ready\":{},\"pointer_global_events\":{},\"pointer_global_enter\":{},\"mouse_wl\":\"{}\",\"mouse_cs\":\"{}\",\"audio\":\"{}\",\"audio_sink\":\"{}\",\"cm_total\":{},\"cm_seen\":{},\"cb_done\":{},\"cb_gated\":{},\"cb_timeouts\":{},\"cb_gap_p50\":{:.1},\"cb_gap_p95\":{:.1},\"frame_cb\":{},\"ovcap\":\"{}\",\"commit_pending_ms\":{}}}",
+            "{{\"ok\":true,\"kind\":\"{kind}\",\"path\":\"{}\",\"playing\":{},\"suppressed\":{},\"user_paused\":{},\"frames\":{},\"decode_w\":{dw},\"decode_h\":{dh},\"outputs\":{},\"cpu_s\":{cpu_s:.2},\"rss_mb\":{:.1},\"fps\":{},\"fps_req\":{},\"fps_min\":{},\"fps_max\":{},\"scene_time\":{:.3},\"sleep\":\"{}\",\"scale\":\"{}\",\"effects\":\"{}\",\"static\":{},\"time_scale\":{},\"volume\":{},\"volume_sink\":\"{}\",\"polls\":{},\"ticks\":{},\"wl_wakes\":{},\"cmd_wakes\":{},\"last_to\":{},\"poll_err\":{},\"p_npos\":{},\"p_nzero\":{},\"p_nerr\":{},\"p_to0\":{},\"to_hist\":{:?},\"due_asked\":{},\"due_true\":{},\"audio_tracks\":{},\"audio_playing\":{},\"mouse\":\"{}\",\"mouse_events\":{},\"mouse_src\":\"{}\",\"pointer_events\":{},\"mouse_enter\":{},\"mouse_leave\":{},\"mouse_motion\":{},\"mouse_input\":{},\"pointer_bound\":{},\"pointer_global_ok\":{},\"pointer_global_ready\":{},\"pointer_global_events\":{},\"pointer_global_enter\":{},\"mouse_wl\":\"{}\",\"mouse_cs\":\"{}\",\"audio\":\"{}\",\"audio_sink\":\"{}\",\"cm_total\":{},\"cm_seen\":{},\"cb_done\":{},\"cb_gated\":{},\"cb_timeouts\":{},\"cb_gap_p50\":{:.1},\"cb_gap_p95\":{:.1},\"frame_cb\":{},\"ovcap\":\"{}\",\"commit_pending_ms\":{}}}",
             serve::jesc(&path),
             self.video_path.is_some() || self.scene_path.is_some(),
             self.suppressed,
@@ -3154,6 +3186,8 @@ impl Wall {
             serve::jesc(&self.sleep_mode),
             serve::jesc(&self.render_scale),
             if self.effects_on { "all" } else { "none" },
+            // 省电档静态帧是否已经冻结（只给诊断/验收看）。
+            self.scene_static_hold,
             // 播放速度 / 场景音频音量（两个调节项）：status 里**直接可见**
             self.time_scale,
             // 音量：有音轨就报**音频线程实际在用的**那个值（不是界面最后一次点的那一下）
@@ -3452,9 +3486,44 @@ impl Wall {
                     let on = v != "none";
                     if on != self.effects_on {
                         self.effects_on = on;
-                        match self.scene.as_mut() {
-                            Some(s) => s.set_effects(on),
-                            None => {}
+                        if on {
+                            // 恢复动画：立刻出下一帧；场景时钟会把冻结期间的墙钟跳变
+                            // 当成暂停（`scene_clock_step` 的 gap 分支），不会跳帧。
+                            self.clear_commit_stall("effects=all");
+                            self.scene_static_hold = false;
+                            self.scene_next = None;
+                            if let Some(s) = self.scene.as_mut() {
+                                s.set_effects(true);
+                            }
+                            println!("[省电] effects=all ⇒ 恢复动画出帧");
+                        } else {
+                            // **省电档 = 静态帧**：如果屏上已经有一帧，直接冻结它
+                            // （最后一帧是满特效渲染的）；还没有帧（刚重建/刚应用）就
+                            // 让下一帧先上屏，`tick_scene` 会在这之后落 hold。
+                            // ⚠ 不要把 renderer 的 `effects_on` 关掉：冻结的这张要保持
+                            // 满特效画质，后续换壁纸/调色重建出的新静态帧也一样。
+                            let have_frame = self
+                                .scene
+                                .as_ref()
+                                .map(|s| s.frames() > 0)
+                                .unwrap_or(false);
+                            // 还有交帧在飞 ⇒ 先别冻：让 tick 把这一帧收回来（否则
+                            // `commit_pending_since` 会永远挂着一个"未回收"的假状态）。
+                            // 下一帧上屏后，`tick_scene` 会重新落 hold。
+                            let commit_pending = self
+                                .scene
+                                .as_ref()
+                                .map(|s| s.commit_pending())
+                                .unwrap_or(false);
+                            self.scene_static_hold = have_frame && !commit_pending;
+                            let msg = if self.scene_path.is_none() {
+                                "当前不是 scene，动画不受影响"
+                            } else if have_frame {
+                                "冻结当前帧作为静态壁纸，停止出帧"
+                            } else {
+                                "等首帧上屏后冻结为静态壁纸"
+                            };
+                            println!("[省电] effects=none ⇒ {msg}");
                         }
                     }
                 }
@@ -4067,6 +4136,16 @@ impl Wall {
     /// 以前是"按固定的 33ms 定时器往外推"，合成器慢了也照推，于是堆帧、抢扫）。
     /// 兜底：`FRAME_CB_MAX_WAIT_MS` 到点就放行（合成器不回调是合法的，见那个常量）。
     fn scene_due(&mut self) -> bool {
+        // 交帧长期未回收 + 有窗口盖住 ⇒ **冻结**（零出帧、零唤醒）。解除只发生在
+        // "盖住的窗口消失"（`recompute_suppression`）或用户显式操作（apply/特效切换）时 ——
+        // 不能因为交帧线程偶尔回收了就自动恢复：合成器没在呈现时那样会变成每秒重画一次。
+        if self.commit_stall_hold {
+            return false;
+        }
+        // 省电档已经输出静态帧 ⇒ 不再排练任何 scene 帧（主循环也据此保持 poll(-1)）。
+        if self.scene_static_hold {
+            return false;
+        }
         if let Some(left) = self.frame_gate_left() {
             if !left.is_zero() {
                 self.cb_gated += 1;
@@ -4090,6 +4169,9 @@ impl Wall {
     /// 过了 fps 截止时刻但回调还没回来时，`due` 是 0 而闸门还没开 ⇒ 那会变成**空转**
     /// （实测：3 秒 938 万轮 poll、CPU 100%）。等回调期间，能让我们往前走的唯一事件就是回调。
     fn scene_due_left(&self) -> Option<std::time::Duration> {
+        if self.scene_static_hold || self.commit_stall_hold {
+            return None;
+        }
         let now = std::time::Instant::now();
         poll_wait_while_gated(
             self.frame_gate_left(),
@@ -4131,6 +4213,14 @@ impl Wall {
             self.commit_note_done();
             // 新渲染器的首帧已经真的上屏 ⇒ 可以丢掉过渡层的旧表面了（全程无黑底）
             self.drop_retired();
+            // **省电档 = 静态帧**：这一帧（满特效）已经上屏，冻结它、停止后续出帧。
+            // `effects=none` 不再逐帧渲染底图（那既费电又不是用户要的"省电档"）。
+            if !self.effects_on && !self.scene_static_hold && self.scene.is_some() {
+                self.scene_static_hold = true;
+                println!(
+                    "[省电] effects=none ⇒ 静态帧已上屏（冻结动画，停止出帧；重新设 effects=all 恢复）"
+                );
+            }
         }
         slowloop::mark(we_scene_render::trace::Mark::SceneEnd);
     }
@@ -4150,6 +4240,22 @@ impl Wall {
                 .or_else(|| self.video_gpu.as_ref().map(|g| g.last_swap_ms()))
                 .unwrap_or(0);
             println!("【交帧】 eglSwapBuffers 已挂 {} ms（第 {} 轮未返回，上次用时 {} ms）⇒ 主循环继续跑，下一帧等它回来", waited, self.commit_pending_laps, swap_ms);
+        }
+        // **被窗口盖住 ≠ 合成器死了**：COSMIC 在背景层被最大化/全屏窗口盖住后可能不再
+        // 给这张 layer surface 送 frame callback ⇒ `eglSwapBuffers` 永远不返回。这时
+        // 退出 76 只会让 systemd 重启 → 重新 apply → 再次卡住（实测 15 s 一轮）。
+        // 正确做法：冻结最后一帧、停止出帧；窗口恢复（recompute_suppression）或用户显式
+        // 操作（apply / effects=all / 重建）时再解除冻结、重新尝试。
+        if !self.commit_stall_hold
+            && waited as u64 >= COMMIT_STALL_FREEZE_MS
+            && self.any_window_covering()
+        {
+            self.commit_stall_hold = true;
+            println!(
+                "【交帧】 eglSwapBuffers 已挂 {} ms，且有最大化/全屏窗口盖住壁纸 ⇒ 冻结当前帧（不退出；交帧回收/窗口恢复后自动继续）",
+                waited
+            );
+            return;
         }
         // bounded commit keeps the loop alive, but if the submit never comes back
         // the picture stays on its last frame forever and the EGL context is gone with the
@@ -4399,28 +4505,40 @@ impl Wall {
                     println!("[场景] GL: {rend} / {ver}");
                     self.scene = Some(s);
                     self.scene_t0 = Some(std::time::Instant::now());
-                    // 把当前的设置同步给新渲染器（特效档）
+                    // 渲染器这一侧**始终开特效**：`effects=none` 在核心里是"输出一帧
+                    // 满特效静态图然后冻结"（见 `scene_static_hold`），不是降级渲染。
                     if let Some(sc) = self.scene.as_mut() {
-                        sc.set_effects(self.effects_on);
+                        sc.set_effects(true);
                     }
                     // 切换过渡（第三半）：新场景就绪 ⇒ 从旧帧 crossfade 过来（α 1→0）。
                     // 第一帧的 α≈1 ⇒ 屏幕上仍是刚才那张旧画面 ⇒ 与预热帧**无缝衔接**
                     // （不会"旧帧→黑→新帧"），随后 400ms 线性淡到新场景。
                     if let Some((w, h, px)) = preload {
-                        let dm = self.fade_ms;
-                        let started = self.scene.as_mut().map(|sc| sc.start_fade(w, h, px, dm));
-                        match started {
-                            Some(Ok(())) => {
-                                let el = self
-                                    .fade_t_apply
-                                    .map(|t| t.elapsed().as_millis())
-                                    .unwrap_or(0);
-                                println!(
-                                    "[过渡] crossfade 开始：{dm:.0} ms（apply 起 {el} ms，源 {w}x{h}）"
-                                );
+                        // 省电档（effects=none）在首帧之后立刻冻结 ⇒ **不能**起 crossfade：
+                        // 冻结会停在 α≈1（旧帧），新静态帧永远露不出来。预热帧已经由
+                        // `open_window_fade` 在构建期间显示，首帧直接硬切过来即可。
+                        let dm = if self.effects_on { self.fade_ms } else { 0.0 };
+                        if dm <= 0.0 {
+                            if !self.effects_on {
+                                println!("[省电] effects=none ⇒ 跳过 crossfade（首帧后即冻结为静态）");
                             }
-                            Some(Err(e)) => eprintln!("[过渡] 起 crossfade 失败：{e}"),
-                            None => {}
+                            // 不调用 start_fade：预热帧留在屏上直到首帧替换它。
+                        } else {
+                            let started =
+                                self.scene.as_mut().map(|sc| sc.start_fade(w, h, px, dm));
+                            match started {
+                                Some(Ok(())) => {
+                                    let el = self
+                                        .fade_t_apply
+                                        .map(|t| t.elapsed().as_millis())
+                                        .unwrap_or(0);
+                                    println!(
+                                        "[过渡] crossfade 开始：{dm:.0} ms（apply 起 {el} ms，源 {w}x{h}）"
+                                    );
+                                }
+                                Some(Err(e)) => eprintln!("[过渡] 起 crossfade 失败：{e}"),
+                                None => {}
+                            }
                         }
                     }
                     // 配乐（scene 的 sound 对象）：换场景时重建；同一场景（比如换 scale 重建渲染器）
@@ -4914,6 +5032,11 @@ const FPS_MAX: u64 = 60;
 /// 100 ms ≈ 6 个 60Hz vblank：真在正常合成时回调远早于此（实测 p95 十几 ms），
 /// 到点就是异常 ⇒ 记一次 `cb_timeouts` 并放行，绝不把自己钉死。
 const FRAME_CB_MAX_WAIT_MS: u64 = 100;
+
+/// 交帧挂这么久、且屏上有最大化/全屏窗口 ⇒ 判定为"被遮挡、合成器不再送回调"，
+/// 冻结当前帧并停止出帧（不退出）。1.5 s 比正常 400 ms 的 deadline 宽，也远小于
+/// `commit_lost_ms` 的 15 s，避免第一次抖动就误判。
+const COMMIT_STALL_FREEZE_MS: u64 = 1500;
 
 fn initial_fps() -> u64 {
     if let Ok(v) = std::env::var("WE_SCENE_FPS") {
@@ -5452,6 +5575,30 @@ fn sleep_reason(f: &WindowFacts, mode: &str, legacy_max_flag: bool) -> Option<&'
 }
 
 impl Wall {
+    /// 是否有**没最小化**的窗口盖住了壁纸（全屏 / 最大化 / 几何铺满）。
+    /// 用于交帧长期挂起时的判定：这种"盖住"不一定会触发睡眠策略（默认档只认全屏），
+    /// 但合成器可能已经不再给背景层送 frame callback ⇒ 不能把"交帧没回来"当成
+    /// 合成器死了去退出。
+    fn any_window_covering(&self) -> bool {
+        self.windows.iter().any(|(_, facts)| {
+            let f = facts.lock().unwrap_or_else(|e| e.into_inner());
+            !f.closed && !f.minimized && (f.fullscreen || f.maximized || f.covers_output)
+        })
+    }
+
+    /// 解除"交帧长期未回收"的静态冻结（窗口恢复/用户显式操作时）。
+    /// 同时把挂起计时清零：那笔交帧可能还挂在 `we-commit` 线程里，重新给它一个完整的
+    /// `commit_lost_ms` 窗口，别一恢复就按旧时长直接退出。
+    fn clear_commit_stall(&mut self, why: &str) {
+        if self.commit_stall_hold {
+            self.commit_stall_hold = false;
+            self.commit_pending_since = None;
+            self.commit_pending_laps = 0;
+            self.scene_next = None;
+            println!("[交帧] {why} ⇒ 解除静态冻结，重新尝试出帧");
+        }
+    }
+
     /// 汇总所有窗口事实，判断现在该渲染还是该睡觉
     fn recompute_suppression(&mut self) {
         let mut reason: Option<&'static str> = None;
@@ -5481,6 +5628,10 @@ impl Wall {
             }
             // 关键一刀：真正停止/恢复 ffmpeg 解码（SIGSTOP/SIGCONT），而不是只停提交
             self.sync_decoder();
+        }
+        // 交帧冻结的解除：窗口不再盖住壁纸 ⇒ 立即尝试恢复。
+        if !self.any_window_covering() {
+            self.clear_commit_stall("挡屏窗口已恢复");
         }
     }
 }

@@ -10,9 +10,10 @@
 
 这一轮是架构检修：没有加新功能，修的是会在特定壁纸/多场景/坏文件上现形的结构性问题。
 
-* **省电档 `effects=none` 不再把壁纸画成纯色**：旧实现只跑第 0 趟，而默认开的场景 RT
-  让这一趟只写离屏缓冲、永远不上屏。现在按「底图 + 链收尾 + bloom + present」的保留集
-  绘制，链收尾改读本层底图 `comp`。
+* **省电档 `effects=none` = 静态帧**：内核不再逐帧渲染，而是先输出**一帧满特效画面**，
+  然后冻结它作为静态壁纸（0 唤醒；重新设 `effects=all` 从同一帧恢复动画）。渲染器侧也
+  修掉了"只跑第 0 趟 ⇒ 只写离屏 RT、永不上屏 ⇒ 纯色"的 bug（按「底图 + 链收尾 +
+  bloom + present」的保留集绘制），CLI/其他调用者不会再得到纯色。
 * **场景时钟不再跳**：暂停/遮挡恢复时不再一次吞掉整个睡眠时长；速度从 3× 回到 1× 也
   不会倒退。模型改为 `scene = offset + wall × scale`，1× 仍逐位等于墙钟（无浮点漂移），
   倍率变化只重定 offset，墙钟跳变 > 0.5 s 时冻结场景时刻。
@@ -36,8 +37,10 @@
 
 ### English summary
 
-Architecture hardening: power-save (`effects=none`) now still presents the base layers
-instead of a blank screen; the scene clock no longer jumps on pause/occlusion resume or
+Architecture hardening: power-save (`effects=none`) now presents one full-quality frame
+and freezes it as a static wallpaper (0 wakeups; `effects=all` resumes from that frame);
+the renderer also no longer draws only into the offscreen scene RT (the old blank-screen
+bug) for other callers; the scene clock no longer jumps on pause/occlusion resume or
 when the speed returns to 1× (offset-based clock, 1× stays bit-identical to wall time);
 per-build animation-start phases no longer leak across wallpapers; `WE_PERF_SCISSOR` is
 off by default and sticky scissors are cleared before out-of-band particle/glow/present
