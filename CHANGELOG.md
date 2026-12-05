@@ -18,6 +18,8 @@
   垂直偏移（闪电的锯齿）保留。
 * **`positionoffsetrandom`**：出生点加 `distance×0.02` 以内的随机抖动，并把沿
   CP0→CP1 的分量投影掉（lightning 电弧的自然锯齿）。
+* **`hsvcolorrandom`**：HSV 随机出生色；色相是归一化 0..1，`huesteps` 分档，
+  缺省值按 Windows 构造函数（0..1 / 6 档 / sat 0.5..1 / val 0.5..1）。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 

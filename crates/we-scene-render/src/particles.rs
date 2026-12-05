@@ -770,6 +770,23 @@ pub struct Init {
     /// `positionoffsetrandom` 的最大抖动距离（缺省 0 ⇒ 不抖动）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub distance: Option<f32>,
+    // ── `hsvcolorrandom`（色相是**归一化 0..1**，不是角度：Windows 2.8.42 的默认
+    // 注入函数 FUN_1401ba3e0 给 huemin=0 / huemax=1 / huesteps=6 / satmin=0.5 /
+    // satmax=1 / valmin=0.5 / valmax=1）──
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub huemin: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub huemax: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub huesteps: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub saturationmin: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub saturationmax: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub valuemin: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub valuemax: Option<f32>,
     // ── `turbulentvelocityrandom` 的其余字段（此前**整组都没有** ⇒ 初速恒 0）
     // `turbulentvelocityrandom` 那一臂的长注释）──
     /// 方向基：`forward` = "噪声锥"的中心方向，默认 **`0 1 0`（向上）**
@@ -1456,6 +1473,27 @@ impl Rng {
 /// ⇒ Gaze 的 `emberglow_small`（alpharandom 0.1~0.2、exponent 2）平均 alpha
 /// 比 WE 高约 13%，多颗大光斑叠加更接近纯白。`exponent` 缺失（解析成 0）或
 /// 非正时按 1 处理（参照缺省），保证没有该字段的预设逐位不变。
+/// HSV → RGB（h/s/v 都是 0..1；WE 的 `hsvcolorrandom` 色相是归一化的，
+/// 不是 0..360 —— Windows 2.8.42 的构造函数 FUN_1401ba3e0 默认 huemax=1）。
+#[inline]
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+    let h = h.rem_euclid(1.0);
+    let h6 = h * 6.0;
+    let i = h6.floor();
+    let f = h6 - i;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    match (i as i32).rem_euclid(6) {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
+}
+
 #[inline]
 fn rand_exp(rng: &mut Rng, min: f32, max: f32, exponent: f32) -> f32 {
     let e = if exponent.is_finite() && exponent > 0.0 {
@@ -3515,6 +3553,32 @@ impl ParticleSystem {
                         self.rng.range(a[1], b[1]) / 255.0,
                         self.rng.range(a[2], b[2]) / 255.0,
                     ];
+                }
+                // `hsvcolorrandom`：HSV 随机色（色相归一化 0..1；huesteps 把色相分成
+                // 有限几档）。缺省值见 Windows 构造函数 FUN_1401ba3e0。
+                "hsvcolorrandom" => {
+                    let huemin = ini.huemin.unwrap_or(0.0);
+                    let huemax = ini.huemax.unwrap_or(1.0);
+                    let mut range = huemax - huemin;
+                    if range < 0.0 {
+                        range += 1.0; // 跨 0/1 边界
+                    }
+                    let steps = ini.huesteps.unwrap_or(6.0);
+                    let h = if steps >= 1.0 {
+                        let bucket = (self.rng.f() * steps).floor().min(steps - 1.0);
+                        huemin + bucket * (range / steps)
+                    } else {
+                        huemin + self.rng.f() * range
+                    };
+                    let s = self.rng.range(
+                        ini.saturationmin.unwrap_or(0.5),
+                        ini.saturationmax.unwrap_or(1.0),
+                    );
+                    let v = self.rng.range(
+                        ini.valuemin.unwrap_or(0.5),
+                        ini.valuemax.unwrap_or(1.0),
+                    );
+                    color = hsv_to_rgb(h, s, v);
                 }
                 "velocityrandom" => {
                     let a = v3j(&ini.min, [0.0, 0.0, 0.0]);
@@ -6122,6 +6186,38 @@ mod tests {
             p.size <= 0.5,
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
+        );
+    }
+
+    /// `hsvcolorrandom`：色相按归一化 0..1 处理，HSV→RGB 结果写进出生色。
+    #[test]
+    fn hsvcolorrandom_converts_normalised_hue() {
+        assert_eq!(hsv_to_rgb(0.0, 1.0, 1.0), [1.0, 0.0, 0.0]);
+        let [r, g, b] = hsv_to_rgb(1.0 / 3.0, 1.0, 1.0);
+        assert!(r.abs() < 1e-6 && (g - 1.0).abs() < 1e-6 && b.abs() < 1e-6);
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10},
+                           {"name":"hsvcolorrandom","huemin":0,"huemax":0,"huesteps":0,
+                            "saturationmin":1,"saturationmax":1,"valuemin":1,"valuemax":1}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        let c = ps.particles[0].color;
+        assert!(
+            (c[0] - 1.0).abs() < 1e-4 && c[1].abs() < 1e-4 && c[2].abs() < 1e-4,
+            "hue=0/sat=1/val=1 应为红色，实际 {c:?}"
         );
     }
 
