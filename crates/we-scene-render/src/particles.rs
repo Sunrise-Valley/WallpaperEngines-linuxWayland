@@ -1689,16 +1689,6 @@ struct MapSeqBetweenCfg {
     size_reduction: f32,
 }
 
-/// `positionoffsetrandom`（初始化器）：给出生点加一个极小的随机抖动。
-/// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:258-287` ——
-/// `r = distance × 0.02 × cbrt(rand)`，方向取单位球面上的随机点；若场景声明了至少
-/// 两个控制点，把沿 CP0→CP1 的分量投影掉（只留垂直于连线的锯齿）。lightning 预设
-/// 用它给电弧加自然抖动（`distance 100` ⇒ 最大 ~2 单位）。
-#[derive(Debug, Clone, Copy)]
-struct PositionOffsetCfg {
-    distance: f32,
-}
-
 /// `remapinitialvalue`：出生时把 `distancetocontrolpoint` 经区间/曲线映射成
 /// 初始 size 或 color。依据：wallpaper-scene-renderer `WPParticleParser.cpp:310-382`
 /// （输入只支持到控制点的距离；输出 size/color；operation set/remap/add/subtract/
@@ -4076,7 +4066,11 @@ impl ParticleSystem {
                         self.rng.range(a[2], b[2]),
                     ];
                 }
-                // `positionoffsetrandom`：出生点的极小随机抖动（见 `PositionOffsetCfg`）。
+                // `positionoffsetrandom`：给出生点加一个极小的随机抖动。
+                // 依据：wallpaper-scene-renderer `WPParticleParser.cpp:258-287` ——
+                // `r = distance × 0.02 × cbrt(rand)`，方向取单位球面上的随机点；若场景声明了至少
+                // 两个控制点，把沿 CP0→CP1 的分量投影掉（只留垂直于连线的锯齿）。lightning 预设
+                // 用它给电弧加自然抖动（`distance 100` ⇒ 最大 ~2 单位）。
                 "positionoffsetrandom" => {
                     position_offset = ini.distance.unwrap_or(0.0);
                 }
