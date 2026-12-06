@@ -856,6 +856,44 @@ pub struct Init {
 #[serde(default)]
 pub struct Operator {
     pub name: String,
+    // ── `remapvalue` 的字段（Windows 2.8.42 的构造函数 `FUN_1401bfbb0` 注入的
+    // 缺省：operation "multiply" / input "lifetimefraction" / output "size" /
+    // inputcomponent+outputcomponent "all" / transformfunction "none" /
+    // transforminputscale 2.0 / transformoctaves 3 / 两个 range 0..1 /
+    // 控制点 0/1；`FUN_1401d8040` 再补 `flags=1`）──
+    #[serde(default, deserialize_with = "de_string_opt_lenient")]
+    pub input: Option<String>,
+    #[serde(default, deserialize_with = "de_string_opt_lenient")]
+    pub output: Option<String>,
+    #[serde(default, deserialize_with = "de_string_opt_lenient")]
+    pub operation: Option<String>,
+    #[serde(default, deserialize_with = "de_string_opt_lenient")]
+    pub inputcomponent: Option<String>,
+    #[serde(default, deserialize_with = "de_string_opt_lenient")]
+    pub outputcomponent: Option<String>,
+    #[serde(default, deserialize_with = "de_string_opt_lenient")]
+    pub transformfunction: Option<String>,
+    /// 区间是 **vec3**（数值 = 三个分量同值；字符串/数组按分量解析）。
+    #[serde(default)]
+    pub inputrangemin: serde_json::Value,
+    #[serde(default)]
+    pub inputrangemax: serde_json::Value,
+    #[serde(default)]
+    pub outputrangemin: serde_json::Value,
+    #[serde(default)]
+    pub outputrangemax: serde_json::Value,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub inputcontrolpoint0: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub inputcontrolpoint1: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub outputcontrolpoint0: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub outputcontrolpoint1: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub transforminputscale: Option<f32>,
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub transformoctaves: Option<f32>,
     pub gravity: String,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub drag: Option<f32>,
@@ -1834,6 +1872,322 @@ fn remap_op_apply(op: u8, current: f32, mapped: f32) -> f32 {
     }
 }
 
+/// `remapvalue` 算子的编译结果（Windows 2.8.42：字符串词汇表在
+/// `0x140484e80`（20 项输入/输出）、`0x140484d90`（操作/变换）、`0x140261030`
+/// （分量），构造函数 `FUN_1401bfbb0` 注入缺省）。
+///
+/// `out_scalar`/`out_cp*`/`flags` 暂未消费（输出控制点/标量区间标志），
+/// 保留以便和 Windows 的编译结果逐字段对照。
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+struct RemapValueCfg {
+    /// 0 remap/set、1 multiply、2 add、3 subtract、其它 = 不写。
+    op: u8,
+    /// 输入/输出枚举：0 lifetimefraction、1 maxlifetime、2 size、3 opacity、4 speed、
+    /// 5 rotation、6 angularspeed、7 distancetocontrolpoint、
+    /// 8 positionbetweentwocontrolpoints、9 runtime、10 timeofday、
+    /// 11 particlesystemtime、12 layertime、13 color、14 position、15 velocity、
+    /// 16 controlpoint、17 deltatocontrolpoint、18 directiontocontrolpoint、
+    /// 19 layerorigin；21 = 不认识的字符串。
+    input: u8,
+    output: u8,
+    /// 0 all、1 x、2 y、3 z、4 sum、5 average、6 max、7 min；9 不认识。
+    in_comp: u8,
+    out_comp: u8,
+    /// 0 none、1 sine、2 square、3 saw、4 triangle、5 simplexnoise、6 fbmnoise。
+    transform: u8,
+    /// 区间（vec3）。`in_scalar`/`out_scalar` = JSON 里写的是**单个数字**
+    /// （内部已展开成三分量同值；"all" 分量按单值而不是模长处理）。
+    in_min: [f32; 3],
+    in_max: [f32; 3],
+    out_min: [f32; 3],
+    out_max: [f32; 3],
+    in_scalar: bool,
+    out_scalar: bool,
+    in_cp0: usize,
+    in_cp1: usize,
+    out_cp0: usize,
+    out_cp1: usize,
+    input_scale: f32,
+    octaves: i32,
+    flags: i32,
+    blend: Option<Blend>,
+}
+
+/// Windows 输入/输出词汇表（`FUN_140260f50` 的 20 项字符串表）。
+fn remap_io_enum(s: &str) -> u8 {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "lifetimefraction" => 0,
+        "maxlifetime" => 1,
+        "size" => 2,
+        "opacity" => 3,
+        "speed" => 4,
+        "rotation" => 5,
+        "angularspeed" => 6,
+        "distancetocontrolpoint" => 7,
+        "positionbetweentwocontrolpoints" => 8,
+        "runtime" => 9,
+        "timeofday" => 10,
+        "particlesystemtime" => 11,
+        "layertime" => 12,
+        "color" => 13,
+        "position" => 14,
+        "velocity" => 15,
+        "controlpoint" => 16,
+        "deltatocontrolpoint" => 17,
+        "directiontocontrolpoint" => 18,
+        "layerorigin" => 19,
+        _ => 21,
+    }
+}
+
+/// `FUN_140260fb0`：remap=0 / multiply=1 / add=2 / subtract=3 / 其它=5。
+fn remap_operation_enum(s: &str) -> u8 {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "remap" | "set" => 0,
+        "multiply" => 1,
+        "add" => 2,
+        "subtract" => 3,
+        _ => 5,
+    }
+}
+
+/// `FUN_140261030`：all=0 / x=1 / y=2 / z=3 / sum=4 / average=5 / max=6 / min=7。
+fn remap_component_enum(s: &str) -> u8 {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "all" => 0,
+        "x" => 1,
+        "y" => 2,
+        "z" => 3,
+        "sum" => 4,
+        "average" => 5,
+        "max" => 6,
+        "min" => 7,
+        _ => 9,
+    }
+}
+
+/// 变换表（紧挨在输出糖表之后）：none=0 / sine=1 / square=2 / saw=3 /
+/// triangle=4 / simplexnoise=5 / fbmnoise=6 / 其它=7。
+fn remap_transform_enum(s: &str) -> u8 {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "none" => 0,
+        "sine" => 1,
+        "square" => 2,
+        "saw" => 3,
+        "triangle" => 4,
+        "simplexnoise" => 5,
+        "fbmnoise" => 6,
+        _ => 7,
+    }
+}
+
+/// JSON 区间 → vec3。数字 = 三分量同值（`scalar=true`）；字符串/数组按空白或
+/// 元素解析（1 个值同样展开；2 个值补 0；缺省用 `default`）。
+fn remap_range(v: &serde_json::Value, default: f32) -> ([f32; 3], bool) {
+    let inner = match v {
+        serde_json::Value::Object(m) => m.get("value").unwrap_or(&serde_json::Value::Null),
+        other => other,
+    };
+    match inner {
+        serde_json::Value::Number(n) => {
+            let x = n.as_f64().unwrap_or(default as f64) as f32;
+            ([x, x, x], true)
+        }
+        serde_json::Value::String(s) => {
+            let p: Vec<f32> = s.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            match p.len() {
+                0 => ([default; 3], true),
+                1 => ([p[0]; 3], true),
+                _ => ([p[0], p[1], *p.get(2).unwrap_or(&0.0)], false),
+            }
+        }
+        serde_json::Value::Array(a) => {
+            let p: Vec<f32> = a
+                .iter()
+                .filter_map(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+                .map(|x| x as f32)
+                .collect();
+            match p.len() {
+                0 => ([default; 3], true),
+                1 => ([p[0]; 3], true),
+                _ => ([p[0], p[1], *p.get(2).unwrap_or(&0.0)], false),
+            }
+        }
+        _ => ([default; 3], true),
+    }
+}
+
+impl RemapValueCfg {
+    fn from_op(op: &Operator) -> RemapValueCfg {
+        // Windows 构造函数注入的缺省（缺键时等价于这些字符串/数值）。
+        let input = op
+            .input
+            .as_deref()
+            .map(remap_io_enum)
+            .unwrap_or(0); // lifetimefraction
+        let output = op
+            .output
+            .as_deref()
+            .map(remap_io_enum)
+            .unwrap_or(2); // size
+        let operation = op
+            .operation
+            .as_deref()
+            .map(remap_operation_enum)
+            .unwrap_or(1); // multiply
+        let transform = op
+            .transformfunction
+            .as_deref()
+            .map(remap_transform_enum)
+            .unwrap_or(0); // none
+        let (in_min, in_scalar) = remap_range(&op.inputrangemin, 0.0);
+        let (in_max, _) = remap_range(&op.inputrangemax, 1.0);
+        let (out_min, out_scalar) = remap_range(&op.outputrangemin, 0.0);
+        let (out_max, _) = remap_range(&op.outputrangemax, 1.0);
+        RemapValueCfg {
+            op: operation,
+            input,
+            output,
+            in_comp: op
+                .inputcomponent
+                .as_deref()
+                .map(remap_component_enum)
+                .unwrap_or(0),
+            out_comp: op
+                .outputcomponent
+                .as_deref()
+                .map(remap_component_enum)
+                .unwrap_or(0),
+            transform,
+            in_min,
+            in_max,
+            out_min,
+            out_max,
+            in_scalar,
+            out_scalar,
+            in_cp0: cp_index(op.inputcontrolpoint0),
+            in_cp1: cp_index(Some(op.inputcontrolpoint1.unwrap_or(1.0))),
+            out_cp0: cp_index(op.outputcontrolpoint0),
+            out_cp1: cp_index(Some(op.outputcontrolpoint1.unwrap_or(1.0))),
+            input_scale: op.transforminputscale.unwrap_or(2.0),
+            octaves: op.transformoctaves.unwrap_or(3.0).round().clamp(1.0, 8.0) as i32,
+            flags: op.flags.unwrap_or(1.0) as i32,
+            blend: Blend::from_op(op),
+        }
+    }
+}
+
+/// 向量按分量枚举归约（`all` 对**标量区间**取 x；对真正的向量取模长）。
+fn remap_reduce(v: [f32; 3], comp: u8, scalar: bool) -> f32 {
+    match comp {
+        1 => v[0],
+        2 => v[1],
+        3 => v[2],
+        4 => v[0] + v[1] + v[2],
+        5 => (v[0] + v[1] + v[2]) / 3.0,
+        6 => v[0].max(v[1]).max(v[2]),
+        7 => v[0].min(v[1]).min(v[2]),
+        _ => {
+            if scalar {
+                v[0]
+            } else {
+                len3(v)
+            }
+        }
+    }
+}
+
+/// 分量写掩码：`all`（以及 sum/average/max/min/未知）= 三个分量都写。
+fn remap_write_axis(comp: u8) -> [bool; 3] {
+    match comp {
+        1 => [true, false, false],
+        2 => [false, true, false],
+        3 => [false, false, true],
+        _ => [true, true, true],
+    }
+}
+
+/// 一个区间的标量归一化 + 变换 + 输出区间（vec3）。`raw` 是输入向量，
+/// `raw_scalar` = 输入本身是标量（无需按分量归约）。
+fn remap_value(r: &RemapValueCfg, raw: [f32; 3], raw_scalar: bool) -> [f32; 3] {
+    let raw_s = if raw_scalar {
+        raw[0]
+    } else {
+        remap_reduce(raw, r.in_comp, false)
+    };
+    let in_min = remap_reduce(r.in_min, r.in_comp, r.in_scalar);
+    let in_max = remap_reduce(r.in_max, r.in_comp, r.in_scalar);
+    let span = in_max - in_min;
+    let t = if span.abs() > 1e-9 {
+        ((raw_s - in_min) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let xs = t * r.input_scale;
+    let tx = match r.transform {
+        1 => (xs * std::f32::consts::TAU).sin() * 0.5 + 0.5,
+        2 => {
+            if (xs * std::f32::consts::TAU).sin() >= 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        3 => xs - xs.floor(),
+        4 => {
+            let f = xs - xs.floor();
+            (2.0 * f - 1.0).abs()
+        }
+        5 => ((perlin_noise(xs, 0.0, 0.0) + 1.0) * 0.5).clamp(0.0, 1.0),
+        6 => {
+            let mut sum = 0.0;
+            let mut amp = 1.0;
+            let mut freq = 1.0;
+            let mut max_amp = 0.0;
+            for _ in 0..r.octaves.max(1) {
+                sum += amp * perlin_noise(xs * freq, 0.0, 0.0);
+                max_amp += amp;
+                amp *= 0.5;
+                freq *= 2.0;
+            }
+            if max_amp < 1e-9 {
+                max_amp = 1.0;
+            }
+            ((sum / max_amp + 1.0) * 0.5).clamp(0.0, 1.0)
+        }
+        _ => xs,
+    };
+    [
+        r.out_min[0] + tx * (r.out_max[0] - r.out_min[0]),
+        r.out_min[1] + tx * (r.out_max[1] - r.out_min[1]),
+        r.out_min[2] + tx * (r.out_max[2] - r.out_min[2]),
+    ]
+}
+
+/// 操作数应用（带 blend 权重；remap=替换、multiply 乘、add/subtract 加减）。
+fn remap_apply(op: u8, cur: f32, mapped: f32, blend: f32) -> f32 {
+    match op {
+        0 => cur * (1.0 - blend) + mapped * blend,
+        1 => cur * (1.0 + (mapped - 1.0) * blend),
+        2 => cur + mapped * blend,
+        3 => cur - mapped * blend,
+        _ => cur,
+    }
+}
+
+/// vec3 逐分量应用，按 `comp` 只写选中的轴。
+fn remap_apply_vec(op: u8, cur: [f32; 3], mapped: [f32; 3], comp: u8, blend: f32) -> [f32; 3] {
+    let axis = remap_write_axis(comp);
+    let mut out = cur;
+    for i in 0..3 {
+        if axis[i] {
+            out[i] = remap_apply(op, cur[i], mapped[i], blend);
+        }
+    }
+    out
+}
+
 /// `maintaindistancetocontrolpoint`：把粒子约束在以控制点为球心、半径 `distance` 的球面上。
 /// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:1732-1767` —— `variablestrength <= 0`
 /// 时直接把粒子沿径向放到球面（按 blend 权重插值）；`> 0` 时给一个大小
@@ -2325,6 +2679,9 @@ pub struct ParticleSystem {
     mapseq: Option<MapSeqCfg>,
     /// `mapsequencebetweencontrolpoints`（初始化器）。
     mapseq_between: Option<MapSeqBetweenCfg>,
+    /// `remapvalue` 算子（按 preset 声明顺序执行；渲染期输出 opacity/size/color，
+    /// 模拟期输出 velocity/speed/rotation/angularspeed/position）。
+    remap_ops: Vec<RemapValueCfg>,
     /// `mapsequencearoundcontrolpoint` 的**跨粒子序号**（OWE/linux-WE 都是"每 spawn 一次 +1"）。
     seq_index: i32,
     /// `rope` / `ropetrail` 渲染器配置（`None` = 普通 sprite/spritetrail）。
@@ -2398,6 +2755,7 @@ impl ParticleSystem {
         let mut maintain_between = false;
         let mut mapseq: Option<MapSeqCfg> = None;
         let mut mapseq_between: Option<MapSeqBetweenCfg> = None;
+        let mut remap_ops: Vec<RemapValueCfg> = Vec::new();
         let mut init_audio = AudioCfg::default();
         let mut turb_audio = AudioCfg::default();
         // 本次：各算子的 blend-in/out（见 [`Blend`]）
@@ -2605,6 +2963,11 @@ impl ParticleSystem {
                         maxspeed: op.maxspeed.unwrap_or(100.0),
                         blend: Blend::from_op(op),
                     });
+                }
+                // `remapvalue`：见 [`RemapValueCfg`]。Windows 2.8.42 的缺省与词汇表
+                // 直接来自 `FUN_1401bfbb0` / `FUN_140260f50`。
+                "remapvalue" if new_ops_on() => {
+                    remap_ops.push(RemapValueCfg::from_op(op));
                 }
                 // `maintaindistancebetweencontrolpoints`：把沿 CP0→CP1 的投影夹在
                 // 线段内，垂直偏移保持不变（wallpaper-scene-renderer 同款）。
@@ -2936,6 +3299,7 @@ impl ParticleSystem {
             osc_size,
             mapseq,
             mapseq_between,
+            remap_ops,
             seq_index: 0,
             rope,
             trail_hist: std::collections::HashMap::new(),
@@ -3329,6 +3693,163 @@ impl ParticleSystem {
         }
     }
 
+    /// `remapvalue` 的输入源 → `(vec3, 是否标量)`。
+    /// 枚举顺序与 Windows 的 20 项字符串表一致（见 [`RemapValueCfg`]）。
+    fn remap_input(
+        r: &RemapValueCfg,
+        p: &Particle,
+        alpha: f32,
+        size: f32,
+        color: [f32; 3],
+        cp: &[[f32; 3]],
+        origin: [f32; 3],
+        time: f32,
+    ) -> ([f32; 3], bool) {
+        let scalar = |v: f32| ([v, v, v], true);
+        match r.input {
+            0 => scalar(p.age / p.life.max(1e-6)), // lifetimefraction
+            1 => scalar(p.life),                   // maxlifetime
+            2 => scalar(size),
+            3 => scalar(alpha),
+            4 => scalar(len3(p.vel)), // speed
+            5 => (p.rot, false),
+            6 => scalar(len3(p.ang_vel)), // angularspeed
+            7 => {
+                let cp = cp[r.in_cp0];
+                scalar(len3([p.pos[0] - cp[0], p.pos[1] - cp[1], p.pos[2] - cp[2]]))
+            }
+            8 => {
+                let cp0 = cp[r.in_cp0];
+                let cp1 = cp[r.in_cp1];
+                let line = [cp1[0] - cp0[0], cp1[1] - cp0[1], cp1[2] - cp0[2]];
+                let len2 = dot3(line, line);
+                let t = if len2 > 1e-9 {
+                    (dot3(
+                        [p.pos[0] - cp0[0], p.pos[1] - cp0[1], p.pos[2] - cp0[2]],
+                        line,
+                    ) / len2)
+                        .clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                scalar(t)
+            }
+            // runtime / layertime / particlesystemtime：本渲染器只有一个模拟时钟。
+            9 | 11 | 12 => scalar(time),
+            10 => {
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0);
+                scalar((secs.rem_euclid(86400.0) / 86400.0) as f32)
+            }
+            13 => (color, false),
+            14 => (p.pos, false),
+            15 => (p.vel, false),
+            16 => (cp[r.in_cp0], false),
+            17 => {
+                let cp = cp[r.in_cp0];
+                ([p.pos[0] - cp[0], p.pos[1] - cp[1], p.pos[2] - cp[2]], false)
+            }
+            18 => {
+                let cp = cp[r.in_cp0];
+                let mut d = [cp[0] - p.pos[0], cp[1] - p.pos[1], cp[2] - p.pos[2]];
+                let l = len3(d);
+                if l > 1e-9 {
+                    d = [d[0] / l, d[1] / l, d[2] / l];
+                } else {
+                    d = [0.0; 3];
+                }
+                (d, false)
+            }
+            19 => (origin, false),
+            _ => scalar(0.0),
+        }
+    }
+
+    /// `remapvalue` 的**模拟期**输出（velocity / speed / rotation / angularspeed / position）。
+    /// 每个子步执行一次（WE 的算子按 tick 执行，多个乘法输出会逐帧累积）。
+    /// `cp`/`origin`/`time`/`alpha_mul` 从 `self` 复制进来 —— 调用点在
+    /// `self.particles.iter_mut()` 里，不能再借 `self`。
+    fn apply_remap_sim(
+        ops: &[RemapValueCfg],
+        cp: &[[f32; 3]],
+        origin: [f32; 3],
+        time: f32,
+        alpha_mul: f32,
+        p: &mut Particle,
+    ) {
+        if ops.is_empty() {
+            return;
+        }
+        let t01 = p.age / p.life.max(1e-6);
+        let alpha = p.alpha0 * alpha_mul;
+        let size = p.size;
+        let color = p.color;
+        for r in ops {
+            let out = r.output;
+            if !matches!(out, 4 | 5 | 6 | 14 | 15) {
+                continue;
+            }
+            let blend = r.blend.map(|b| b.weight(t01)).unwrap_or(1.0);
+            let (raw, sc) = Self::remap_input(r, p, alpha, size, color, cp, origin, time);
+            let mapped = remap_value(r, raw, sc);
+            match out {
+                // speed：改速度**模长**，方向保留（`remap` = 直接设定）。
+                4 => {
+                    let sp = len3(p.vel);
+                    let ns = remap_apply(r.op, sp, mapped[0], blend);
+                    if sp > 1e-9 {
+                        let k = ns / sp;
+                        p.vel = [p.vel[0] * k, p.vel[1] * k, p.vel[2] * k];
+                    }
+                }
+                5 => p.rot = remap_apply_vec(r.op, p.rot, mapped, r.out_comp, blend),
+                6 => {
+                    let sp = len3(p.ang_vel);
+                    let ns = remap_apply(r.op, sp, mapped[0], blend);
+                    if sp > 1e-9 {
+                        let k = ns / sp;
+                        p.ang_vel = [p.ang_vel[0] * k, p.ang_vel[1] * k, p.ang_vel[2] * k];
+                    }
+                }
+                14 => p.pos = remap_apply_vec(r.op, p.pos, mapped, r.out_comp, blend),
+                15 => p.vel = remap_apply_vec(r.op, p.vel, mapped, r.out_comp, blend),
+                _ => {}
+            }
+        }
+    }
+
+    /// `remapvalue` 的**渲染期**输出（opacity / size / color）：在 `build` 里按
+    /// `alpha`/`size`/`col` 的当前值应用（输入 opacity/size/color 也看到当前值）。
+    fn apply_remap_render(
+        &self,
+        p: &Particle,
+        mut a: f32,
+        mut size: f32,
+        mut col: [f32; 3],
+        t01: f32,
+    ) -> (f32, f32, [f32; 3]) {
+        for r in &self.remap_ops {
+            let out = r.output;
+            if !matches!(out, 2 | 3 | 13) {
+                continue;
+            }
+            let blend = r.blend.map(|b| b.weight(t01)).unwrap_or(1.0);
+            let (raw, sc) =
+                Self::remap_input(r, p, a, size, col, &self.cp, self.origin, self.time);
+            let mapped = remap_value(r, raw, sc);
+            match out {
+                3 => a = remap_apply(r.op, a, mapped[0], blend),
+                2 => size = remap_apply(r.op, size, mapped[0], blend),
+                13 => col = remap_apply_vec(r.op, col, mapped, r.out_comp, blend),
+                _ => {}
+            }
+        }
+        (a, size, col)
+    }
+
+
     /// 把一粒子的局部 `(pos, vel)` 过 [`Self::dir_m3`]（方向空间）后的**场景**值。
     /// 诊断/探针必须看这个 —— 否则 `WE_PARTICLE_DIR_SPACE=world` 转过去的方向在 dump
     /// 里仍是局部的（Ice 的碎屑会被误读成"还在往下掉"）。
@@ -3489,6 +4010,13 @@ impl ParticleSystem {
         let blend_vortex = self.blend_vortex;
         let blend_attract = self.blend_attract;
         // ── 本次新增算子（Copy 出来再进 `iter_mut`，避免借用冲突）──
+        // `remapvalue` 的模拟期输出也要在 `iter_mut` 里执行 ⇒ 连同控制点/原点/时钟一起复制。
+        let (remap_ops, remap_cp) = if self.remap_ops.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            (self.remap_ops.clone(), self.cp.clone())
+        };
+        let (remap_origin, remap_time, remap_alpha) = (self.origin, self.time, self.alpha);
         // `vortex` 的音频模式 >0 且**没有音频** ⇒ 整条算子跳过（linux-WE `CParticle.cpp:1324-1327`）。
         let vortex = self
             .vortex
@@ -3957,6 +4485,15 @@ impl ParticleSystem {
                     }
                 }
             }
+            // `remapvalue` 的模拟期输出（velocity/speed/rotation/angularspeed/position）。
+            Self::apply_remap_sim(
+                &remap_ops,
+                &remap_cp,
+                remap_origin,
+                remap_time,
+                remap_alpha,
+                p,
+            );
             let _ = life_mul;
         }
         self.particles.retain(|p| p.age < p.life);
@@ -4795,6 +5332,12 @@ impl ParticleSystem {
                     ];
                 }
             }
+            // `remapvalue` 的渲染期输出（opacity/size/color；在其它算子之后、
+            // 顶点颜色生成之前，与 WE 的算子声明顺序一致）。
+            let (ra, rs, rc) = self.apply_remap_render(p, a, size, col, t);
+            a = ra;
+            size = rs;
+            col = rc;
             // oscillateposition：按 mask 方向做正弦位移（简化）
             let mut pos = p.pos;
             let mut vel = p.vel;
@@ -5082,6 +5625,10 @@ impl ParticleSystem {
                 ];
             }
         }
+        let (ra, rs, rc) = self.apply_remap_render(p, a, size, col, t);
+        a = ra;
+        size = rs;
+        col = rc;
         let mut pos = self.rope_xform_pos(p.pos);
         if let Some((_, _, mask, smin, smax)) = self.osc {
             let amp0 = smin + (smax - smin) * 0.5;
@@ -8139,8 +8686,7 @@ mod tests {
     /// `mapsequencebetweencontrolpoints` 的 count 缺省 = 发射器 `maxtoemitperperiod`
     /// （OWE `SceneParticleObjectParser.cpp:243-250`；官方 thunderbolt 就靠它成串）。
     #[test]
-    fn mapsequencebetween_uses_emitter_period_as_implicit_count() {
-        let preset: ParticlePreset = serde_json::from_str(
+    fn mapsequencebetween_uses_emitter_period_as_implicit_count() {        let preset: ParticlePreset = serde_json::from_str(
             r#"{
             "emitter":[{"name":"sphererandom","directions":"1 1 0","rate":100,"maxtoemitperperiod":32}],
             "initializer":[{"name":"lifetimerandom","min":1,"max":1},
@@ -8172,6 +8718,172 @@ mod tests {
             Some(32),
             "rope 分组大小与 mapsequence 的 count 同源"
         );
+    }
+
+    // ── remapvalue（Windows 2.8.42 的词汇表/缺省）──
+
+    fn remap_preset(operator: &str) -> ParticlePreset {
+        serde_json::from_str(&format!(
+            r#"{{
+            "emitter":[{{"name":"sphererandom","directions":"1 1 0","distancemin":0,"distancemax":1,"rate":0}}],
+            "initializer":[{{"name":"lifetimerandom","min":9,"max":9}},{{"name":"sizerandom","min":10,"max":10}}],
+            "operator":[{operator}],
+            "renderer":[{{"name":"sprite"}}],
+            "maxcount":4
+        }}"#
+        ))
+        .unwrap()
+    }
+
+    fn mk_remap_particle(age: f32, life: f32) -> Particle {
+        let mut p = mk_rope_particle(0, [0.0, 0.0, 0.0], 10.0);
+        p.age = age;
+        p.life = life;
+        p
+    }
+
+    /// Windows 构造函数 `FUN_1401bfbb0` 注入的缺省：operation=multiply、
+    /// input=lifetimefraction、output=size、transform=none、scale=2、octaves=3、
+    /// range 0..1；`FUN_1401d8040` 再补 flags=1。
+    #[test]
+    fn remapvalue_defaults_match_the_windows_constructor() {
+        let ps = ParticleSystem::new(
+            remap_preset(r#"{"name":"remapvalue"}"#),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        let r = ps.remap_ops.first().expect("remapvalue 算子");
+        assert_eq!(r.op, 1, "operation 缺省 multiply");
+        assert_eq!(r.input, 0, "input 缺省 lifetimefraction");
+        assert_eq!(r.output, 2, "output 缺省 size");
+        assert_eq!(r.transform, 0, "transformfunction 缺省 none");
+        assert!((r.input_scale - 2.0).abs() < 1e-6);
+        assert_eq!(r.octaves, 3);
+        assert_eq!(r.flags, 1);
+        assert_eq!(r.in_min, [0.0; 3]);
+        assert_eq!(r.in_max, [1.0; 3]);
+        assert_eq!(r.out_min, [0.0; 3]);
+        assert_eq!(r.out_max, [1.0; 3]);
+        assert_eq!((r.in_cp0, r.in_cp1), (0, 1));
+        assert_eq!((r.out_cp0, r.out_cp1), (0, 1));
+    }
+
+    /// 词汇表/枚举：与 Windows 的 20 项输入表和分量/操作/变换表逐项对照。
+    #[test]
+    fn remapvalue_vocabulary_matches_windows() {
+        assert_eq!(remap_io_enum("lifetimefraction"), 0);
+        assert_eq!(remap_io_enum("particlesystemtime"), 11);
+        assert_eq!(remap_io_enum("layertime"), 12);
+        assert_eq!(remap_io_enum("positionbetweentwocontrolpoints"), 8);
+        assert_eq!(remap_io_enum("directiontocontrolpoint"), 18);
+        assert_eq!(remap_io_enum("layerorigin"), 19);
+        assert_eq!(remap_io_enum("nonsense"), 21);
+        assert_eq!(remap_component_enum("all"), 0);
+        assert_eq!(remap_component_enum("z"), 3);
+        assert_eq!(remap_component_enum("average"), 5);
+        assert_eq!(remap_component_enum("norm"), 9, "Windows 没有 norm");
+        assert_eq!(remap_operation_enum("remap"), 0);
+        assert_eq!(remap_operation_enum("multiply"), 1);
+        assert_eq!(remap_operation_enum("subtract"), 3);
+        assert_eq!(remap_transform_enum("none"), 0);
+        assert_eq!(remap_transform_enum("sine"), 1);
+        assert_eq!(remap_transform_enum("fbmnoise"), 6);
+        assert_eq!(remap_transform_enum("cosine"), 7, "Windows 没有 cosine");
+    }
+
+    fn remap_cfg(input: u8, output: u8, transform: u8) -> RemapValueCfg {
+        RemapValueCfg {
+            op: 0,
+            input,
+            output,
+            in_comp: 0,
+            out_comp: 0,
+            transform,
+            in_min: [0.0; 3],
+            in_max: [1.0; 3],
+            out_min: [0.0; 3],
+            out_max: [100.0; 3],
+            in_scalar: true,
+            out_scalar: true,
+            in_cp0: 0,
+            in_cp1: 1,
+            out_cp0: 0,
+            out_cp1: 1,
+            input_scale: 1.0,
+            octaves: 3,
+            flags: 1,
+            blend: None,
+        }
+    }
+
+    /// 变换函数（`FUN_140261120` 的 7 项表）与操作（`FUN_140260fb0`）的数值语义。
+    #[test]
+    fn remapvalue_transforms_and_operations_follow_windows() {
+        // t=0.25（lifetimefraction 0.25、inputrange 0..1）⇒ 各变换在 xs=0.25 的值。
+        let mut r = remap_cfg(0, 2, 0);
+        assert!((remap_value(&r, [0.25, 0.25, 0.25], true)[0] - 25.0).abs() < 1e-4);
+        r.transform = 1; // sine：sin(π/2)=1 ⇒ 100
+        assert!((remap_value(&r, [0.25, 0.25, 0.25], true)[0] - 100.0).abs() < 1e-3);
+        r.transform = 2; // square：sin(π/2)=1 >= 0 ⇒ 100
+        assert!((remap_value(&r, [0.25, 0.25, 0.25], true)[0] - 100.0).abs() < 1e-4);
+        r.transform = 3; // saw：frac(0.25)=0.25 ⇒ 25
+        assert!((remap_value(&r, [0.25, 0.25, 0.25], true)[0] - 25.0).abs() < 1e-4);
+        r.transform = 4; // triangle：|2*0.25-1|=0.5 ⇒ 50
+        assert!((remap_value(&r, [0.25, 0.25, 0.25], true)[0] - 50.0).abs() < 1e-4);
+
+        // 操作：remap=替换、multiply=乘、add/subtract=加减。
+        assert!((remap_apply(0, 2.0, 5.0, 1.0) - 5.0).abs() < 1e-6);
+        assert!((remap_apply(1, 2.0, 5.0, 1.0) - 10.0).abs() < 1e-6);
+        assert!((remap_apply(2, 2.0, 5.0, 1.0) - 7.0).abs() < 1e-6);
+        assert!((remap_apply(3, 2.0, 5.0, 1.0) + 3.0).abs() < 1e-6);
+        // blend=0.5：multiply 从 1 到 5 的一半 ⇒ 2*(1+(5-1)*0.5)=6。
+        assert!((remap_apply(1, 2.0, 5.0, 0.5) - 6.0).abs() < 1e-6);
+    }
+
+    /// 端到端：`remapvalue` 缺省（lifetimefraction→size，none×2，multiply）在
+    /// 半寿命时把 size 变成 2×（t=0.5 ⇒ xs=1 ⇒ mapped=1 ⇒ size*=1）——
+    /// 用 `remap` 输出更容易断言：直接用 out range 10..20 ⇒ size=20。
+    #[test]
+    fn remapvalue_writes_render_attributes_in_build() {
+        let ps0 = ParticleSystem::new(
+            remap_preset(
+                r#"{"name":"remapvalue","operation":"remap","input":"lifetimefraction",
+                    "output":"size","outputrangemin":10,"outputrangemax":20}"#,
+            ),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        let mut ps = ps0;
+        ps.particles = vec![mk_remap_particle(0.5, 1.0)];
+        let mut out = Vec::new();
+        ps.build(&mut out);
+        assert_eq!(out.len(), 6);
+        // t=0.5、scale=2（Windows 缺省）⇒ xs=1 ⇒ mapped=20。
+        assert!((out[0][6] - 20.0).abs() < 1e-4, "size 应被 remap 成 20，实际 {}", out[0][6]);
+
+        // 颜色输出：out range 红→蓝、inputcomponent=x（默认 all 会写三分量；
+        // 这里显式 x 只改红通道）。
+        let mut ps2 = ParticleSystem::new(
+            remap_preset(
+                r#"{"name":"remapvalue","operation":"remap","input":"lifetimefraction",
+                    "output":"color","outputcomponent":"x",
+                    "outputrangemin":"1 0 0","outputrangemax":"0 0 1"}"#,
+            ),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps2.particles = vec![mk_remap_particle(0.5, 1.0)];
+        let mut out2 = Vec::new();
+        ps2.build(&mut out2);
+        // 颜色在顶点 [13..16]；原色 (1,0.8,0.6) ⇒ t=0.5, xs=1, mapped=outmax=0 ⇒ r=0。
+        assert!(out2[0][13].abs() < 1e-4, "红通道应被 remap 成 0，实际 {}", out2[0][13]);
+        assert!((out2[0][14] - 0.8).abs() < 1e-4, "绿通道不受 outputcomponent=x 影响");
     }
 
 }

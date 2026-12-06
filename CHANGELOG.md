@@ -43,6 +43,17 @@
   （OWE `ParticleParser.cpp:139`，此前落到 0 ⇒ 线段退化成点），`count` 缺省取发射器的
   `maxtoemitperperiod`（OWE `SceneParticleObjectParser.cpp:243-250`，官方 thunderbolt
   的 32 颗一条闪电即依赖它）。
+* **`remapvalue` 算子**：按 Windows 2.8.42 的词汇表与缺省实现（构造函数
+  `FUN_1401bfbb0`：`operation=multiply` / `input=lifetimefraction` / `output=size` /
+  `transformfunction=none` / `transforminputscale=2` / `transformoctaves=3` /
+  区间 0..1；`FUN_1401d8040` 补 `flags=1`）。输入/输出枚举严格按二进制里的 20 项
+  字符串表（`0x140484e80`）：lifetimefraction、maxlifetime、size、opacity、speed、
+  rotation、angularspeed、distancetocontrolpoint、positionbetweentwocontrolpoints、
+  runtime、timeofday、particlesystemtime、layertime、color、position、velocity、
+  controlpoint、deltatocontrolpoint、directiontocontrolpoint、layerorigin；区间是
+  **vec3**（数字 = 三分量同值），输出支持 opacity/size/color（渲染期）与
+  velocity/speed/rotation/angularspeed/position（模拟期），并带 blend 窗口。变换函数
+  支持 none/sine/square/saw/triangle/simplexnoise/fbmnoise。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 
