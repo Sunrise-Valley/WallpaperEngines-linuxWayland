@@ -2749,7 +2749,7 @@ impl AppModel {
     /// `kernel::shutdown()` 自己只停"本次由本程序启动的"内核，并且幂等 ——
     /// `Drop`/`main` 里再调也不会重复 stop。
     fn quit(&mut self) -> Task<cosmic::Action<Message>> {
-        eprintln!("[quit] 退出程序：先停内核（只停本次由本程序启动的），再退出事件循环");
+        eprintln!("[quit] 退出程序：先停内核（UI 是内核属主），再退出事件循环");
         kernel::shutdown();
         // 托盘图标先摘掉：进程还要退一小会儿，别在面板上留个点不动的死图标。
         tray::shutdown();

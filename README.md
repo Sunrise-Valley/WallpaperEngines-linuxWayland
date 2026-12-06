@@ -256,9 +256,12 @@ apt 会拒绝这个包；在那里（或那个发行版的容器里）跑 `./pac
 | `/usr/share/icons/hicolor/scalable/apps/io.github.wallpaperhub.WallpaperHub.svg` | 图标 |
 | `/usr/share/doc/wallpaper-hub/` | `README.md`（中文）、`README.en.md`、`ARCHITECTURE.md`、`CHANGELOG.md`、`copyright` |
 
-两个 unit 都是 `WantedBy=graphical-session.target`，所以启用一次就够 —— 每次登录都会重连。
-`wallpaper-hub.service` 会一并启动内核；如果你喜欢手动开界面，也可以只启用内核
-（`systemctl --user enable --now wallpaper-native-kernel.service`）。
+内核 unit **默认不随登录启动**：`wallpaper-hub` 启动时会检查 socket 与 `we-native`
+进程（有就复用，绝不重复开），没有才 `systemctl --user start`；托盘「退出」或
+SIGTERM 时会先发控制面 `quit`，再停内核 unit。这就是 Windows 版“关掉界面 = 关掉后台”的
+行为。想要登录后直接出现界面，可以启用 UI unit：
+`systemctl --user enable --now wallpaper-hub.service`（它会一并拉起内核）。
+不要只启用内核 unit —— 那样内核会在没有 UI 的情况下常驻，和这套生命周期相悖。
 
 重启策略是故意不同的。`wallpaper-hub.service` 是 `Restart=on-failure` 加
 `SuccessExitStatus=0`，所以**正常退出（托盘「退出」/ SIGTERM）不会被重新拉起**；只有崩溃

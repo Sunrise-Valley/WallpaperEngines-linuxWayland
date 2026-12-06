@@ -2,22 +2,20 @@
 //
 //! 内核服务（`wallpaper-native-kernel.service`）的生命周期 —— **绑在 app 上**。
 //!
-//! 规则只有三条（用户明确要求）：
+//! 规则（Windows 版的操作习惯）：
 //!
-//! 1. **启动 app ⇒ 确保内核在跑**：内核不是 active 就 `systemctl --user start`，
-//!    然后**有界重试**等 socket 可连。整个过程在后台线程里做，UI 一帧都不卡。
-//! 2. **关窗口 / 最小化 ≠ 退出**：那两条路根本不进这个模块（窗口只是隐藏）。
-//! 3. **真正退出 ⇒ 先停内核再退**：托盘「退出」、SIGTERM/SIGINT、事件循环返回
-//!    （`Drop`）全部走 [`shutdown`] 这**一条**路。
+//! 1. **启动 app ⇒ 确保内核在跑**：已有可连的 socket / 已有 `we-native` 进程就
+//!    **复用**，绝不重复开第二份；都没有才 `systemctl --user start`。
+//! 2. **关窗口 / 最小化 ≠ 退出**：窗口只是隐藏，托盘图标留在状态栏，内核继续跑。
+//! 3. **真正退出（托盘「退出」/ SIGTERM / SIGINT）⇒ 停内核再退**：
+//!    先通过控制面发 `quit`（覆盖手动起的进程），再 `systemctl --user stop`。
+//! 4. 托盘退出只发一条 [`Message::Quit`]，收尾统一走 app 的 `quit()`，避免两份逻辑。
 //!
-//! 关键细节：**只停"本次由我们启动的"内核**。如果 app 启动时内核已经 active
-//! （登录时 systemd 起的、或用户自己起的），退出时**一个字节都不动它** ——
-//! 这就是 [`STARTED_BY_US`]。反过来说，只要 `start` 是我们发的，即使后来 socket
-//! 没等通（GPU 被占之类），退出时也要负责把它停掉。
-//!
-//! 内核 unit 里**不写** `PartOf=wallpaper-hub.service`：停 hub 时 systemd 会先停内核，
-//! 逻辑已经在这里了，两条路并存只会让"到底谁停的"变得说不清。
+//! 为什么不再区分"是不是我们启动的"：UI 现在就是内核的属主。内核在登录时被
+//! systemd 拉起、或用户手动起过，UI 退出时也一并收掉 —— 这正是 Windows 版
+//! "关掉 Wallpaper Engine 就退出后台"的行为。单实例 socket 保证同一时刻只有一个 UI。
 
+use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,25 +28,25 @@ use crate::app::Message;
 /// 内核 unit 名（用户级）。
 pub const UNIT: &str = "wallpaper-native-kernel.service";
 
-/// 本次会话是不是**我们**把内核启起来的。只有 true 才允许在退出时停它。
-static STARTED_BY_US: AtomicBool = AtomicBool::new(false);
-
 /// 关闭只做一次：托盘退出、信号、`Drop` 三条路都会调 [`shutdown`]。
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
 /// 启动结果（给 UI 显示真实原因用，不编"已就绪"）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootOutcome {
-    /// 启动时内核已经 active —— 不是我们起的，退出时不动它。
+    /// 启动时内核已经 active —— 复用现有进程。
     AlreadyActive,
-    /// 本次由我们 `systemctl start` 起来（退出时负责停）。
+    /// systemd unit 没 active，但已经有一个 `we-native` 进程/socket 在跑 —— 复用，不重复开。
+    AttachedExternal,
+    /// 本次由我们 `systemctl start` 起来。
     StartedByUs,
 }
 
 impl BootOutcome {
     pub fn note(self) -> &'static str {
         match self {
-            Self::AlreadyActive => "内核已在运行（不是本程序起的，退出时不会停它）",
+            Self::AlreadyActive => "内核已在运行（复用现有服务；退出本程序时会停掉）",
+            Self::AttachedExternal => "检测到已运行的 we-native（复用；退出本程序时会停掉）",
             Self::StartedByUs => "已启动内核服务（退出本程序时会一并停掉）",
         }
     }
@@ -73,9 +71,9 @@ pub fn decide_boot(active: bool) -> BootAction {
     }
 }
 
-/// 退出时该不该停内核：**只停自己起的**，且只停一次。
-pub fn should_stop(started_by_us: bool, already_stopped: bool) -> bool {
-    started_by_us && !already_stopped
+/// 退出时该不该停内核：只要还没停过就停（UI 是内核的属主）。
+pub fn should_stop(already_stopped: bool) -> bool {
+    !already_stopped
 }
 
 /// `systemctl --user stop` 的参数。
@@ -125,25 +123,64 @@ pub fn wait_for_socket(timeout: Duration) -> bool {
     }
 }
 
-/// 启动阶段：确保内核 active 且 socket 可连。
+/// 是否已经有一个 `we-native` 进程（不区分是不是 systemd 拉起的）。
+///
+/// 用途：**验重**。socket 还没建好时也不能抢着启动第二份 —— 手动起的进程
+/// 可能还在初始化 GPU 管线。
+pub fn process_running() -> bool {
+    Command::new("pgrep")
+        .args(["-x", "we-native"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// 启动阶段：确保内核可用；已有进程/socket 就复用，绝不重复开。
 ///
 /// **阻塞**（最多 `systemctl start` + 12 秒 socket 等待）—— 调用方必须放在后台线程里
 /// （见 `app.rs` 的 `Message::KernelBoot`），否则 UI 会卡在启动画面上。
 pub fn ensure_running() -> Result<BootOutcome, String> {
+    let sock = crate::wp::native::sock_path();
+    if UnixStream::connect(&sock).is_ok() {
+        let outcome = if is_active() {
+            BootOutcome::AlreadyActive
+        } else {
+            BootOutcome::AttachedExternal
+        };
+        eprintln!("[kernel] {}", outcome.note());
+        return Ok(outcome);
+    }
+
     let active = is_active();
+    // 有进程但 socket 还没起来：等它，而不是再启动一份。
+    if !active && process_running() {
+        if wait_for_socket(Duration::from_secs(5)) {
+            let outcome = BootOutcome::AttachedExternal;
+            eprintln!("[kernel] {}", outcome.note());
+            return Ok(outcome);
+        }
+        return Err(format!(
+            "检测到 we-native 已在运行，但 5 秒内 socket 仍不可连（{}）；\
+             为避免重复启动，本次不再拉起内核（请检查旧进程/残留 socket）",
+            sock.display()
+        ));
+    }
+
     let outcome = match decide_boot(active) {
         BootAction::Attach => BootOutcome::AlreadyActive,
         BootAction::Start => {
-            // 先记 ours **再**等 start：start 成功就意味着这个进程由我们负责收尾，
-            // 即使后面 socket 没等通也一样（否则会留下一个没人管的渲染器）。
             let out = systemctl(&["start", UNIT])?;
             if !out.status.success() {
+                // start 失败也可能只是"别人刚好把 socket 建好了"：能连上就复用。
+                if wait_for_socket(Duration::from_millis(600)) {
+                    let outcome = BootOutcome::AttachedExternal;
+                    eprintln!("[kernel] {}", outcome.note());
+                    return Ok(outcome);
+                }
                 let err = String::from_utf8_lossy(&out.stderr);
                 return Err(format!("启动内核服务失败：{}", err.trim()));
             }
-            STARTED_BY_US.store(true, Ordering::SeqCst);
             // 极端情况：启动这一步还没走完，用户已经从托盘退出（shutdown 已把 STOPPED 置位）。
-            // 那个时刻 shutdown 看到 ours=false 不会停它 ⇒ 这里补一刀，别留下孤儿渲染器。
             if STOPPED.load(Ordering::SeqCst) {
                 let _ = systemctl(&STOP_ARGS);
                 return Err("启动过程中程序已退出，内核已收回".into());
@@ -156,6 +193,7 @@ pub fn ensure_running() -> Result<BootOutcome, String> {
     let wait = match outcome {
         BootOutcome::AlreadyActive => Duration::from_secs(3),
         BootOutcome::StartedByUs => Duration::from_secs(12),
+        BootOutcome::AttachedExternal => Duration::from_secs(1),
     };
     if wait_for_socket(wait) {
         eprintln!("[kernel] {}", outcome.note());
@@ -165,23 +203,26 @@ pub fn ensure_running() -> Result<BootOutcome, String> {
             "内核服务{}，但 {} 秒内 socket 仍不可连（{}）—— 壁纸无法显示",
             if active { "显示 active" } else { "已启动" },
             wait.as_secs(),
-            crate::wp::native::sock_path().display()
+            sock.display()
         ))
     }
 }
 
-/// **唯一**的关闭路径：只停本次由我们启动的内核，幂等。
+/// **唯一**的关闭路径：停内核（quit 控制面 + systemctl stop），幂等。
 ///
 /// 托盘「退出」、SIGTERM/SIGINT、`AppModel::drop` 全部调它。
+/// 即使内核是登录时 systemd 起的或用户手动起的，UI 退出也一并停掉 ——
+/// UI 是内核的属主（Windows 版语义）。
 pub fn shutdown() {
-    let started = STARTED_BY_US.load(Ordering::SeqCst);
-    if !should_stop(started, STOPPED.swap(true, Ordering::SeqCst)) {
-        if !started {
-            eprintln!("[kernel] 退出：内核不是本次启动的，保持运行（不停它）");
-        }
+    if !should_stop(STOPPED.swap(true, Ordering::SeqCst)) {
         return;
     }
-    eprintln!("[kernel] 退出：请求停内核服务 {UNIT}（--no-block，避免和 systemd 的 stop job 互等）");
+    eprintln!("[kernel] 退出：停内核（先发 quit，再 systemctl stop {UNIT}）");
+    // 控制面 quit：覆盖"手动起的、不在 systemd 里的" we-native。
+    if let Ok(mut s) = UnixStream::connect(crate::wp::native::sock_path()) {
+        let _ = s.write_all(b"{\"cmd\":\"quit\"}\n");
+        let _ = s.flush();
+    }
     match systemctl(&STOP_ARGS) {
         Ok(out) if out.status.success() => {
             eprintln!("[kernel] 已把 stop job 交给 systemd（内核随后停止）")
@@ -251,10 +292,9 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_only_stops_what_we_started() {
-        assert!(should_stop(true, false), "我们起的 ⇒ 要停");
-        assert!(!should_stop(false, false), "别人起的 ⇒ 一个字节都不动");
-        assert!(!should_stop(true, true), "已经停过 ⇒ 不重复");
+    fn shutdown_stops_the_kernel_once() {
+        assert!(should_stop(false), "UI 是属主 ⇒ 退出要停");
+        assert!(!should_stop(true), "已经停过 ⇒ 不重复");
     }
 
     #[test]

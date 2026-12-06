@@ -51,8 +51,9 @@ fn main() -> cosmic::iced::Result {
                 println!(
                     "wallpaper-hub {} — COSMIC front-end for the native Wallpaper Engine kernel\n\n\
                      Usage: wallpaper-hub [--page <name>] [--apply-first] [--win-w N] [--win-h N]\n\n\
-                     The UI talks to the running kernel over $XDG_RUNTIME_DIR/we-native.sock;\n\
-                     start it with: systemctl --user enable --now wallpaper-native-kernel.service",
+                     The UI talks to the kernel over $XDG_RUNTIME_DIR/we-native.sock;\n\
+                     it starts the kernel service on launch (reusing an existing one) and\n\
+                     stops it when you quit from the tray. Closing the window only hides it.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -146,8 +147,8 @@ fn main() -> cosmic::iced::Result {
     // 事件循环**返回**是"静默退出"的唯一看不见的出口：run 正常返回 ⇒ 进程退出码 0、
     // 没有任何 panic/error（journal 里只剩 systemd 的 Consumed 行）。这里把它钉出来。
     //
-    // 退出闸门：AppModel::drop 已经调过 `kernel::shutdown()`（只停本次由本程序启动的
-    // 内核）；这里再调一次是因为 `run` 返回的路径上 Drop 的时机依赖实现，而 shutdown
+    // 退出闸门：AppModel::drop 已经调过 `kernel::shutdown()`（停掉 UI 属主的内核）；
+    // 这里再调一次是因为 `run` 返回的路径上 Drop 的时机依赖实现，而 shutdown
     // 是幂等的 —— 多这一下不会重复停，只会保证"进程走之前内核一定处理完"。
     kernel::shutdown();
     tray::shutdown();

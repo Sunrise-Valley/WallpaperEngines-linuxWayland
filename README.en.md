@@ -283,10 +283,15 @@ What lands where:
 | `/usr/share/icons/hicolor/scalable/apps/io.github.wallpaperhub.WallpaperHub.svg` | icon |
 | `/usr/share/doc/wallpaper-hub/` | `README.md` (Chinese), `README.en.md`, `ARCHITECTURE.md`, `CHANGELOG.md`, `copyright` |
 
-Both units are `WantedBy=graphical-session.target`, so enabling them once is enough —
-they reconnect on every login. `wallpaper-hub.service` starts the kernel too; you can
-enable just the kernel (`systemctl --user enable --now wallpaper-native-kernel.service`)
-if you prefer to open the UI by hand.
+The kernel unit is **not enabled at login by default**: `wallpaper-hub` checks the
+socket and any running `we-native` process on launch (reusing an existing one instead of
+starting a duplicate), and starts the unit only when neither exists. Exiting the UI
+(tray → Quit, or SIGTERM) sends the control-plane `quit` and then stops the kernel
+unit — Windows-style "closing the app closes the background renderer". To get the UI
+automatically at login, enable the UI unit:
+`systemctl --user enable --now wallpaper-hub.service` (it pulls in the kernel).
+Do not enable the kernel unit alone: it would keep running without a UI, which defeats
+this lifecycle.
 
 Restart policy differs on purpose. `wallpaper-hub.service` is `Restart=on-failure` with
 `SuccessExitStatus=0`, so **a clean exit (tray → Quit, or SIGTERM) is not respawned**;
