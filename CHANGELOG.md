@@ -4,6 +4,29 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.2] - 2026-12-06
+
+### Changed — 界面按 Windows 版结构重做（2026-12-06）
+
+* 主界面去掉左侧导航栏，改为顶部来源标签（已安装 / 发现 / 创意工坊）+ 右侧固定
+  **320px** 详情栏、**260px** 预览区；筛选改为 **230px** 左侧竖向面板。
+* 缩略图三档 **176 / 240 / 320**（默认 240×135），行距 16px；单击选中、
+  **双击直接应用**；方角卡片、40px 半透明标题条、选中 3px 强调色描边。
+* 底部统一状态 + 确认/取消操作条；翻页改为居中 `« 页码 »`；设置页改为
+  「性能 / 通用 / 音频 / 指针」四类标签 + groupBox 分区。
+* 布局尺寸直接取自 Windows 版 2.8.42 的 `ui/dist/styles/main.css`，模板在其
+  `scripts.js` 的 `$templateCache` 里（不是凭印象估的）。
+
+### Changed — 内核生命周期绑定到 UI（2026-12-06）
+
+* 启动 UI：先检查 `we-native.sock` 与 `we-native` 进程，已有就复用，**绝不重复开**；
+  都没有才 `systemctl --user start`。
+* 托盘「退出」/ SIGTERM：先发控制面 `quit`（覆盖手动起的进程），再停内核 unit；
+  UI 是内核属主，关掉 UI 就停掉后台（Windows 版语义）。
+* 内核 unit 不再随登录自启；需要登录自启界面时启用 `wallpaper-hub.service`。
+* 修复标题栏关闭按钮：libcosmic CSD 的 X 原来直接 `window::close()` 销毁窗口，
+  导致托盘「显示主窗口」找不到 toplevel；现在 X 只是最小化到托盘。
+
 ## [0.4.1] - 2026-12-06
 
 ### Fixed — `instanceoverride.count` 同时缩放发射率（2026-12-06）
@@ -464,6 +487,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[0.4.2]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.3.0...v0.3.1
