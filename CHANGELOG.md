@@ -4,6 +4,27 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.3] - 2026-12-06
+
+### Added — 真正的右侧属性竖条（2026-12-06）
+
+* 迷你模式改为独立的 **layer-shell 面板**：320px 宽、锚定屏幕右侧，主窗口真正
+  最小化，只占屏幕右边一条；不再靠缩主窗口，因此没有内容拉伸/重新适配。
+* 「仅属性」按钮 / `--mini` 进入；面板顶部「展开界面」或托盘「显示主窗口」退出并
+  还原主窗口。
+* winit 的 `set_minimized` 在这个 Wayland 后端是空实现，改走
+  `zcosmic_toplevel_manager_v1` 的 `set_minimized` / `unset_minimized`。
+
+### Changed — 色相滑条与滑块外观（2026-12-06）
+
+* 画面色彩的「色相」从圆形色盘改为普通滑条（范围 -π…π，读数仍显示角度）。
+* 所有滑条的把手从 8×24 细竖条改为 **16×16、4px 圆角**的方块，更好抓。
+
+### Fixed — 色彩拖动掉帧（2026-12-06）
+
+* 色彩滑块拖动期间不再每个 tick 同步写 cosmic-config（限频约 0.8s 一次），
+  松手 `ColorDragEnd` 强制落盘终值；滑块补了 `on_release`，终值不会丢。
+
 ## [0.4.2] - 2026-12-06
 
 ### Changed — 界面按 Windows 版结构重做（2026-12-06）
@@ -487,6 +508,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[0.4.3]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.3.1...v0.4.0
