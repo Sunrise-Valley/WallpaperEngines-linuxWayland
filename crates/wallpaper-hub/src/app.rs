@@ -240,9 +240,8 @@ pub struct AppModel {
     show_panel: bool,
     /// 已安装/创意工坊页左侧筛选栏是否展开（Windows 版 230px 竖向筛选栏）
     browse_filter_open: bool,
-    /// 迷你模式：只显示右侧属性面板；进入时把窗口缩成竖条，退出时还原原尺寸。
+    /// 迷你模式：只显示右侧属性面板（窗口位置不动）。
     mini: bool,
-    mini_prev_size: Option<(f32, f32)>,
     /// 设置页当前分类（0 性能 / 1 通用 / 2 音频 / 3 指针）
     settings_tab: usize,
     /// 只给截图用：属性面板开在**底部**（`--panel-bottom`）—— 本机没有输入模拟工具，
@@ -986,7 +985,6 @@ impl cosmic::Application for AppModel {
             show_panel: true,
             browse_filter_open: false,
             mini: mini_arg,
-            mini_prev_size: None,
             settings_tab: 0,
             panel_bottom: args.contains(&"--panel-bottom"),
             settings_bottom: args.contains(&"--settings-bottom"),
@@ -1226,25 +1224,6 @@ impl cosmic::Application for AppModel {
         tray::spawn();
         let boot = app.update(Message::KernelBoot);
         command = Task::batch(vec![command, boot]);
-
-        // --mini：启动即缩成属性栏竖条；同步 win_w，避免第一帧按 1488 宽排版。
-        if app.mini
-            && app.nav.active_data::<Page>().copied() != Some(Page::Settings)
-        {
-            let w = crate::ui::DETAIL_W + 2.0 * crate::ui::CONTENT_PAD_X;
-            let h = app.win_h.max(560.0);
-            app.win_w = w;
-            app.win_h = h;
-            if let Some(id) = app.core.main_window_id() {
-                command = Task::batch(vec![
-                    command,
-                    cosmic::iced::window::resize::<cosmic::Action<Message>>(
-                        id,
-                        cosmic::iced::Size::new(w, h),
-                    ),
-                ]);
-            }
-        }
 
         (app, command)
     }
@@ -2486,24 +2465,6 @@ impl cosmic::Application for AppModel {
 
             Message::ToggleMini => {
                 self.mini = !self.mini;
-                let (w, h) = if self.mini {
-                    self.mini_prev_size = Some((self.win_w, self.win_h));
-                    (
-                        crate::ui::DETAIL_W + 2.0 * crate::ui::CONTENT_PAD_X,
-                        self.win_h.max(560.0),
-                    )
-                } else {
-                    self.mini_prev_size.take().unwrap_or(WIN_DEFAULT)
-                };
-                // 立即同步布局宽度，别等 WindowResized（晚到一帧就会按旧宽度排版再裁掉）。
-                self.win_w = w;
-                self.win_h = h;
-                if let Some(id) = self.core.main_window_id() {
-                    return cosmic::iced::window::resize::<cosmic::Action<Message>>(
-                        id,
-                        cosmic::iced::Size::new(w, h),
-                    );
-                }
             }
 
             Message::SettingsTab(i) => {
