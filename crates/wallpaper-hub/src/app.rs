@@ -3712,7 +3712,8 @@ impl AppModel {
             self.card_h(),
             Message::Select(entry.id.clone()),
         )
-        .selected(selected);
+        .selected(selected)
+        .on_double_click(Message::Apply(entry.id.clone()));
         if playing {
             card = card.status("播放中", we_ui::ink_accent());
         }
@@ -4352,6 +4353,15 @@ impl AppModel {
         );
         if downloaded {
             card = card.status("已下载", Color::from_rgb(0.30, 0.72, 0.45));
+        }
+        // 已下载的工坊条目：双击同样直接应用（本地 id 与工坊 id 是两套编号）。
+        if let Some(local) = self
+            .wallpapers
+            .iter()
+            .find(|w| w.external_id == item.id)
+            .map(|w| w.id.clone())
+        {
+            card = card.on_double_click(Message::Apply(local));
         }
         card.into_element()
     }
@@ -5707,7 +5717,7 @@ impl AppModel {
                 bits.push(s);
             }
             None => bits.push(format!(
-                "{} 张壁纸 · 点缩略图选中，右侧看属性与画面",
+                "{} 张壁纸 · 单击选中 / 双击直接应用，右侧看属性与画面",
                 self.wallpapers.len()
             )),
         }

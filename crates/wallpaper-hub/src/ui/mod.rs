@@ -303,6 +303,7 @@ pub struct MediaCard {
     w: f32,
     h: f32,
     on_press: Message,
+    on_double: Option<Message>,
 }
 
 impl MediaCard {
@@ -323,12 +324,19 @@ impl MediaCard {
             w,
             h,
             on_press,
+            on_double: None,
         }
     }
 
     /// 左上角状态条（播放中 / 已下载…）。
     pub fn status(mut self, text: impl Into<String>, color: Color) -> Self {
         self.status = Some((text.into(), color));
+        self
+    }
+
+    /// 双击（第一次按下仍会发单击消息，所以双击前已经选中）。
+    pub fn on_double_click(mut self, msg: Message) -> Self {
+        self.on_double = Some(msg);
         self
     }
 
@@ -417,11 +425,13 @@ impl MediaCard {
             });
         stack = stack.push(border_layer);
 
-        widget::button::custom(stack)
-            .class(we_ui::bare_class())
-            .padding(0)
-            .width(Length::Fixed(self.w))
-            .on_press_down(self.on_press)
-            .into()
+        // 单击选中、双击应用：用 MouseArea（button 只有一套点击消息，且这里不需要按钮皮肤）。
+        let mut area = widget::mouse_area(stack)
+            .on_press(self.on_press)
+            .interaction(cosmic::iced::mouse::Interaction::Pointer);
+        if let Some(msg) = self.on_double {
+            area = area.on_double_click(msg);
+        }
+        area.into()
     }
 }
