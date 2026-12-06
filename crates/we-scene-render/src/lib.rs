@@ -4818,7 +4818,7 @@ impl SceneRenderer {
         // ⇒ 内核把整个渲染器丢掉重建（每 ~22 秒一次，白花 200ms+ 还打断动画）。
         // 现在直接从模拟器取上限，杜绝两处公式漂移。
         let maxc = sys.capacity().min(4096);
-        let batch = match self.gl.make_batch(&vs, &fs, tex, maxc, sheet, rv0) {
+        let batch = match self.gl.make_batch(&vs, &fs, None, tex, maxc, sheet, rv0) {
             Ok(b) => b,
             Err(e) => {
                 eprintln!("[场景] 粒子程序建不起来（{shader_name}）：{e}");
@@ -11527,7 +11527,7 @@ impl SceneRenderer {
                 let rgba = glow_texture_rgba(n, self.glow.falloff);
                 let tex = self.gl.make_texture(&rgba, n, n)?;
                 let (vs, fs) = shader::compose_stages_with(GLOW_VERT, GLOW_FRAG, &[]);
-                let bt = self.gl.make_batch(&vs, &fs, tex, 8192, [1.0, 1.0, 1.0, 1.0], [0.0; 4])?;
+                let bt = self.gl.make_batch(&vs, &fs, None, tex, 8192, [1.0, 1.0, 1.0, 1.0], [0.0; 4])?;
                 self.glow_batch = Some(bt);
                 println!(
                     "  [glow] 粒子光斑半径 {:.0} 场景单位 强度 {:.2} 衰减 {:.2}",

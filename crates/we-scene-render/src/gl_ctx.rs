@@ -631,6 +631,7 @@ impl Gl {
         &self,
         vs_src: &str,
         fs_src: &str,
+        gs_src: Option<&str>,
         tex: (glow::Texture, u32, u32),
         capacity: usize,
         sheet: [f32; 4],
@@ -650,9 +651,24 @@ impl Gl {
             if !gl.get_shader_compile_status(fs) {
                 return Err(format!("粒子片元 shader 编译失败:\n{}", gl.get_shader_info_log(fs)));
             }
+            let gs = match gs_src {
+                Some(src) => {
+                    let gs = gl.create_shader(glow::GEOMETRY_SHADER).map_err(|e| e.to_string())?;
+                    gl.shader_source(gs, src);
+                    gl.compile_shader(gs);
+                    if !gl.get_shader_compile_status(gs) {
+                        return Err(format!("粒子几何 shader 编译失败:\n{}", gl.get_shader_info_log(gs)));
+                    }
+                    Some(gs)
+                }
+                None => None,
+            };
             let program = gl.create_program().map_err(|e| e.to_string())?;
             gl.attach_shader(program, vs);
             gl.attach_shader(program, fs);
+            if let Some(ref gs) = gs {
+                gl.attach_shader(program, *gs);
+            }
             gl.link_program(program);
             if !gl.get_program_link_status(program) {
                 return Err(format!("粒子程序链接失败:\n{}", gl.get_program_info_log(program)));
@@ -661,6 +677,10 @@ impl Gl {
             gl.detach_shader(program, fs);
             gl.delete_shader(vs);
             gl.delete_shader(fs);
+            if let Some(gs) = gs {
+                gl.detach_shader(program, gs);
+                gl.delete_shader(gs);
+            }
 
             let vao = gl.create_vertex_array().map_err(|e| e.to_string())?;
             gl.bind_vertex_array(Some(vao));
