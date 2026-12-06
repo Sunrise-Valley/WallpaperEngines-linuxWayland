@@ -5896,11 +5896,10 @@ fn promo_stream(
 
 /// 卡片尺寸三档 `(宽, 高)`（16:9；逻辑像素）。
 ///
-/// 直接取 Windows 版 `main.css` 的 `.browseWallpaperImage` 档位：
-/// 小 96–128、默认 128–168、大 168–250。这里取每档上限：
-/// 128×72 / **168×94（默认）** / 250×141。
-const CARD_SIZES: [(f32, f32); 3] = [(128.0, 72.0), (168.0, 94.0), (250.0, 141.0)];
-/// 默认档 = 中（168×94），Windows 版的默认卡片上限。
+/// 结构照 Windows 版，但整体放大一档（用户反馈 168px 太小、看着不方便）：
+/// 小 176×99 / **中 240×135（默认）** / 大 320×180。
+const CARD_SIZES: [(f32, f32); 3] = [(176.0, 99.0), (240.0, 135.0), (320.0, 180.0)];
+/// 默认档 = 中（240×135）。
 const CARD_DEFAULT: usize = 1;
 /// 格子之间的最小间距（Windows 版默认卡片 margin 4px；多余宽度由 space-between 分摊）。
 const TILE_GAP: f32 = 4.0;
@@ -5929,7 +5928,7 @@ const FILTER_PANEL_KEY: &str = "panel";
 /// 的初值都取这里，别再各写一份。
 ///
 /// Windows 版结构：左右各 18px clientArea 边距 + 320px 详情栏；1488 宽窗口的左侧
-/// 主区 1132px，默认档 168px 卡片能排 6 列（带筛选栏时 5 列）。
+/// 主区 1132px，默认档 240px 卡片能排 4 列（带筛选栏时 3 列）。
 pub const WIN_DEFAULT: (f32, f32) = (1488.0, 900.0);
 
 /// 详情栏里预览区的可用尺寸（Windows 版 320 宽侧栏：左右各 20px 内边距 ⇒ 280×260）。
@@ -7645,18 +7644,18 @@ mod layout_tests {
         assert!(d.fire(0));
     }
 
-    /// 列数：Windows 版默认窗口 1488 ⇒ 左区 1132px，默认卡 168 ⇒ 6 列；
-    /// 打开 230px 筛选栏 ⇒ 902px 网格 ⇒ 5 列。
+    /// 列数：默认窗口 1488 ⇒ 左区 1132px，默认卡 240 ⇒ 4 列；
+    /// 打开 230px 筛选栏 ⇒ 902px 网格 ⇒ 3 列。
     #[test]
     fn tiles_per_row_follows_grid_width_and_card_size() {
         let (small, mid, large) = (CARD_SIZES[0].0, CARD_SIZES[1].0, CARD_SIZES[2].0);
         let left = crate::ui::left_width(content(1488.0), true);
-        assert_eq!(tiles_per_row(left, mid), 6);
-        assert_eq!(tiles_per_row(left - crate::ui::FILTER_W, mid), 5);
-        assert_eq!(tiles_per_row(left, small), 8);
-        assert_eq!(tiles_per_row(left, large), 4);
+        assert_eq!(tiles_per_row(left, mid), 4);
+        assert_eq!(tiles_per_row(left - crate::ui::FILTER_W, mid), 3);
+        assert_eq!(tiles_per_row(left, small), 6);
+        assert_eq!(tiles_per_row(left, large), 3);
         // 收起详情栏：左区 1452 ⇒ 更多列
-        assert_eq!(tiles_per_row(content(1488.0), mid), 8);
+        assert_eq!(tiles_per_row(content(1488.0), mid), 5);
         // 极窄：至少 1 列，绝不为 0
         assert_eq!(tiles_per_row(100.0, mid), 1);
         // 有上限
@@ -7700,25 +7699,25 @@ mod layout_tests {
         }
     }
 
-    /// **Windows 版默认密度**：1488 窗口、320 详情栏、默认档 168 ⇒ 6 列；
-    /// 打开 230 筛选栏 ⇒ 5 列。
+    /// **放大后的默认密度**：1488 窗口、320 详情栏、默认档 240 ⇒ 4 列；
+    /// 打开 230 筛选栏 ⇒ 3 列。
     #[test]
-    fn default_window_matches_windows_six_column_density() {
+    fn default_window_matches_enlarged_density() {
         let (w, h) = WIN_DEFAULT;
         let mid = CARD_SIZES[CARD_DEFAULT].0;
         let left = crate::ui::left_width(content(w), true);
         assert_eq!(left, 1132.0);
-        assert_eq!(tiles_per_row(left, mid), 6);
-        assert_eq!(tiles_per_row(left - crate::ui::FILTER_W, mid), 5);
-        assert_eq!(tiles_per_row(left, CARD_SIZES[0].0), 8);
-        assert_eq!(tiles_per_row(left, CARD_SIZES[2].0), 4);
+        assert_eq!(tiles_per_row(left, mid), 4);
+        assert_eq!(tiles_per_row(left - crate::ui::FILTER_W, mid), 3);
+        assert_eq!(tiles_per_row(left, CARD_SIZES[0].0), 6);
+        assert_eq!(tiles_per_row(left, CARD_SIZES[2].0), 3);
         assert!(h >= 800.0);
     }
 
     /// 宽度扫描表（`cargo test --release -- --nocapture` 可看）：每档列数 + 右侧剩余空白。
     #[test]
     fn width_scan_table_matches_windows_density() {
-        eprintln!("win_w | 小128 列 | 中168 列 | 大250 列");
+        eprintln!("win_w | 小176 列 | 中240 列 | 大320 列");
         for w in (1000..=2000).step_by(50) {
             let left = crate::ui::left_width(content(w as f32), true);
             let cell = |card: f32| tiles_per_row(left, card);
@@ -7729,16 +7728,16 @@ mod layout_tests {
                 cell(CARD_SIZES[2].0)
             );
         }
-        assert_eq!(tiles_per_row(1132.0, CARD_SIZES[1].0), 6);
-        assert_eq!(tiles_per_row(902.0, CARD_SIZES[1].0), 5);
+        assert_eq!(tiles_per_row(1132.0, CARD_SIZES[1].0), 4);
+        assert_eq!(tiles_per_row(902.0, CARD_SIZES[1].0), 3);
     }
 
-    /// 卡片三档直接对应 Windows 版：小 128 / 默认 168 / 大 250，都是 16:9。
+    /// 卡片三档放大：小 176 / 默认 240 / 大 320，都是 16:9。
     #[test]
-    fn default_card_matches_windows_tiers() {
-        assert_eq!(CARD_SIZES[CARD_DEFAULT], (168.0, 94.0));
-        assert_eq!(CARD_SIZES[0], (128.0, 72.0));
-        assert_eq!(CARD_SIZES[2], (250.0, 141.0));
+    fn default_card_matches_enlarged_tiers() {
+        assert_eq!(CARD_SIZES[CARD_DEFAULT], (240.0, 135.0));
+        assert_eq!(CARD_SIZES[0], (176.0, 99.0));
+        assert_eq!(CARD_SIZES[2], (320.0, 180.0));
         assert!(CARD_SIZES[0].0 < CARD_SIZES[1].0 && CARD_SIZES[1].0 < CARD_SIZES[2].0);
         for (w, h) in CARD_SIZES {
             assert!((w / h - 16.0 / 9.0).abs() < 0.03, "{w}×{h} 不是 16:9");
