@@ -986,6 +986,12 @@ pub struct Operator {
     /// 碰撞反弹系数（plane/sphere 的 bounce；缺省 1.0）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub bouncefactor: Option<f32>,
+    /// `collisionbox` / `collisionbounds` 的半尺寸（缺省 `1024 1024 256`）。
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    pub halfsize: String,
+    /// `collisionbox` / `collisionbounds` 的反弹恢复系数（缺省 1.0）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub restitution: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub stoprotationoncollision: Option<f32>,
     // ── 音频响应（`turbulence` / `vortex` 的 `audioprocessing*`；linux-WE
@@ -1814,6 +1820,17 @@ fn collision_behavior(s: Option<&str>, default: u8) -> u8 {
     }
 }
 
+/// `collisionbox` / `collisionbounds`：以控制点为中心的轴对齐盒体碰撞（逐轴压回
+/// 表面并沿该轴反射）。依据：wallpaper-scene-renderer `WPParticleParser.cpp:1900-1960`
+/// —— 半尺寸缺省 `1024 1024 256`、restitution 缺省 1.0；两个名字共用同一实现
+/// （bounds 是视口边界的近似）。
+#[derive(Debug, Clone, Copy)]
+struct CollideBoxCfg {
+    cp: usize,
+    half: [f32; 3],
+    restitution: f32,
+}
+
 /// `capvelocity`：把速度模钳到 `maxspeed`。
 /// 依据：wallpaper-scene-renderer `WPParticleParser.cpp:1708-1732`（`maxspeed` 缺省 100、
 /// 速度 ≤ 上限或 < 1e-9 时跳过、有 blend 时向恒等 1.0 插值）、WE 官方 lightning 预设
@@ -2164,6 +2181,8 @@ pub struct ParticleSystem {
     collide_sphere: Option<CollideSphereCfg>,
     /// `collisionplane`（无限平面碰撞）。
     collide_plane: Option<CollidePlaneCfg>,
+    /// `collisionbox` / `collisionbounds`（轴对齐盒体）。
+    collide_box: Vec<CollideBoxCfg>,
     /// `capvelocity`（速度模上限）。
     cap_velocity: Option<CapVelocityCfg>,
     /// `reducemovementnearcontrolpoint`（靠近控制点时减速；可多次出现）。
@@ -2233,6 +2252,7 @@ impl ParticleSystem {
         let mut collide: Option<CollideCfg> = None;
         let mut collide_sphere: Option<CollideSphereCfg> = None;
         let mut collide_plane: Option<CollidePlaneCfg> = None;
+        let mut collide_box: Vec<CollideBoxCfg> = Vec::new();
         let mut cap_velocity: Option<CapVelocityCfg> = None;
         let mut reduce_movement: Vec<ReduceMovementCfg> = Vec::new();
         let mut maintain_cp: Vec<MaintainDistanceCfg> = Vec::new();
@@ -2469,6 +2489,14 @@ impl ParticleSystem {
                         distance_outer: op.distanceouter.unwrap_or(100.0),
                         reduction_inner: op.reductioninner.unwrap_or(1.0),
                         reduction_outer: op.reductionouter.unwrap_or(0.0),
+                    });
+                }
+                // `collisionbox` / `collisionbounds`：见 `CollideBoxCfg`。
+                "collisionbox" | "collisionbounds" if new_ops_on() => {
+                    collide_box.push(CollideBoxCfg {
+                        cp: cp_index(op.controlpoint),
+                        half: v3(&op.halfsize, [1024.0, 1024.0, 256.0]),
+                        restitution: op.restitution.unwrap_or(1.0),
                     });
                 }
                 // `collisionsphere`：见 `CollideSphereCfg`。
@@ -2735,6 +2763,7 @@ impl ParticleSystem {
             collide,
             collide_sphere,
             collide_plane,
+            collide_box,
             cap_velocity,
             reduce_movement,
             maintain_cp,
@@ -3269,6 +3298,7 @@ impl ParticleSystem {
         let collide = self.collide;
         let collide_sphere = self.collide_sphere;
         let collide_plane = self.collide_plane;
+        let collide_box = self.collide_box.clone();
         let cap_velocity = self.cap_velocity;
         let reduce_movement = self.reduce_movement.clone();
         let maintain_cp = self.maintain_cp.clone();
@@ -3598,6 +3628,25 @@ impl ParticleSystem {
                 for i in 0..3 {
                     let m = if i < 2 { motion[i] } else { 1.0 };
                     p.pos[i] += self.gravity[i] * age * dt * (1.0 - m);
+                }
+            }
+            // `collisionbox` / `collisionbounds`：逐轴压回盒体表面并反射该轴速度。
+            for c in &collide_box {
+                let cp = self.cp[c.cp];
+                for a in 0..3 {
+                    let local = p.pos[a] - cp[a];
+                    let h = c.half[a];
+                    if local > h {
+                        p.pos[a] = cp[a] + h;
+                        if p.vel[a] > 0.0 {
+                            p.vel[a] = -p.vel[a] * c.restitution;
+                        }
+                    } else if local < -h {
+                        p.pos[a] = cp[a] - h;
+                        if p.vel[a] < 0.0 {
+                            p.vel[a] = -p.vel[a] * c.restitution;
+                        }
+                    }
                 }
             }
             // `maintaindistancebetweencontrolpoints`：把沿 CP0→CP1 的投影夹在
@@ -6649,6 +6698,36 @@ mod tests {
             assert!((p.pos[0] - want).abs() < 1e-3, "第 {i} 颗应在 x={want}，实际 {}", p.pos[0]);
             assert_eq!(p.vel, [0.0, 0.0, 0.0], "mapsequence 后速度应清零");
         }
+    }
+
+    /// `collisionbox`：逐轴压回盒体并反射该轴速度（其它轴不受影响）。
+    #[test]
+    fn collisionbox_bounces_per_axis() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10}],
+            "operator":[{"name":"collisionbox","halfsize":"100 100 100","restitution":1}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        ps.particles[0].pos = [150.0, 50.0, 0.0];
+        ps.particles[0].vel = [10.0, 0.0, 0.0];
+        ps.update(1.0 / 30.0);
+        let p = &ps.particles[0];
+        assert!((p.pos[0] - 100.0).abs() < 1e-3, "x 应压到 100，实际 {}", p.pos[0]);
+        assert!((p.pos[1] - 50.0).abs() < 1e-3, "y 不应受影响，实际 {}", p.pos[1]);
+        assert!((p.vel[0] + 10.0).abs() < 1e-3, "x 速度应反射为 -10，实际 {}", p.vel[0]);
     }
 
     /// `collisionsphere`：推出球面并按 slide 去掉法向速度。

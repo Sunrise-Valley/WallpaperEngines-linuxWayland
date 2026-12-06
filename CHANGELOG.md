@@ -27,6 +27,8 @@
   `output` 时与参照实现一致地跳过。
 * **`collisionsphere` / `collisionplane`**：球面/无限平面碰撞，推出表面并按
   `collisionbehavior`（slide/bounce/stop/kill）处理速度；plane 支持 `bouncefactor`。
+* **`collisionbox` / `collisionbounds`**：以控制点为中心的轴对齐盒体，逐轴压回
+  表面并按 `restitution` 反射该轴速度（半尺寸缺省 `1024 1024 256`）。
 * **`mapsequencebetweencontrolpoints`**：按序号把粒子摆在 CP0→CP1 之间（含
   `arcamount` 抛物弧、`limitbehavior`/flags 镜像往返、`sizereductionamount` 尺寸衰减
   和相干噪声），并把速度清零；lightning 电弧的粒子分布依赖它。
