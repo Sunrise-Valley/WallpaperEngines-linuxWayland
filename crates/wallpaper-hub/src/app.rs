@@ -633,6 +633,15 @@ impl cosmic::Application for AppModel {
 
     /// ★ 2026-11-28：关窗口 = **藏窗口**，不是退出。
     ///
+    /// 标题栏关闭按钮（libcosmic 自绘的 CSD）走的是 `cosmic::Action::Close`：
+    /// 默认实现会 `window::close()` **直接销毁窗口**，`close_requests` 订阅根本收不到。
+    /// 返回一条消息即可覆盖“关闭”，改成和合成器关闭请求同一条路 —— 最小化到托盘。
+    fn on_app_exit(&mut self) -> Option<Self::Message> {
+        let id = self.core.main_window_id()?;
+        eprintln!("[window] 标题栏关闭 → 最小化到托盘（不退出、不停内核）");
+        Some(Message::WindowClose(id))
+    }
+
     /// 真正的关闭请求由 `iced::window::close_requests()` 送进
     /// [`Message::WindowClose`]（因为 `Settings::exit_on_close(false)` 让 winit 不销毁窗口）；
     /// 这里只处理"窗口**真的**没了"（SurfaceClosed）的情况。`core.exit_on_main_window_closed`
