@@ -574,9 +574,10 @@ fn slider_appearance(t: &CTheme, hot: bool) -> widget::slider::Style {
         },
         handle: Handle {
             shape: HandleShape::Rectangle {
-                width: 8,
-                height: 24,
-                border_radius: cosmic::iced::border::Radius::from(2.0),
+                // 倒角正方形滑块：比原来的 8×24 细竖条更好抓，拖动更稳。
+                width: 16,
+                height: 16,
+                border_radius: cosmic::iced::border::Radius::from(4.0),
             },
             background: Background::Color(handle.into()),
             border_width: 0.0,

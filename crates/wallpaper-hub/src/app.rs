@@ -240,8 +240,9 @@ pub struct AppModel {
     show_panel: bool,
     /// 已安装/创意工坊页左侧筛选栏是否展开（Windows 版 230px 竖向筛选栏）
     browse_filter_open: bool,
-    /// 迷你模式：只显示右侧属性面板（左侧浏览区折叠，窗口位置不动）。
+    /// 迷你模式：只显示右侧属性面板；进入时把窗口缩成竖条，退出时还原原尺寸。
     mini: bool,
+    mini_prev_size: Option<(f32, f32)>,
     /// 设置页当前分类（0 性能 / 1 通用 / 2 音频 / 3 指针）
     settings_tab: usize,
     /// 只给截图用：属性面板开在**底部**（`--panel-bottom`）—— 本机没有输入模拟工具，
@@ -985,6 +986,7 @@ impl cosmic::Application for AppModel {
             show_panel: true,
             browse_filter_open: false,
             mini: mini_arg,
+            mini_prev_size: None,
             settings_tab: 0,
             panel_bottom: args.contains(&"--panel-bottom"),
             settings_bottom: args.contains(&"--settings-bottom"),
@@ -1224,6 +1226,25 @@ impl cosmic::Application for AppModel {
         tray::spawn();
         let boot = app.update(Message::KernelBoot);
         command = Task::batch(vec![command, boot]);
+
+        // --mini：启动即缩成属性栏竖条；同步 win_w，避免第一帧按 1488 宽排版。
+        if app.mini
+            && app.nav.active_data::<Page>().copied() != Some(Page::Settings)
+        {
+            let w = crate::ui::DETAIL_W + 2.0 * crate::ui::CONTENT_PAD_X;
+            let h = app.win_h.max(560.0);
+            app.win_w = w;
+            app.win_h = h;
+            if let Some(id) = app.core.main_window_id() {
+                command = Task::batch(vec![
+                    command,
+                    cosmic::iced::window::resize::<cosmic::Action<Message>>(
+                        id,
+                        cosmic::iced::Size::new(w, h),
+                    ),
+                ]);
+            }
+        }
 
         (app, command)
     }
@@ -2465,6 +2486,24 @@ impl cosmic::Application for AppModel {
 
             Message::ToggleMini => {
                 self.mini = !self.mini;
+                let (w, h) = if self.mini {
+                    self.mini_prev_size = Some((self.win_w, self.win_h));
+                    (
+                        crate::ui::DETAIL_W + 2.0 * crate::ui::CONTENT_PAD_X,
+                        self.win_h.max(560.0),
+                    )
+                } else {
+                    self.mini_prev_size.take().unwrap_or(WIN_DEFAULT)
+                };
+                // 立即同步布局宽度，别等 WindowResized（晚到一帧就会按旧宽度排版再裁掉）。
+                self.win_w = w;
+                self.win_h = h;
+                if let Some(id) = self.core.main_window_id() {
+                    return cosmic::iced::window::resize::<cosmic::Action<Message>>(
+                        id,
+                        cosmic::iced::Size::new(w, h),
+                    );
+                }
             }
 
             Message::SettingsTab(i) => {
@@ -5532,15 +5571,12 @@ impl AppModel {
     /// `color_bounds(3) = (-3.14, 3.14)` 不变）；其余五项是数值调整（亮度/对比/饱和/色温/伽马），
     /// 不属于"选色"，继续用滑条 —— 换成圆盘会让它们失去可调性（那是功能回归）。
     fn engine_row_color<'a>(&'a self, i: usize) -> Element<'a, Message> {
-        if i == 3 {
-            return self.engine_row_hue();
-        }
         // 读**这条壁纸自己的**色彩（分槽；没选中才退回全局）—— 见 `current_color`。
         let color = self.current_color();
         let (lo, hi) = color_bounds(i);
         let v = color[i].clamp(lo, hi) as f64;
         let step = match i {
-            2 | 4 => 0.01,
+            2 | 3 | 4 => 0.01,
             _ => 0.05,
         };
         // 滑块按「弧度/倍率」的原始值滑动，但**数值列**仍按原来的可读写法显示
@@ -5560,23 +5596,6 @@ impl AppModel {
     /// **引擎内置项**·色相：圆形色相盘（外圈 = 色相环，中间 = 当前色相圆点预览）
     /// + 右侧原来的度数读数。拖动发 `Message::ColorSet(3, 弧度)` —— 与旧滑条**同一个**落点，
     /// 所以配置串（`color_to_config`，6 个逗号分隔浮点）与下发链路一个字节都没变。
-    fn engine_row_hue<'a>(&self) -> Element<'a, Message> {
-        let color = self.current_color();
-        let rad = color[3].clamp(-color_wheel::HUE_MAX, color_wheel::HUE_MAX);
-        let disc = color_wheel::hue_wheel(64.0, rad, |a: f32| Message::ColorSet(3, a));
-        we_ui::prop_row_h(
-            Some(engine_color_icon(3)),
-            color_label(3),
-            widget::row::with_capacity(2)
-                .push(disc)
-                .push(we_ui::label(color_value_text(3, rad), 12.0, we_ui::ink_dim()))
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .into(),
-            78.0,
-        )
-    }
-
     /// **引擎内置项**最后一行：色彩还原 / 重新下发 —— 原来的功能一个不落，只换了摆放。
     fn engine_row_actions<'a>(&self) -> Element<'a, Message> {
         we_ui::prop_row(

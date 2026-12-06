@@ -102,7 +102,8 @@ fn main() -> cosmic::iced::Result {
         ))
         .size_limits(
             cosmic::iced::Limits::NONE
-                .min_width(900.0)
+                // 迷你模式要把窗口缩成 320px 属性栏宽。
+                .min_width(360.0)
                 .min_height(560.0),
         )
         // ★ 关窗口 ≠ 退出：X 只产生一条 close_request（app 里把它变成"隐藏窗口"），

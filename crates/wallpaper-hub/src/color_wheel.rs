@@ -132,6 +132,8 @@ pub fn radians_from_hue(hue: f32) -> f32 {
 }
 
 /// 画面色彩的"弧度"值 ⇒ 色相环角度（0..1）。`0` 在 3 点钟方向（正右）。
+/// （色相已改为滑条，圆盘版本保留给测试/将来复用。）
+#[allow(dead_code)]
 pub fn hue_from_radians(radians: f32) -> f32 {
     (radians / TAU).rem_euclid(1.0)
 }
@@ -252,6 +254,7 @@ pub struct WheelState {
 }
 
 /// 选完色之后发什么。
+#[allow(dead_code)]
 pub enum OnPick<'a> {
     /// 属性颜色：直接发**已经格式化好的** `"r g b"`（格式只在 [`format_prop_color`] 里定义）
     Rgb(Box<dyn Fn(String) -> Message + 'a>),
@@ -509,6 +512,8 @@ pub fn rgb_wheel<'a>(
 }
 
 /// 色相盘（只有外圈 + 中间色点预览）。`on_pick` 收到的是弧度值。
+/// （色相已改为滑条；保留实现供测试/未来复用。）
+#[allow(dead_code)]
 pub fn hue_wheel<'a>(
     size: f32,
     radians: f32,
