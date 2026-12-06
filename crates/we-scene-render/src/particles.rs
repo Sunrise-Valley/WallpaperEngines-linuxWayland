@@ -286,6 +286,14 @@ fn cp_override_on() -> bool {
     std::env::var("WE_CP_OVERRIDE").ok().as_deref() != Some("0")
 }
 
+/// `instanceoverride.count` 是否同时缩放发射率（默认 **是**：Windows 的
+/// "count" 是粒子数量倍率；OWE `LoadEmitter` 的 `newEm.rate *= modifiers.Count()`、
+/// WSR `newEm.rate *= count` 两条独立参照一致）。`WE_PARTICLE_COUNT_RATE=0`
+/// 回到"只缩放 maxcount"的旧行为（A/B）。
+fn count_rate_on() -> bool {
+    std::env::var("WE_PARTICLE_COUNT_RATE").ok().as_deref() != Some("0")
+}
+
 /// `serde` 缺省函数：`emitter.rate` 键缺失时用的值（见 [`EMITTER_RATE_DEFAULT`]）。
 fn default_emitter_rate() -> f32 {
     default_emitter_rate_with(emitter_rate_default_on())
@@ -2601,6 +2609,10 @@ pub struct ParticleSystem {
     alpha: f32,
     rate_mul: f32,
     count_mul: f32,
+    /// `instanceoverride.count` 也乘到**发射率**上（Windows/OWE/WSR 一致：
+    /// 编辑器里的 count 是粒子数量倍率，既要缩 maxcount 也要缩 rate）。
+    /// `WE_PARTICLE_COUNT_RATE=0` 回旧行为（只缩 maxcount），A/B 用。
+    count_rate: bool,
     size_mul: f32,
     life_mul: f32,
     speed_mul: f32,
@@ -3376,6 +3388,7 @@ impl ParticleSystem {
             alpha: ov.alpha.unwrap_or(1.0),
             rate_mul: ov.rate.unwrap_or(1.0),
             count_mul: ov.count.unwrap_or(1.0),
+            count_rate: count_rate_on(),
             size_mul: ov.size.unwrap_or(1.0),
             life_mul: ov.lifetime.unwrap_or(1.0),
             speed_mul: ov.speed.unwrap_or(1.0),
@@ -4182,7 +4195,14 @@ impl ParticleSystem {
                 // 事件子层：粒子由父粒子出生/死亡/跟随事件驱动（见 `event_emit`）。
                 self.event_emit(&em, dt);
             } else {
-                let rate = (em.rate * self.rate_mul * self.emit_audio.scale(&self.audio)).max(0.0);
+                // count 覆盖同时缩发射率（WE 的 count = 粒子数量倍率；见 `count_rate`）。
+                let count_r = if self.count_rate {
+                    self.count_mul
+                } else {
+                    1.0
+                };
+                let rate = (em.rate * count_r * self.rate_mul * self.emit_audio.scale(&self.audio))
+                    .max(0.0);
                 self.spawn_acc += rate * dt;
                 while self.spawn_acc >= 1.0 && self.particles.len() < maxcount {
                     self.spawn_acc -= 1.0;
@@ -5457,7 +5477,13 @@ impl ParticleSystem {
             None => return,
         };
         let burst = em.instantaneous.max(0.0).round() as usize;
-        let rate = (em.rate * self.rate_mul * self.emit_audio.scale(&self.audio)).max(0.0);
+        let count_r = if self.count_rate {
+            self.count_mul
+        } else {
+            1.0
+        };
+        let rate =
+            (em.rate * count_r * self.rate_mul * self.emit_audio.scale(&self.audio)).max(0.0);
         let snaps = self.event_snaps.clone();
         let prev = self.event_prev.clone();
         let prev_ids: std::collections::HashSet<u64> = prev.iter().map(|s| s.id).collect();
@@ -6351,9 +6377,38 @@ mod tests {
         assert!(ps.count() <= 32, "maxcount=32 必须封顶，实际 {}", ps.count());
     }
 
+    /// `instanceoverride.count` 是**粒子数量倍率**：既缩 maxcount，也乘发射率
+    /// （OWE `LoadEmitter` 的 `newEm.rate *= modifiers.Count()`、WSR `newEm.rate *= count`）。
+    /// 旧行为（只缩 maxcount）可用 `WE_PARTICLE_COUNT_RATE=0` 复现。
     #[test]
-    fn instance_override_scales_rate_and_size() {
-        let ov: InstanceOverride =
+    fn instance_override_count_scales_emission_rate() {
+        let preset = || {
+            serde_json::from_str::<ParticlePreset>(
+                r#"{
+                "emitter":[{"name":"sphererandom","directions":"1 1 0",
+                            "distancemin":0,"distancemax":1,"rate":120}],
+                "initializer":[{"name":"lifetimerandom","min":9,"max":9},
+                               {"name":"sizerandom","min":10,"max":10}],
+                "renderer":[{"name":"sprite"}],
+                "maxcount":100
+            }"#,
+            )
+            .unwrap()
+        };
+        let ov: InstanceOverride = serde_json::from_str(r#"{"count":0.5}"#).unwrap();
+        let mut ps = ParticleSystem::new(preset(), [0.0; 3], [1.0, 1.0], &ov, 1);
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), 2, "120/s × 0.5 = 60/s ⇒ 1/30 s 内 2 颗");
+
+        // A/B：关掉 count→rate 后应回到 4 颗（120/s × 1/30）。
+        let mut old = ParticleSystem::new(preset(), [0.0; 3], [1.0, 1.0], &ov, 1);
+        old.count_rate = false;
+        old.update(1.0 / 30.0);
+        assert_eq!(old.particles.len(), 4, "旧口径：count 只缩 maxcount");
+    }
+
+    #[test]
+    fn instance_override_scales_rate_and_size() {        let ov: InstanceOverride =
             serde_json::from_str(r#"{"alpha":0.8,"rate":0.21,"size":0.5,"colorn":"0.5 0.5 0.5"}"#)
                 .unwrap();
         let mut ps = ParticleSystem::new(

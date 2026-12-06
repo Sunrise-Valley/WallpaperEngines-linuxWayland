@@ -4,6 +4,18 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed — `instanceoverride.count` 同时缩放发射率（2026-12-06）
+
+* WE 的 `count` 是**粒子数量倍率**：OWE `LoadEmitter` 的
+  `newEm.rate *= modifiers.Count()` 与 WSR `newEm.rate *= count` 两条独立参照一致。
+  我们此前只把它乘到 maxcount 上 ⇒ 带 count 覆盖的壁纸（如 1931934283 的萤火虫
+  count=0.28/0.35）粒子密度偏高。现在发射率也乘 `count_mul`（普通发射与
+  eventspawn/eventfollow/eventdeath 的事件发射同时生效）；`WE_PARTICLE_COUNT_RATE=0`
+  可回旧行为做 A/B。实测 1931934283 的 `fireflies·firefliestrail` 存活数
+  6 → 3（同一帧），其余不受 count 影响的层不变。
+
 ## [0.4.0] - 2026-12-06
 
 ### Added — 补齐 Windows 粒子特性（2026-12-06）
