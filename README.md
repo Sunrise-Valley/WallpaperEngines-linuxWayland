@@ -10,7 +10,7 @@ GL/EGL 渲染器把画面画到 `wlr-layer-shell` 背景层上，并提供一个
 用来浏览、应用和调整壁纸。
 
 它不是套壳：没有 Proton 前缀，没有内置 Chromium，没有 CEF，运行时不调用 Valve 的任何
-代码。场景格式是从文件本身逆向出的结构，并与公开的重实现交叉验证；渲染器是在 Rust 里
+代码。场景格式由壁纸包自身的结构定义，并与公开的重实现交叉验证；渲染器是在 Rust 里
 从零写的，底层是 `glow` + EGL/GLES。
 
 **引擎不依赖 Steam 客户端。** 它不登录、不订阅、不下载，甚至完全不需要装 Steam。它只读
@@ -92,7 +92,7 @@ token 或 SteamID。
 |---|---|---|
 | 运行时 | Wine + D3D 转译，或 Electron/CEF 外壳 | 原生 Rust、EGL/GLES，没有要一起分发的运行时 |
 | 承载面 | 一个藏在图标后面的普通窗口，或 X11 root pixmap | 每输出一个 `zwlr_layer_shell_v1` 背景层 |
-| 场景支持 | 只重实现一个子集，或者靠 Windows 二进制 | 自研的 `scene.pkg` / `scene.json` / `MDLV` / `TEX` 解析器 |
+| 场景支持 | 只重实现一个子集，或者依赖 Windows 运行时 | 自研的 `scene.pkg` / `scene.json` / `MDLV` / `TEX` 解析器 |
 | 可复现性 | 靠眼睛看 | 单帧离线渲染器（`we-scene-render`），构造上就是确定性的 |
 
 具体到今天引擎实现了什么：

@@ -6,10 +6,10 @@
 //! 上**无限期**等合成器的 frame callback / buffer release。
 //! 实测（23:25:39，现场已取栈）：
 //! ```text
-//! libc +0xde45e poll / ppoll（超时 NULL = 无限）
+//! libc poll / ppoll（超时 NULL = 无限）
 //! libwayland-client wl_display_dispatch_queue
 //! libEGL_mesa wayland EGL swap 路径
-//! we-native +0x5e2ff4 ← 我们的 tick_scene / render_window（eglSwapBuffers）
+//! we-native tick_scene / render_window（eglSwapBuffers）
 //! ```
 //! 触发点是**合成器做了一次输出重配**（journal 同刻：`cosmic-comp: Failed to set xwayland
 //! primary output …`、`cosmic-session: Overlap notify … No matching layer surface found`）

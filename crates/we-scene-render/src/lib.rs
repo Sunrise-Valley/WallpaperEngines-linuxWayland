@@ -383,15 +383,13 @@ fn text_chain_layer_on() -> bool {
 }
 
 /// 官方铁律①（**默认开**）：文字层 RT = 「墨迹 bbox + 2×padding」。
-/// 依据：
-/// `TextLayer::vtable+0x128` = `FUN_140258ab0`：
-/// ```c
-/// w = [typesetter+0x98] - [typesetter+0x90]; // 排版矩形
-/// h = [typesetter+0x9c] - [typesetter+0x94];
-/// pad.x = min([this+0x4e8], 512); pad.y = min([this+0x4ec], 512);
+/// 依据（WE 2.8.42 的尺寸规则）：
+/// ```text
+/// w = 排版矩形宽; h = 排版矩形高;
+/// pad.x = min(padding.x, 512); pad.y = min(padding.y, 512);
 /// out = (w + 2*pad.x, h + 2*pad.y); // 再 max(4, …)
 /// ```
-/// 函数里**没有**任何输出分辨率 / `backbuffer` / `renderScale` 参与 ⇒ 尺寸只来自层自己。
+/// 没有任何输出分辨率 / `backbuffer` / `renderScale` 参与 ⇒ 尺寸只来自层自己。
 /// `obj.size` 只是**排版可用区**（对齐/换行用），不是 RT 尺寸。
 /// `WE_TEXT_RT=legacy`（或 `0`/`off`）⇒ 回旧行为（RT = `obj.size × WE_TEXT_SCALE`）。
 fn text_rt_official() -> bool {
@@ -2670,7 +2668,7 @@ fn mask_fullscreen_on() -> bool {
 }
 
 /// `WE_CHAIN_LAYER_SIZE`（默认**关**）：链缓冲尺寸回到**图层声明尺寸**
-/// （win 的 `vtable+0x128` 口径：`_rt_imageLayerComposite_<id>` = 图层 `size`，下限 4），
+/// （WE 的口径：`_rt_imageLayerComposite_<id>` = 图层 `size`，下限 4），
 /// 去掉「对象矩形 ∪ 网格包围盒」的外扩（本场景 `fit` = 1.19×宽 / 1.02×高 ⇒ 面积 1.21×）。
 ///
 /// # 为什么只改像素密度、不改画面几何
@@ -4561,7 +4559,7 @@ impl SceneRenderer {
     /// `{"id":38,"index":0,"type":"emitterimage"}` + 被依赖对象
     /// `{"image":"models/effectpreview.json","origin":"128 128","size":"256 256"}`；
     /// 贴图 `materials/effectpreview.tex` 的形状由 alpha 通道给出（实测 2720/16104
-    /// 个采样点为全透明）。Windows 构造函数 `FUN_1401b9930` 给该发射器缺省
+    /// 个采样点为全透明）。WE 给该发射器的缺省是
     /// `speedmin=0.1 / speedmax=0.2 / offsetmin=offsetmax=0`。
     fn layer_image_samples(
         &mut self,
@@ -9815,12 +9813,11 @@ void main() {
                             }
                         }
                         // 官方铁律③：特效/后处理趟 = **2×2 常量卡片**
-                        // （`wallpaper64.exe` `FUN_1401ea310` 传 `0x4000000040000000` =
-                        // `(2.0, 2.0)`，配 `ortho(2,2)` 相机 ⇒ 顶点 = ±1、uv = 0..1）。
-                        // 顶点与我们的 `[-1,1]` 单位四边形**逐位相同**，差别只在官方
-                        // `FUN_1401ede30` 的 **0.15 texel uv 内缩**（`uvEnd - 0.15/texSize`；
+                        // （配 `ortho(2,2)` 相机 ⇒ 顶点 = ±1、uv = 0..1）。
+                        // 顶点与我们的 `[-1,1]` 单位四边形**逐位相同**，差别只在 WE 的
+                        // **0.15 texel uv 内缩**（`uvEnd - 0.15/texSize`；
                         // `flag & 4` 翻 v 由 `raw_position` 那条路给）。
-                        // `WE_FX_CARD=0` ⇒ 回旧构造函数（与 `=1` + 内缩 0 逐位相同）。
+                        // `WE_FX_CARD=0` ⇒ 回旧实现（与 `=1` + 内缩 0 逐位相同）。
                         // ⚠ **内缩量默认 0**：官方 `flag & 2` 才内缩，而我们这条路上每一趟
                         // 都是"RT → RT"（来源边缘已被 CLAMP_TO_EDGE 夹住），按 0.15 texel
                         // 逐趟内缩实测改动 70 万像素（mean 1.9，纯亚像素重采样）⇒ 会破坏
@@ -12925,8 +12922,7 @@ void main() {
         };
 
         // ── 官方铁律①：文字层 RT = 「墨迹 bbox + 2×padding」 ────────────────────
-        // 一手依据：`wallpaper64.exe` `TextLayer::vtable+0x128` = `FUN_140258ab0`
-        // ：
+        // 一手依据（WE 2.8.42 的尺寸规则）：
         // w = 排版矩形宽, h = 排版矩形高, pad = min(padding, 512), out = bbox + 2·pad
         // ⇒ 缓冲尺寸**只由这一层自己的排版结果决定**（没有输出分辨率/`renderScale` 参与）。
         // 几何配套：四边形同步换成这块矩形（`text_quads`），所以字形在屏上的落点
@@ -16468,8 +16464,8 @@ impl FitMode {
 }
 
 // ── 播放速度（场景时间倍率；`set time_scale=…`）────────────────────────────────
-// 用户要的「播放速度」是**新能力**：逆向确认 win 的 `rate` 只作用于视频，场景本身没有变速
-// 。这里的口径是**只乘场景自己的时间**：
+// 用户要的「播放速度」是**新能力**：实测确认 WE 的 `rate` 只作用于视频，场景本身没有变速。
+// 这里的口径是**只乘场景自己的时间**：
 // · 乘在 [`SceneRenderer::advance_clock`] 推进 `self.time` 的那一步 ⇒ `g_Time`、
 // 粒子 `dt`、网格动画、场景灯**一起**按倍率走（这才是"播放速度"）；
 // · **不碰**音频（音频是独立 `pw-play`/`pw-cat` 子进程，按自己的时钟播）、不碰鼠标

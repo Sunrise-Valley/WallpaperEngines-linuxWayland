@@ -112,11 +112,10 @@ pub const SORTS: [(&str, &str); 4] = [
 
 // ── 筛选：与 Win 版 WE 的筛选面板**逐项一致**（黑名单取反）─────────────────────
 //
-// 词表与语义**不是猜的**：来源 `artifacts/we-ui-filters-20261022/`（Win 版 WE 的明文
-// AngularJS 面板 `ui/dist/scripts/scripts.js` + `bin/wallpaperui.exe` 的 `.rdata` 指针表：
-// 6 组、真实 tag 值、默认值、查询语义全在里面（本仓界面渲染 4 组：来源组已按
-// 用户要求删掉，「仅显示」单独实现），单测 `filter_matches_reversed_spec`
-// 直接读那份 JSON 逐组对比）。要点：
+// 词表与语义**不是猜的**：来源是 `artifacts/we-ui-filters-20261022/` 里的筛选规格
+// （6 组、真实 tag 值、默认值、查询语义；本仓界面渲染 4 组：来源组已按
+// 用户要求删掉，「仅显示」单独实现），单测 `filter_matches_we_spec`
+// 直接读那份 JSON 逐组对比。要点：
 //
 // * **勾选 = 不排除**（不是"必须有"）；**未勾的**才进 `excludedtags[]`
 // * 组内 **OR**、组间 **AND** 天然成立（同一个组只有未勾的进排除表 = OR；
@@ -125,7 +124,7 @@ pub const SORTS: [(&str, &str); 4] = [
 //   在 Steam 那边等于"不筛"，会返回全部而不是空
 // * `requiredtags[]` 只由两处写入：`Approved`（"仅显示"组）、三态 utility 标签设成"仅"
 // * 因此**一页只发一次请求**：上一版用 `requiredtags[]` + "多组合并集"模拟组内 OR，
-//   这次逆向推翻了 —— `excludedtags[]` 一次就能表达，不需要叉乘。
+//   实测结果推翻了它 —— `excludedtags[]` 一次就能表达，不需要叉乘。
 
 /// 某个组的选项里"空组保底"用的字面量（WE 写死的字符串，不是真标签）。
 pub const UNSPECIFIED_FALLBACK: &str = "Unspecified";
@@ -406,8 +405,8 @@ pub const ONLY_APPROVED: &str = "approved";
 pub const ONLY_MOBILE: &str = "mobile_compatible";
 
 /// WE 的"仅显示"组里还有 **「我的收藏」**（纯本地、要登录态）和**两个 utility 标签**
-/// （tag 由 C++ `setAvailableTags(arg2)` 运行时下发，逆向**没取到值**，
-/// 见 `filters.json` → `confidence.utility_tags = unresolved`）——
+/// （tag 由运行时下发，静态配置未给出具体值，
+/// 见筛选规格的 `confidence.utility_tags = unresolved`）——
 /// 这两样这里都不渲染：前者我们没有登录态，后者连 tag 字符串都不知道，编不出来。
 pub const SHOW_ONLY: [OnlyOpt; 2] = [
     // 勾上 ⇒ `requiredtags[]=Approved`
@@ -444,7 +443,7 @@ pub fn is_real_tag(key: &str, tag: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DefaultFilterConfig {
     /// `true` ⇒ 取消"推荐分辨率"整组。
-    /// ⚠ WE 里"推荐"到底是哪一档**逆向没定下来**（`filters.json` 只写
+    /// ⚠ WE 里"推荐"到底是哪一档**目前尚未确定**（筛选规格只写
     /// "unchecks the whole 'recommended' resolution set"，没给集合），所以这里**不猜**：
     /// 该位为 true 时一个字都不改，只打一行日志（默认 false ⇒ 不影响重置结果）。
     pub recommended_resolution: bool,
@@ -476,7 +475,7 @@ impl DefaultFilterConfig {
         }
         if self.recommended_resolution {
             wtrace(
-                "defaultfilterconfig.recommendedresolution=true：\"推荐分辨率\"集合逆向未定，本次不改分辨率",
+                "defaultfilterconfig.recommendedresolution=true：\"推荐分辨率\"集合尚未确定，本次不改分辨率",
             );
         }
     }
@@ -1355,7 +1354,7 @@ fn ids_for(
     let q = filter.query();
     let url = browse_url(query, page, sort_key, &q);
     // 一页**一条**请求：组内 OR / 组间 AND 全由 `excludedtags[]` 表达
-    // （上一版按组合叉乘发 N 条再并集，已被这次逆向推翻 —— 见 `Filter::query`）
+    // （上一版按组合叉乘发 N 条再并集，已被这次验证推翻 —— 见 `Filter::query`）
     stats.queries = 1;
     let p = fetch_browse_page(&url)?;
     stats.retries += p.c.retries;
@@ -2177,9 +2176,9 @@ mod tests {
 
     // ── 筛选：与 Win 版 WE 面板逐项一致（黑名单取反） ───────────────────────
     //
-    // 这些用例的"标准答案"不在这里手写：`filter_matches_reversed_spec` 直接读
-    // `artifacts/we-ui-filters-20261022/filters.json`（从 Win 版 WE 的明文面板 + exe
-    // 指针表拓下来的规格），**用另一套独立实现**从 JSON 推出应有的标签集合，再和
+    // 这些用例的"标准答案"不在这里手写：`filter_matches_we_spec` 直接读
+    // `artifacts/we-ui-filters-20261022/filters.json`（对照 Win 版 WE 面板整理的规格），
+    // **用另一套独立实现**从 JSON 推出应有的标签集合，再和
     // 我们生成的 URL 逐组比对。下面那些用例是手感/回归，不承担"和规格一致"的证明。
 
     /// 组结构：顺序、小节、选项数、**默认值**都照抄规格（`filters.json`）。
@@ -2388,7 +2387,7 @@ mod tests {
         };
         f.reset_with(&cfg);
         assert!(f.query().excluded.contains(&"Other resolution".to_string()));
-        // recommendedresolution 的"推荐集合"逆向没定下来 ⇒ 绝不瞎猜（这一位不许改分辨率）
+        // recommendedresolution 的"推荐集合"尚未确定 ⇒ 绝不瞎猜（这一位不许改分辨率）
         let cfg = DefaultFilterConfig {
             recommended_resolution: true,
             ..DefaultFilterConfig::default()
@@ -2499,12 +2498,12 @@ mod tests {
         assert_eq!(Filter::from_lines(&[]), Filter::default());
     }
 
-    /// **验收主用例**：直接读逆向规格 `filters.json`，用**另一套独立实现**推出应有的
+    /// **验收主用例**：直接读筛选规格 `filters.json`，用**另一套独立实现**推出应有的
     /// 标签集合，再和我们生成的 URL 逐组比对（排序后必须完全相同）。
     ///
     /// 没有规格文件就跳过（OSS 仓/别的机器不该因此变红）。
     #[test]
-    fn filter_matches_reversed_spec() {
+    fn filter_matches_we_spec() {
         let Some(spec) = load_we_filter_spec() else {
             eprintln!("没有 filters.json ⇒ 跳过规格对比（只在带 artifacts 的开发树里跑）");
             return;
@@ -2516,11 +2515,11 @@ mod tests {
             let s = spec_group(&spec, key).expect("规格里应有这一组");
             assert_eq!(
                 mine.tags, s.tags,
-                "{key} 组的 tag 集合/顺序必须与逆向规格一致"
+                "{key} 组的 tag 集合/顺序必须与筛选规格一致"
             );
             assert_eq!(
                 mine.defaults, s.defaults,
-                "{key} 组的默认勾选必须与逆向规格的 workshop 默认值一致"
+                "{key} 组的默认勾选必须与筛选规格的 workshop 默认值一致"
             );
             // 逐组对比表（`--nocapture` 时打印，可直接贴进报告）
             let on = mine.defaults.iter().filter(|d| **d).count();

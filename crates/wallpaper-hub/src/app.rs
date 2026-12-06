@@ -4462,7 +4462,7 @@ impl AppModel {
         widget::column::with_capacity(2)
             .push(line)
             .push(we_ui::label(
-                "WE 还有「我的收藏」（要登录态）和 2 个 utility 标签（tag 由运行时下发、逆向未取到）—— 这两样不做",
+                "WE 还有「我的收藏」（要登录态）和 2 个 utility 标签（tag 由运行时下发、静态资料未给出具体值）—— 这两样不做",
                 10.0,
                 we_ui::ink_dim(),
             ))

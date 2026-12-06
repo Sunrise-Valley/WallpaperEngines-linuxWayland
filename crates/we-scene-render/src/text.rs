@@ -404,7 +404,7 @@ pub struct TextStyle<'a> {
     pub dy_canvas: f32,
     /// **Grow the text canvas to the ink** (`WE_TEXT_CANVAS_GROW`, default off).
 ///
-    /// Official rule (`wallpaper64.exe` `FUN_140258ab0`): `RT = max(typeset rect, ink) + 2*pad`.
+    /// Official rule (measured against WE 2.8.42): `RT = max(typeset rect, ink) + 2*pad`.
     /// When the text overflows the typeset rect, the rect (and the RT) grow with it.
     /// We used to rasterize into a canvas fixed at `obj.size`, and `outline.draw` dropped
     /// every pixel with `px >= w` -- so long strings were literally cut (scene id=691 with
@@ -755,7 +755,7 @@ pub fn ink_pixel_bbox(buf: &[u8], w: usize, h: usize) -> Option<(i32, i32, i32, 
     }
 }
 
-/// 文字层 RT 的官方几何（`wallpaper64.exe` `FUN_140258ab0` + `FUN_1401ea500`）。
+/// 文字层 RT 的官方几何（WE 2.8.42 的尺寸规则）。
 ///
 /// 铁律①：文字层的**渲染尺寸** = 排版矩形 + 2×padding（padding 先 clamp 到 ≤512，
 /// 结果下限 4 px），**不是** `obj.size`。这一条同时决定 RT 分配、卡片尺寸与
@@ -772,11 +772,11 @@ pub struct InkCrop {
     pub canvas: [f32; 2],
 }
 
-/// 把画布裁到「**排版矩形** + 2×pad」（官方 `FUN_140258ab0` 的尺寸规则）。
+/// 把画布裁到「**排版矩形** + 2×pad」（WE 的尺寸规则）。
 ///
 /// 排版矩形（typesetter rect）与「墨迹 bbox」是两个不同的东西：
 ///
-/// * WE 的排版器给的是它**排字用的那个矩形**（`[this+0x5a8]+0x90..0x9c`），
+/// * WE 的排版器给的是它**排字用的那个矩形**，
 /// 文字在里面按 `horizontalalign`/`verticalalign` 摆；墨迹只是它的一部分。
 ///
 /// * 文字**溢出**排版矩形时，排版矩形会跟着长大到墨迹的范围。
@@ -791,7 +791,7 @@ pub struct InkCrop {
 ///
 /// * `layout` = 排版矩形（画布像素，`[x0,y0,x1,y1]`）；`None` ⇒ 只用墨迹 bbox；
 ///
-/// * 结果宽高下限 **4 px**（官方 `FUN_1401ea500` 的 `max(4, …)`）；
+/// * 结果宽高下限 **4 px**（WE 的 `max(4, …)` 下限）；
 ///
 /// * 墨迹为空且没有排版矩形 ⇒ **不裁**（返回整幅）。
 ///

@@ -10,7 +10,7 @@ back with its own GL/EGL renderer on a `wlr-layer-shell` background surface, and
 a small COSMIC desktop app for browsing, applying and tuning them.
 
 It is not a wrapper. There is no Proton prefix, no bundled Chromium, no CEF, and no
-call into Valve's code at runtime. The scene format was reconstructed from the files
+call into Valve's code at runtime. The scene format is defined by the wallpaper packages
 themselves and cross-checked against public reimplementations; the renderer is written
 from scratch in Rust on top of `glow` + EGL/GLES.
 
@@ -108,7 +108,7 @@ Steam account, token or SteamID is ever read or stored.
 |---|---|---|
 | Runtime | Wine + D3D translation, or an Electron/CEF shell | native Rust, EGL/GLES, no runtime to ship |
 | Surface | a normal window parked behind icons, or an X11 root pixmap | `zwlr_layer_shell_v1` background layer per output |
-| Scene support | re-implements a subset, or leans on the Windows binary | own `scene.pkg` / `scene.json` / `MDLV` / `TEX` parsers |
+| Scene support | re-implements a subset, or relies on the Windows runtime | own `scene.pkg` / `scene.json` / `MDLV` / `TEX` parsers |
 | Reproducibility | eyeball it | a single-frame offline renderer (`we-scene-render`) that is deterministic by construction |
 
 Concretely, what the engine implements today:

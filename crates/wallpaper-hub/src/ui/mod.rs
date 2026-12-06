@@ -2,7 +2,7 @@
 //
 //! Windows Wallpaper Engine 式外壳：顶部来源标签 + 左侧内容/右侧详情 + 底部操作条。
 //!
-//! 尺寸取自 Windows 版 2.8.42 的 Web UI（`ui/dist/styles/main.css`）：
+//! 尺寸对照 Windows 版 2.8.42 的实际界面校准：
 //! * `clientArea` 左右/下边距 18px，详情栏固定 320px；
 //! * 来源标签高 36px，下方 3px 强调色分隔线；
 //! * 详情栏预览区高 260px；底部操作条右侧 95px 的确认/取消。
@@ -77,7 +77,7 @@ fn source_tab(
 
 /// Windows 版顶部来源栏：三个标签占满左侧主区，右侧是设置/刷新/暂停。
 ///
-/// 它只存在于左侧主区（详情栏从内容区顶部直接开始），与 Windows 版 DOM 一致。
+/// 它只存在于左侧主区（详情栏从内容区顶部直接开始），与 Windows 版布局一致。
 pub fn source_bar(active: Page, paused: bool) -> Element<'static, Message> {
     let tabs = widget::row::with_capacity(3)
         .push(source_tab(

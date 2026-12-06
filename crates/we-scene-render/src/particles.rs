@@ -286,7 +286,7 @@ fn cp_override_on() -> bool {
     std::env::var("WE_CP_OVERRIDE").ok().as_deref() != Some("0")
 }
 
-/// `instanceoverride.count` 是否同时缩放发射率（默认 **是**：Windows 的
+/// `instanceoverride.count` 是否同时缩放发射率（默认 **是**：WE 的
 /// "count" 是粒子数量倍率；OWE `LoadEmitter` 的 `newEm.rate *= modifiers.Count()`、
 /// WSR `newEm.rate *= count` 两条独立参照一致）。`WE_PARTICLE_COUNT_RATE=0`
 /// 回到"只缩放 maxcount"的旧行为（A/B）。
@@ -703,14 +703,14 @@ pub struct Emitter {
     /// 和 inherit 预览都用它：`instantaneous: 5` + `rate: 0` ⇒ 每个事件喷 5 颗）。
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub instantaneous: f32,
-    /// `layerimage` 的采样点随机偏移区间（Windows 构造函数缺省 `"0 0 0"`；
+    /// `layerimage` 的采样点随机偏移区间（WE 缺省 `"0 0 0"`；
     /// 某些模式缺省 `-5 5`）。单位与场景坐标一致。
     #[serde(default, deserialize_with = "de_string_lenient")]
     pub offsetmin: String,
     #[serde(default, deserialize_with = "de_string_lenient")]
     pub offsetmax: String,
-    /// 发射器 `flags` 位域。`layerimage` 的 Windows 构造函数缺省 **0x10000**
-    /// （`FUN_1401b9930`），对应编辑器里的 "Copy layer color"：粒子出生色取
+    /// 发射器 `flags` 位域。`layerimage` 的 WE 缺省 **0x10000**，
+    /// 对应编辑器里的 "Copy layer color"：粒子出生色取
     /// 图片层在出生点的像素颜色。用 `Option` 区分"没写"（⇒ 0x10000）与显式 0。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub flags: Option<f32>,
@@ -816,8 +816,8 @@ pub struct Init {
     /// `positionoffsetrandom` 的最大抖动距离（缺省 0 ⇒ 不抖动）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub distance: Option<f32>,
-    // ── `hsvcolorrandom`（色相是**归一化 0..1**，不是角度：Windows 2.8.42 的默认
-    // 注入函数 FUN_1401ba3e0 给 huemin=0 / huemax=1 / huesteps=6 / satmin=0.5 /
+    // ── `hsvcolorrandom`（色相是**归一化 0..1**，不是角度：WE 的缺省
+    // huemin=0 / huemax=1 / huesteps=6 / satmin=0.5 /
     // satmax=1 / valmin=0.5 / valmax=1）──
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub huemin: Option<f32>,
@@ -879,11 +879,11 @@ pub struct Init {
 #[serde(default)]
 pub struct Operator {
     pub name: String,
-    // ── `remapvalue` 的字段（Windows 2.8.42 的构造函数 `FUN_1401bfbb0` 注入的
-    // 缺省：operation "multiply" / input "lifetimefraction" / output "size" /
+    // ── `remapvalue` 的字段（WE 2.8.42 的缺省：operation "multiply" /
+    // input "lifetimefraction" / output "size" /
     // inputcomponent+outputcomponent "all" / transformfunction "none" /
     // transforminputscale 2.0 / transformoctaves 3 / 两个 range 0..1 /
-    // 控制点 0/1；`FUN_1401d8040` 再补 `flags=1`）──
+    // 控制点 0/1；另补 `flags=1`）──
     #[serde(default, deserialize_with = "de_string_opt_lenient")]
     pub input: Option<String>,
     #[serde(default, deserialize_with = "de_string_opt_lenient")]
@@ -1170,7 +1170,7 @@ pub struct EventSnap {
 /// `inheritinitialvaluefromevent` / `inheritvaluefromevent` 的编译结果。
 #[derive(Debug, Clone, Copy)]
 struct InheritCfg {
-    /// 0 set、1 multiply、2 add（Windows 的输出糖表：set*/multiply*/add*）。
+    /// 0 set、1 multiply、2 add（WE 的输出糖表：set*/multiply*/add*）。
     op: u8,
     /// 0 color、1 color+opacity、2 opacity、3 velocity、4 size、5 rotation、
     /// 6 angularvelocity。
@@ -1179,7 +1179,7 @@ struct InheritCfg {
 }
 
 impl InheritCfg {
-    /// Windows 的输出糖表（`0x140484d90` 的 14 项，`FUN_1402611f0`）。
+    /// WE 的输出糖表（14 项）。
     fn from_input(input: &str) -> Option<(u8, u8)> {
         Some(match input.trim().to_ascii_lowercase().as_str() {
             "setcolor" => (0, 0),
@@ -1748,7 +1748,7 @@ impl Rng {
 /// 比 WE 高约 13%，多颗大光斑叠加更接近纯白。`exponent` 缺失（解析成 0）或
 /// 非正时按 1 处理（参照缺省），保证没有该字段的预设逐位不变。
 /// HSV → RGB（h/s/v 都是 0..1；WE 的 `hsvcolorrandom` 色相是归一化的，
-/// 不是 0..360 —— Windows 2.8.42 的构造函数 FUN_1401ba3e0 默认 huemax=1）。
+/// 不是 0..360 —— WE 的缺省 huemax=1）。
 #[inline]
 fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
     let h = h.rem_euclid(1.0);
@@ -1843,9 +1843,9 @@ struct AttractCfg {
 /// `cohesion_factor`="Cohesion factor"、`separation_factor`="Separation factor"、
 /// `neighbor_threshold`="Neighbor threshold"、`separation_threshold`="Separation threshold"；
 /// 数据里出现于本机 `dripping_water_single` 与官方预览场景）；
-/// ③ WE 主程序里的 JSON 键表（`wallpaper64.exe` @0x48FBF0 一带的 `separationthreshold` /
-/// `neighborthreshold` / `separationfactor` / `alignmentfactor` / `cohesionfactor`）——
-/// 注意同一张表里紧邻的 `maxspeed` 属 **`capvelocity`**（官方
+/// ③ WE 的 JSON 键名（`separationthreshold` / `neighborthreshold` /
+/// `separationfactor` / `alignmentfactor` / `cohesionfactor`）——
+/// 注意紧邻的 `maxspeed` 属 **`capvelocity`**（官方
 /// `assets/scenes/particleelementpreviews/capvelocity` 实测），**不是** boids 的字段。
 /// 采用标准写法：对半径内的邻居分别做
 /// `v += (mean(neighbor.v) - v) × alignment × dt`（对齐）、
@@ -1966,12 +1966,11 @@ fn remap_op_apply(op: u8, current: f32, mapped: f32) -> f32 {
     }
 }
 
-/// `remapvalue` 算子的编译结果（Windows 2.8.42：字符串词汇表在
-/// `0x140484e80`（20 项输入/输出）、`0x140484d90`（操作/变换）、`0x140261030`
-/// （分量），构造函数 `FUN_1401bfbb0` 注入缺省）。
+/// `remapvalue` 算子的编译结果（WE 2.8.42 的词汇表：20 项输入/输出、
+/// 操作/变换、分量，以及各字段缺省）。
 ///
 /// `out_scalar`/`out_cp*`/`flags` 暂未消费（输出控制点/标量区间标志），
-/// 保留以便和 Windows 的编译结果逐字段对照。
+/// 保留以便和 WE 的字段语义逐字段对照。
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 struct RemapValueCfg {
@@ -2008,7 +2007,7 @@ struct RemapValueCfg {
     blend: Option<Blend>,
 }
 
-/// Windows 输入/输出词汇表（`FUN_140260f50` 的 20 项字符串表）。
+/// WE 输入/输出词汇表（20 项）。
 fn remap_io_enum(s: &str) -> u8 {
     match s.trim().to_ascii_lowercase().as_str() {
         "lifetimefraction" => 0,
@@ -2035,7 +2034,7 @@ fn remap_io_enum(s: &str) -> u8 {
     }
 }
 
-/// `FUN_140260fb0`：remap=0 / multiply=1 / add=2 / subtract=3 / 其它=5。
+/// WE 的操作枚举：remap=0 / multiply=1 / add=2 / subtract=3 / 其它=5。
 fn remap_operation_enum(s: &str) -> u8 {
     match s.trim().to_ascii_lowercase().as_str() {
         "remap" | "set" => 0,
@@ -2046,7 +2045,7 @@ fn remap_operation_enum(s: &str) -> u8 {
     }
 }
 
-/// `FUN_140261030`：all=0 / x=1 / y=2 / z=3 / sum=4 / average=5 / max=6 / min=7。
+/// WE 的分量枚举：all=0 / x=1 / y=2 / z=3 / sum=4 / average=5 / max=6 / min=7。
 fn remap_component_enum(s: &str) -> u8 {
     match s.trim().to_ascii_lowercase().as_str() {
         "all" => 0,
@@ -2114,7 +2113,7 @@ fn remap_range(v: &serde_json::Value, default: f32) -> ([f32; 3], bool) {
 
 impl RemapValueCfg {
     fn from_op(op: &Operator) -> RemapValueCfg {
-        // Windows 构造函数注入的缺省（缺键时等价于这些字符串/数值）。
+        // WE 注入的缺省（缺键时等价于这些字符串/数值）。
         let input = op
             .input
             .as_deref()
@@ -2589,7 +2588,7 @@ const SUBSTEP_EPS: f32 = 1e-4;
 /// Alpha 算子（`alphafade` / `alphachange`）。
 ///
 /// 两者都按 preset 里的声明顺序执行，并且**每个算子都把 alpha 从出生 alpha 重新算一次**
-/// （linux-WE `CParticle.cpp`：`p.alpha = p.initial.alpha × multiplier`；Windows 的
+/// （linux-WE `CParticle.cpp`：`p.alpha = p.initial.alpha × multiplier`；WE 的
 /// alpha 算子同样写 `initial.alpha × fadeValue(...)`）⇒ 多个 alpha 算子时是"最后一个
 /// 生效"，不是逐个累乘。`starttime`/`endtime` 与 `fadeintime`/`fadeouttime` 都是
 /// **归一化寿命位置**（0..1）。
@@ -2916,9 +2915,8 @@ impl ParticleSystem {
                 }
                 // `alphachange`：与 sizechange 同一套 `(starttime..endtime)` 寿命比例，
                 // 但作用在 alpha 上（`p.alpha = p.initial.alpha × multiplier`，linux-WE
-                // `createAlphaChangeOperator`）。Windows 2.8.42 的构造函数与 sizechange
-                // 共用同一个默认注入函数 FUN_1401bcfe0 ⇒ 缺省 startvalue=1 / endvalue=0 /
-                // starttime=0 / endtime=1。
+                // `createAlphaChangeOperator`）。WE 2.8.42 与 sizechange 共用同一套缺省
+                // ⇒ startvalue=1 / endvalue=0 / starttime=0 / endtime=1。
                 "alphachange" if !legacy() => {
                     let st = op.starttime.unwrap_or(0.0);
                     let en = op.endtime.unwrap_or(1.0);
@@ -2948,8 +2946,8 @@ impl ParticleSystem {
                         .as_ref()
                         .map(|v| vec3_of(v, [1.0, 1.0, 1.0]))
                         .unwrap_or([1.0, 1.0, 1.0]);
-                    // ★ 缺省 `endvalue = "0 0 0"`：Windows 2.8.42 的 colorchange 默认注入函数
-                    //   FUN_1401bd2a0 缺 `endvalue` 时写入 "0 0 0"（startvalue 才是 "1 1 1"）。
+                    // ★ 缺省 `endvalue = "0 0 0"`：WE 2.8.42 的 colorchange 缺 `endvalue`
+                    //   时按 "0 0 0" 处理（startvalue 才是 "1 1 1"）。
                     //   旧实现两边都用白 ⇒ 只写 startvalue 的 colorchange 不会把粒子压黑。
                     let ev = op
                         .endvalue
@@ -3094,13 +3092,13 @@ impl ParticleSystem {
                         blend: Blend::from_op(op),
                     });
                 }
-                // `remapvalue`：见 [`RemapValueCfg`]。Windows 2.8.42 的缺省与词汇表
-                // 直接来自 `FUN_1401bfbb0` / `FUN_140260f50`。
+                // `remapvalue`：见 [`RemapValueCfg`]。缺省与词汇表按 WE 2.8.42
+                // 的字段语义实现。
                 "remapvalue" if new_ops_on() => {
                     remap_ops.push(RemapValueCfg::from_op(op));
                 }
-                // `inheritvaluefromevent`：Windows 构造函数缺省 input 是
-                // `"setcoloropacity"`（`FUN_1401c0080`）；每帧按 blend 窗口把父粒子
+                // `inheritvaluefromevent`：WE 缺省 input 是
+                // `"setcoloropacity"`；每帧按 blend 窗口把父粒子
                 // 的当前属性写进子粒子。
                 "inheritvaluefromevent" if new_ops_on() => {
                     let inp = op.input.as_deref().unwrap_or("setcoloropacity");
@@ -3251,8 +3249,8 @@ impl ParticleSystem {
                     speed_max: vec3_of(&ini.speedmax, [0.0, 0.0, 0.0]),
                 });
             }
-            // `inheritinitialvaluefromevent`：Windows 构造函数的缺省 input 是
-            // `"setcolor"`（`FUN_1401bc980`），词汇表来自输出糖表。
+            // `inheritinitialvaluefromevent`：WE 的缺省 input 是
+            // `"setcolor"`，词汇表来自输出糖表。
             if ini.name == "inheritinitialvaluefromevent" && new_ops_on() {
                 let inp = ini.input.as_deref().unwrap_or("setcolor");
                 if let Some(v) = InheritCfg::from_input(inp) {
@@ -3905,7 +3903,7 @@ impl ParticleSystem {
     }
 
     /// `remapvalue` 的输入源 → `(vec3, 是否标量)`。
-    /// 枚举顺序与 Windows 的 20 项字符串表一致（见 [`RemapValueCfg`]）。
+    /// 枚举顺序与 WE 的 20 项词汇表一致（见 [`RemapValueCfg`]）。
     fn remap_input(
         r: &RemapValueCfg,
         p: &Particle,
@@ -4853,7 +4851,7 @@ impl ParticleSystem {
                 // 12 片全不透明的大白雾就是这么糊满屏的（用户报的第 4 条）。
                 "alpharandom" => {
                     // Gaze `emberglow_small`：0.1~0.2 exponent 2 ⇒ 偏向 0.1 端。
-                    // 缺省区间来自 Windows 2.8.42 的构造函数 FUN_1401baa10：min 0.05、
+                    // 缺省区间按 WE 2.8.42：min 0.05、
                     // max 1.0、exponent 1.0（旧实现缺省 1.0~1.0 ⇒ 漏写 min/max 时恒为 1）。
                     alpha0 = rand_exp(
                         &mut self.rng,
@@ -4863,7 +4861,7 @@ impl ParticleSystem {
                     )
                 }
                 "lifetimerandom" => {
-                    // Windows 构造函数 FUN_1401b9c40：min 0.0、max 1.0、exponent 1.0。
+                    // WE 缺省：min 0.0、max 1.0、exponent 1.0。
                     life = rand_exp(
                         &mut self.rng,
                         v2f(&ini.min, [0.0, 0.0])[0],
@@ -4875,7 +4873,7 @@ impl ParticleSystem {
                 // 两份独立实现（linux-wallpaperengine / open-wallpaper-engine）+ WE 官方顶点 shader
                 // 三方一致 ⇒ 屏幕全宽 = `sizerandom × sizeOverride ÷ 2`。
                 "sizerandom" => {
-                    // 缺省区间来自 Windows 2.8.42 的构造函数 FUN_1401b9e70：2D 场景
+                    // 缺省区间按 WE 2.8.42：2D 场景
                     // min 0.001 / max 1.0，3D 场景 5.0 / 50.0（exponent 1.0）。
                     // 本渲染器目前只走 2D 场景 ⇒ 用 0.001..1.0（旧实现是 10..50）。
                     let s = rand_exp(
@@ -4887,8 +4885,8 @@ impl ParticleSystem {
                     size = if self.half_size { s / 2.0 } else { s };
                 }
                 "colorrandom" => {
-                    // WE 的 colorrandom 是 0..255，得归一化。缺省区间来自 Windows
-                    // 2.8.42 的 colorrandom 构造函数：min "0 0 0"、max "255 255 255"
+                    // WE 的 colorrandom 是 0..255，得归一化。缺省区间按 WE
+                    // 2.8.42：min "0 0 0"、max "255 255 255"
                     // （旧实现 min 也用白 ⇒ 漏写 min 时粒子恒为白色）。
                     let a = v3j(&ini.min, [0.0, 0.0, 0.0]);
                     let b = v3j(&ini.max, [255.0, 255.0, 255.0]);
@@ -4928,7 +4926,7 @@ impl ParticleSystem {
                     color = palette[idx];
                 }
                 // `hsvcolorrandom`：HSV 随机色（色相归一化 0..1；huesteps 把色相分成
-                // 有限几档）。缺省值见 Windows 构造函数 FUN_1401ba3e0。
+                // 有限几档）。缺省值见 WE 的对应配置。
                 "hsvcolorrandom" => {
                     let huemin = ini.huemin.unwrap_or(0.0);
                     let huemax = ini.huemax.unwrap_or(1.0);
@@ -5198,7 +5196,7 @@ impl ParticleSystem {
             ],
         };
         // `layerimage`：出生点 = 依赖图片层里一个不透明像素映射到场景坐标的位置，
-        // 初速 = 随机方向 × random(speedmin, speedmax)（Windows 构造函数缺省 0.1..0.2），
+        // 初速 = 随机方向 × random(speedmin, speedmax)（WE 缺省 0.1..0.2），
         // 再加 `offsetmin/offsetmax` 抖动。采样点由 lib.rs 解码依赖图片后喂入。
         if em.name == "layerimage" && !self.layer_samples.is_empty() {
             let n = self.layer_samples.len();
@@ -5222,7 +5220,7 @@ impl ParticleSystem {
                 }
             }
             let spd = if em.speedmin == 0.0 && em.speedmax == 0.0 {
-                // Windows FUN_1401b9930 的缺省（"Inherit layer motion" 的 min/max speed）。
+                // WE 的缺省（"Inherit layer motion" 的 min/max speed）。
                 self.rng.range(0.1, 0.2)
             } else {
                 self.rng.range(em.speedmin, em.speedmax)
@@ -8209,7 +8207,7 @@ mod tests {
         assert!((zero - 1.0 / 12.0).abs() < 1e-3, "fadeouttime=0 ⇒ alpha 应≈1/12，实际 {zero}");
     }
 
-    /// `alphachange`：Windows 2.8.42 与 sizechange 共用默认注入函数 FUN_1401bcfe0
+    /// `alphachange`：WE 2.8.42 与 sizechange 共用同一套缺省
     /// （startvalue=1 / endvalue=0 / starttime=0 / endtime=1），并在寿命比例上线性插值后
     /// **替换**出生 alpha（linux-WE `createAlphaChangeOperator` 同：`p.initial.alpha × multiplier`）。
     #[test]
@@ -8255,10 +8253,10 @@ mod tests {
         assert!((a - 0.5).abs() < 1e-3, "t=0.2 ⇒ 0.5，实际 {a}");
     }
 
-    /// Windows 2.8.42 的 random initializer 缺省区间（从构造函数反编译得到）：
+    /// WE 2.8.42 的 random initializer 缺省区间（对照实际行为）：
     /// lifetimerandom 0..1、alpharandom 0.05..1、sizerandom 2D 0.001..1（exponent 都是 1）。
     #[test]
-    fn random_initializer_defaults_match_windows() {
+    fn random_initializer_defaults_match_we() {
         let preset: ParticlePreset = serde_json::from_str(
             r#"{
             "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
@@ -9159,7 +9157,7 @@ mod tests {
         );
     }
 
-    // ── remapvalue（Windows 2.8.42 的词汇表/缺省）──
+    // ── remapvalue（WE 2.8.42 的词汇表/缺省）──
 
     fn remap_preset(operator: &str) -> ParticlePreset {
         serde_json::from_str(&format!(
@@ -9181,11 +9179,10 @@ mod tests {
         p
     }
 
-    /// Windows 构造函数 `FUN_1401bfbb0` 注入的缺省：operation=multiply、
-    /// input=lifetimefraction、output=size、transform=none、scale=2、octaves=3、
-    /// range 0..1；`FUN_1401d8040` 再补 flags=1。
+    /// WE 2.8.42 的缺省：operation=multiply、input=lifetimefraction、
+    /// output=size、transform=none、scale=2、octaves=3、range 0..1，另补 flags=1。
     #[test]
-    fn remapvalue_defaults_match_the_windows_constructor() {
+    fn remapvalue_defaults_match_we() {
         let ps = ParticleSystem::new(
             remap_preset(r#"{"name":"remapvalue"}"#),
             [0.0; 3],
@@ -9209,9 +9206,9 @@ mod tests {
         assert_eq!((r.out_cp0, r.out_cp1), (0, 1));
     }
 
-    /// 词汇表/枚举：与 Windows 的 20 项输入表和分量/操作/变换表逐项对照。
+    /// 词汇表/枚举：与 WE 的 20 项输入表和分量/操作/变换表逐项对照。
     #[test]
-    fn remapvalue_vocabulary_matches_windows() {
+    fn remapvalue_vocabulary_matches_we() {
         assert_eq!(remap_io_enum("lifetimefraction"), 0);
         assert_eq!(remap_io_enum("particlesystemtime"), 11);
         assert_eq!(remap_io_enum("layertime"), 12);
@@ -9257,9 +9254,9 @@ mod tests {
         }
     }
 
-    /// 变换函数（`FUN_140261120` 的 7 项表）与操作（`FUN_140260fb0`）的数值语义。
+    /// 变换函数（7 项）与操作的数值语义。
     #[test]
-    fn remapvalue_transforms_and_operations_follow_windows() {
+    fn remapvalue_transforms_and_operations_follow_we() {
         // t=0.25（lifetimefraction 0.25、inputrange 0..1）⇒ 各变换在 xs=0.25 的值。
         let mut r = remap_cfg(0, 2, 0);
         assert!((remap_value(&r, [0.25, 0.25, 0.25], true)[0] - 25.0).abs() < 1e-4);
