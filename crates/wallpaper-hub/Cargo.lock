@@ -5398,6 +5398,7 @@ dependencies = [
 name = "wallpaper-hub"
 version = "0.4.2"
 dependencies = [
+ "cosmic-client-toolkit",
  "cosmic-protocols",
  "futures-util",
  "i18n-embed",

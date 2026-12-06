@@ -17,9 +17,13 @@ use crate::we_ui;
 use crate::win_activate;
 use crate::wallpaper_prefs;
 use crate::wp::{library, local, native, proto, workshop};
+use cctk::sctk::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use cosmic::app::context_drawer;
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
 use cosmic::iced::alignment::{Horizontal, Vertical};
+use cosmic::iced::platform_specific::runtime::wayland::layer_surface::{
+    IcedMargin, SctkLayerSurfaceSettings,
+};
 use cosmic::iced::widget::container::Style as ContStyle;
 use cosmic::iced::window;
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Subscription};
@@ -242,6 +246,8 @@ pub struct AppModel {
     browse_filter_open: bool,
     /// 迷你模式：只显示右侧属性面板（窗口位置不动）。
     mini: bool,
+    /// 迷你模式下那个 layer-shell 面板的 surface id（销毁时用）。
+    mini_layer: Option<window::Id>,
     /// 设置页当前分类（0 性能 / 1 通用 / 2 音频 / 3 指针）
     settings_tab: usize,
     /// 只给截图用：属性面板开在**底部**（`--panel-bottom`）—— 本机没有输入模拟工具，
@@ -984,7 +990,8 @@ impl cosmic::Application for AppModel {
             clip_out: None,
             show_panel: true,
             browse_filter_open: false,
-            mini: mini_arg,
+            mini: false,
+            mini_layer: None,
             settings_tab: 0,
             panel_bottom: args.contains(&"--panel-bottom"),
             settings_bottom: args.contains(&"--settings-bottom"),
@@ -1224,6 +1231,19 @@ impl cosmic::Application for AppModel {
         tray::spawn();
         let boot = app.update(Message::KernelBoot);
         command = Task::batch(vec![command, boot]);
+
+        // --mini：等窗口起来后走和按钮完全相同的 ToggleMini（创建 layer 面板 + 最小化主窗）。
+        if mini_arg {
+            command = Task::batch(vec![
+                command,
+                Task::perform(
+                    async {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                    },
+                    |_| cosmic::Action::App(Message::ToggleMini),
+                ),
+            ]);
+        }
 
         (app, command)
     }
@@ -1531,6 +1551,11 @@ impl cosmic::Application for AppModel {
                 return window::minimize::<cosmic::Action<Message>>(id, true);
             }
             Message::ShowWindow => {
+                if self.mini_layer.is_some() {
+                    eprintln!("[window] 托盘「显示主窗口」→ 退出迷你面板，展开主窗口");
+                    self.mini = false;
+                    return self.close_mini_layer();
+                }
                 let Some(id) = self.core.main_window_id() else {
                     eprintln!("[window] 托盘「显示主窗口」：没有主窗口可显示");
                     return Task::none();
@@ -2465,6 +2490,11 @@ impl cosmic::Application for AppModel {
 
             Message::ToggleMini => {
                 self.mini = !self.mini;
+                return if self.mini {
+                    self.open_mini_layer()
+                } else {
+                    self.close_mini_layer()
+                };
             }
 
             Message::SettingsTab(i) => {
@@ -2785,6 +2815,111 @@ impl Drop for AppModel {
 }
 
 impl AppModel {
+    /// 迷你模式：在屏幕右侧创建一个 layer-shell 面板，只画属性栏；主窗口最小化。
+    /// layer 面板有自己的 surface，不占主窗口、不会拉伸主窗口内容。
+    fn open_mini_layer(&mut self) -> Task<cosmic::Action<Message>> {
+        let action = cosmic::surface::action::app_layer_shell(
+            |_app: &AppModel| cosmic::surface::action::LiveSettings::default(),
+            |app: &mut AppModel| {
+                let mut s = SctkLayerSurfaceSettings::default();
+                s.id = window::Id::unique();
+                app.mini_layer = Some(s.id);
+                s.layer = Layer::Top;
+                s.keyboard_interactivity = KeyboardInteractivity::OnDemand;
+                s.anchor = Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM;
+                s.margin = IcedMargin {
+                    top: 8,
+                    right: 18,
+                    bottom: 8,
+                    left: 0,
+                };
+                s.size = Some((Some(crate::ui::DETAIL_W as u32), None));
+                s.namespace = "wallpaper-hub-properties".into();
+                s
+            },
+            Some(Box::new(|app: &AppModel| {
+                app.view_mini_layer().map(cosmic::Action::App)
+            })),
+        );
+        let tasks = vec![Task::done(cosmic::Action::Surface(action))];
+        let app_id = "io.github.wallpaperhub.WallpaperHub".to_string();
+        std::thread::Builder::new()
+            .name("mini-minimize".into())
+            .spawn(move || {
+                let mut last = String::new();
+                for _ in 0..12 {
+                    match win_activate::set_minimized(&app_id, true) {
+                        Ok(()) => return,
+                        Err(e) => last = e,
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+                eprintln!("[mini] 最小化主窗口失败：{last}");
+            })
+            .ok();
+        Task::batch(tasks)
+    }
+
+    /// 关掉 layer-shell 面板并还原主窗口。
+    fn close_mini_layer(&mut self) -> Task<cosmic::Action<Message>> {
+        let mut tasks = vec![];
+        if let Some(id) = self.mini_layer.take() {
+            let action = cosmic::surface::action::destroy_layer_shell::<Message>(id);
+            tasks.push(Task::done(cosmic::Action::Surface(action)));
+        }
+        let app_id = "io.github.wallpaperhub.WallpaperHub".to_string();
+        std::thread::Builder::new()
+            .name("mini-unminimize".into())
+            .spawn(move || {
+                let mut last = String::new();
+                for _ in 0..12 {
+                    match win_activate::set_minimized(&app_id, false) {
+                        Ok(()) => return,
+                        Err(e) => last = e,
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+                eprintln!("[mini] 还原主窗口失败：{last}");
+            })
+            .ok();
+        win_activate::request_activate();
+        Task::batch(tasks)
+    }
+
+    /// layer-shell 面板的内容：320px 宽，顶部「展开界面」，下面是完整属性。
+    fn view_mini_layer(&self) -> Element<'_, Message> {
+        let top = widget::row::with_capacity(3)
+            .push(
+                widget::container(cosmic::iced::widget::space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0)),
+            )
+            .push(we_ui::label("属性", 12.0, we_ui::ink_dim()))
+            .push(we_ui::icon_button(
+                "展开界面",
+                "go-previous-symbolic",
+                we_ui::gray_class(),
+                Message::ToggleMini,
+            ))
+            .spacing(8.0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+        widget::container(
+            widget::column::with_capacity(2)
+                .push(widget::container(top).padding([4.0, 4.0, 6.0, 4.0]))
+                .push(
+                    widget::container(self.view_detail())
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                )
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(we_ui::card_style)
+        .into()
+    }
+
     /// 排一次 300ms 的**防抖放行**：每勾一下就把代数 +1，然后排一条"睡 300ms 再带
     /// 我的代数回来"的消息。到点时代数已被别人改掉 ⇒ 那一拍自己作废（不发请求）。
     ///

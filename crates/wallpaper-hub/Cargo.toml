@@ -17,6 +17,8 @@ ksni = { version = "0.3", features = ["blocking"] }
 # 托盘「显示主窗口」要把最小化的窗口拿回来：Wayland 里 winit 的 unminimize 是空实现，
 # 只能走合成器的 zcosmic_toplevel_manager_v1.activate（和任务栏点一下同一条请求）。
 cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols", rev = "c0cff4d", default-features = false, features = ["client"] }
+# Layer-shell panel for the mini properties strip (same rev as libcosmic's iced).
+cctk = { git = "https://github.com/pop-os/cosmic-protocols", package = "cosmic-client-toolkit", rev = "c0cff4d" }
 wayland-client = "0.31"
 open = "5.3.2"
 prost = "0.14.4"

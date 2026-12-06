@@ -180,6 +180,42 @@ pub fn activate(app_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 直接请求合成器最小化/还原 `app_id` 对应的窗口。
+///
+/// 为什么不用 winit 的 `set_minimized`：这个 Wayland 后端对普通 toplevel 同样是空实现。
+/// 迷你模式把主窗藏起来、只留右侧 layer-shell 属性面板，必须真的最小化。
+pub fn set_minimized(app_id: &str, minimized: bool) -> Result<(), String> {
+    let (conn, mut q, _registry) = open()?;
+    let mut st = Finder {
+        info: None,
+        mgr: None,
+        seat: None,
+        handles: Vec::new(),
+    };
+    q.roundtrip(&mut st).map_err(|e| format!("roundtrip 1: {e}"))?;
+    q.roundtrip(&mut st).map_err(|e| format!("roundtrip 2: {e}"))?;
+
+    let Some(mgr) = st.mgr.clone() else {
+        return Err("合成器没有 zcosmic_toplevel_manager_v1".into());
+    };
+    let Some(target) = st
+        .handles
+        .iter()
+        .find(|(_, _, id, _)| id.as_deref() == Some(app_id))
+        .map(|(h, ..)| h.clone())
+    else {
+        return Err(format!("没找到 app_id={app_id} 的窗口"));
+    };
+    if minimized {
+        mgr.set_minimized(&target);
+    } else {
+        mgr.unset_minimized(&target);
+    }
+    conn.flush().map_err(|e| format!("flush: {e}"))?;
+    q.roundtrip(&mut st).ok();
+    Ok(())
+}
+
 /// 诊断：把合成器里**所有** toplevel 的 app_id / 标题 / 状态打出来（`--toplevels`）。
 ///
 /// 用来验证"关窗口只是最小化、再启动只是唤醒同一个窗口"：状态里的 `minimized`
