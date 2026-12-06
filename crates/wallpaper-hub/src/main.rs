@@ -9,6 +9,7 @@ mod promo;
 mod wallpaper_prefs;
 mod single;
 mod tray;
+mod ui;
 mod we_ui;
 mod win_activate;
 mod wp;

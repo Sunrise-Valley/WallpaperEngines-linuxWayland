@@ -32,7 +32,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
-const APP_ICON: &[u8] = include_bytes!("../resources/icons/hicolor/scalable/apps/icon.svg");
+pub(crate) const APP_ICON: &[u8] =
+    include_bytes!("../resources/icons/hicolor/scalable/apps/icon.svg");
 
 /// Steam 创意工坊（Wallpaper Engine）的 appid —— 发现页要用
 const WE_APPID: u32 = 431960;
@@ -1239,16 +1240,24 @@ impl cosmic::Application for AppModel {
             .copied()
             .unwrap_or(Page::Wallpapers);
 
-        // 顶栏：左 = 三个标签（已安装 / 发现 / 创意工坊），右 = 灰底小按钮组
-        let top = widget::row::with_capacity(2)
-            .push(self.view_tabs(page))
-            .push(
-                widget::container(self.view_top_actions(page))
-                    .width(Length::Fill)
-                    .align_x(Horizontal::Right),
-            )
-            .spacing(spacing.space_s)
-            .align_y(Alignment::Center);
+        let (title, subtitle) = match page {
+            Page::Wallpapers => ("已安装", "本地壁纸库 · 选择一条开始"),
+            Page::Discover => ("发现", "创意工坊热门与搜索"),
+            Page::Workshop => ("创意工坊", "按标签、类型与排序浏览"),
+            Page::Settings => ("设置", "内核、显示与性能"),
+        };
+        let actions: Element<_> = widget::row::with_capacity(1)
+            .push(we_ui::icon_button(
+                if self.show_panel { "隐藏详情" } else { "显示详情" },
+                "view-reveal-symbolic",
+                if self.show_panel {
+                    we_ui::filled_class()
+                } else {
+                    we_ui::gray_class()
+                },
+                Message::TogglePanel,
+            ))
+            .into();
 
         let content: Element<_> = match page {
             Page::Wallpapers => self.view_wallpapers(),
@@ -1260,52 +1269,70 @@ impl cosmic::Application for AppModel {
             .width(Length::Fill)
             .height(Length::Fill);
 
-        // 左 = 当前页，右 = 详情面板（常驻，可用顶栏「显示」关掉）
+        // 内容 + 右侧详情面板（面板统一用 `ui::panel` 的圆角卡片底）。
         let body: Element<_> = if self.show_panel {
             widget::row::with_capacity(2)
                 .push(left)
                 .push(
-                    widget::container(self.view_detail())
-                        .width(Length::Fixed(panel_width(self.win_w, self.card_w())))
+                    widget::container(crate::ui::panel(self.view_detail()))
+                        .width(Length::Fixed(panel_width(
+                            crate::ui::content_width(self.win_w),
+                            self.card_w(),
+                        )))
                         .height(Length::Fill),
                 )
-                .spacing(spacing.space_s)
+                .spacing(16.0)
                 .height(Length::Fill)
                 .into()
         } else {
             left.into()
         };
 
-        let mut col = widget::column::with_capacity(4)
-            .push(top)
-            .push(we_ui::divider());
-        // 内核横幅：启动中给一句，起不来时**明说**"壁纸无法显示"（界面其余部分照常可用）
-        if let Some(banner) = self.view_kernel_banner() {
-            col = col.push(banner);
-        }
-        col = col.push(body);
-        // 底部只有状态条了：原来那行「播放列表」（读取/保存/配置/+添加壁纸 + 条数摘要）已按用户要求去掉
-        // （本程序不做壁纸、也没有播放列表这个功能；详情面板的 [应用]/[确认] 仍在下发链路里）。
-        col = col.push(self.view_status_bar());
-        // 窗口底：**不刷不透明色**，交给 libcosmic 那层「主题半透明背景」
-        // （`background(theme.transparent).base` + 窗口圆角 + 描边，见 we_ui::window_style）。
-        // 只有框架不画那层时才自己补一层半透明底，避免整窗全透。
-        let frame_paints_bg = self.core.window.content_container;
-        widget::container(
-            col.spacing(spacing.space_s)
-                // 整页 padding：`space_s`（compact 主题只有 8）太挤 —— 用户 2026-10-22
-                // 「顺便检查整页 padding 不要拥挤」⇒ 提到 `space_m`（标准 24 / compact 16）。
-                .padding(spacing.space_m)
-                .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(if frame_paints_bg {
-            we_ui::window_style
+        // 侧栏底部的内核状态（与底部状态条的详细资源占用互补）。
+        let (kernel_ready, kernel_text) = if self.native.is_some() {
+            (true, "内核运行中")
         } else {
-            we_ui::window_style_fallback
-        })
-        .into()
+            match &self.kernel_boot {
+                KernelBoot::Starting => (false, "内核启动中…"),
+                KernelBoot::Failed(_) => (false, "内核未启动"),
+                KernelBoot::Ready => (false, "内核未连接"),
+            }
+        };
+
+        let mut main = widget::column::with_capacity(6)
+            .push(crate::ui::page_header(title, subtitle, actions))
+            .push(
+                widget::container(cosmic::iced::widget::space::vertical())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(2.0)),
+            )
+            .push(we_ui::divider());
+        if let Some(banner) = self.view_kernel_banner() {
+            main = main.push(banner);
+        }
+        main = main.push(body).push(self.view_status_bar());
+
+        let shell = widget::row::with_capacity(2)
+            .push(crate::ui::sidebar(page, kernel_ready, kernel_text))
+            .push(
+                widget::container(main.spacing(spacing.space_s))
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .spacing(crate::ui::SHELL_GAP)
+            .height(Length::Fill);
+
+        let frame_paints_bg = self.core.window.content_container;
+        widget::container(shell)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(crate::ui::SHELL_PAD)
+            .style(if frame_paints_bg {
+                we_ui::window_style
+            } else {
+                we_ui::window_style_fallback
+            })
+            .into()
     }
 
     fn subscription(&self) -> Subscription<Self::Message> {
@@ -1876,7 +1903,8 @@ impl cosmic::Application for AppModel {
                 // 布局（每行几列 / 面板宽度 / 筛选面板的高度上限）全靠这两个数；
                 // `WPHUB_MSG_STATS=1` 时打出来，免得截图量尺寸时靠猜。
                 if msg_stats_on() && (self.win_w - w).abs() > 0.5 {
-                    eprintln!("[win] 窗口逻辑宽度 {w:.0}（面板 {} / 每行 {} 列）", panel_width(w, self.card_w()), tiles_per_row(w, self.card_w()));
+                    let cw = crate::ui::content_width(w);
+                    eprintln!("[win] 窗口逻辑宽度 {w:.0}（内容区 {cw:.0} / 面板 {} / 每行 {} 列）", panel_width(cw, self.card_w()), tiles_per_row(cw, self.card_w()));
                 }
                 self.win_w = w;
                 self.win_h = h;
@@ -2522,8 +2550,8 @@ impl cosmic::Application for AppModel {
                     ["小", "中", "大"][self.card_idx],
                     self.card_w(),
                     self.card_h(),
-                    tiles_per_row(self.win_w, self.card_w()),
-                    self.win_w
+                    tiles_per_row(self.content_w(), self.card_w()),
+                    self.content_w()
                 );
             }
 
@@ -3125,6 +3153,12 @@ impl AppModel {
         CARD_SIZES[self.card_idx.min(CARD_SIZES.len() - 1)].0
     }
 
+    /// 主内容区可用宽度（窗口宽 − 侧栏 − 间距 − 外层 padding）。
+    /// 网格列数、右侧面板与详情预览都按它算，不能用整个窗口宽度。
+    fn content_w(&self) -> f32 {
+        crate::ui::content_width(self.win_w)
+    }
+
     /// 当前卡片高度
     fn card_h(&self) -> f32 {
         CARD_SIZES[self.card_idx.min(CARD_SIZES.len() - 1)].1
@@ -3579,7 +3613,7 @@ impl AppModel {
             // ⚠ 别用 `widget::flex_row` / `widget::grid` ✗ —— 它们底下的布局会把格子沿纵向
             // 拉到行高（实测格子 580px 而内容只有 230px ⇒ 每行下面一大块空白）。
             // iced 自己的 `row` 不拉伸子项 ⇒ 高度正常；列数则由 `win_w`（订阅窗口 resize 得到）算。
-            let per_row = tiles_per_row(self.win_w, self.card_w());
+            let per_row = tiles_per_row(self.content_w(), self.card_w());
             let mut rows = widget::column::with_capacity(list.len() / per_row + 1).spacing(TILE_GAP);
             let mut chunk: Vec<Element<'_, Message>> = Vec::with_capacity(per_row);
             for &entry in &list {
@@ -3904,7 +3938,7 @@ impl AppModel {
         }
 
         let body: Element<_> = {
-            let per_row = tiles_per_row(self.win_w, self.card_w());
+            let per_row = tiles_per_row(self.content_w(), self.card_w());
             let mut rows =
                 widget::column::with_capacity(self.discover_items.len() / per_row + 1).spacing(TILE_GAP);
             let mut chunk: Vec<Element<'_, Message>> = Vec::with_capacity(per_row);
@@ -4223,7 +4257,7 @@ impl AppModel {
         }
 
         // 每个小节的 chip 按窗口宽度分块（不用 flex_row：它会把格子纵向拉满）
-        let per_row = (((self.win_w - 140.0) / 132.0).floor() as usize).clamp(2, 9);
+        let per_row = (((self.content_w() - 140.0) / 132.0).floor() as usize).clamp(2, 9);
         for section in group.sections {
             // 小标题行：有标题、或本节自带"所有/无"（且不是组头那一对）时才印
             if !section.title.is_empty() || (section.all_none && !group.all_none) {
@@ -4752,60 +4786,6 @@ fn color_bounds(i: usize) -> (f32, f32) {
 }
 
 impl AppModel {
-    /// 顶栏左侧三个标签：选中 = 蓝实心，未选中 = 白底细描边（都带小图标）。
-    fn view_tabs(&self, active: Page) -> Element<'_, Message> {
-        let spacing = cosmic::theme::spacing();
-        let mut row = widget::row::with_capacity(3).spacing(spacing.space_xxs);
-        for (page, label, icon_name) in [
-            (Page::Wallpapers, "已安装", "applications-graphics-symbolic"),
-            (Page::Discover, "发现", "system-search-symbolic"),
-            (Page::Workshop, "创意工坊", "folder-download-symbolic"),
-        ] {
-            row = row.push(we_ui::icon_button(
-                label,
-                icon_name,
-                we_ui::tab_class(page == active),
-                Message::GoPage(page),
-            ));
-        }
-        row.align_y(Alignment::Center).into()
-    }
-
-    /// 顶栏右侧那组灰底小按钮（显示 / 设置 / 关于）。
-    fn view_top_actions(&self, page: Page) -> Element<'_, Message> {
-        let spacing = cosmic::theme::spacing();
-        widget::row::with_capacity(3)
-            .push(we_ui::icon_button(
-                "显示",
-                "view-reveal-symbolic",
-                if self.show_panel {
-                    we_ui::filled_class()
-                } else {
-                    we_ui::gray_class()
-                },
-                Message::TogglePanel,
-            ))
-            .push(we_ui::icon_button(
-                "设置",
-                "preferences-system-symbolic",
-                if page == Page::Settings {
-                    we_ui::filled_class()
-                } else {
-                    we_ui::gray_class()
-                },
-                Message::GoPage(Page::Settings),
-            ))
-            .push(we_ui::icon_button(
-                "关于",
-                "help-about-symbolic",
-                we_ui::gray_class(),
-                Message::ToggleContextPage(ContextPage::About),
-            ))
-            .spacing(spacing.space_xs)
-            .align_y(Alignment::Center)
-            .into()
-    }
-
     /// 右侧面板的「工坊条目」一节：**还没下载到本地**的条目也能在程序里看，
     /// 只读：浏览 / 详情 / 工坊页链接复制。**没有任何登录、订阅、下载入口**（用户要求删干净）。
     ///
@@ -4813,7 +4793,7 @@ impl AppModel {
         let spacing = cosmic::theme::spacing();
         let id = item.id.clone();
         let downloaded = self.wallpapers.iter().any(|w| w.id == id);
-        let (fw, fh) = detail_preview_size(self.win_w, self.card_w());
+        let (fw, fh) = detail_preview_size(self.content_w(), self.card_w());
 
         let preview: Element<_> = match self.discover_thumbs.get(&id) {
             Some(handle) => {
@@ -4956,22 +4936,31 @@ impl AppModel {
             if let Some(item) = self.selected_workshop() {
                 return self.view_workshop_detail(item);
             }
-            return widget::container(we_ui::label(
-                "从左侧点一张壁纸，这里显示详情与属性",
-                12.0,
-                we_ui::ink_dim(),
-            ))
+            return widget::container(
+                widget::column::with_capacity(3)
+                    .push(icon::from_name("view-reveal-symbolic").size(30))
+                    .push(we_ui::label(
+                        "还没有选中壁纸",
+                        14.0,
+                        we_ui::ink_text(),
+                    ))
+                    .push(we_ui::label(
+                        "从左侧点一张壁纸，这里显示详情与属性",
+                        12.0,
+                        we_ui::ink_dim(),
+                    ))
+                    .spacing(8.0)
+                    .align_x(Horizontal::Center),
+            )
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Horizontal::Center)
             .align_y(Vertical::Center)
-            .padding(spacing.space_s)
-            .style(we_ui::card_style)
             .into();
         };
 
         let id = entry.id.clone();
-        let preview_w = panel_width(self.win_w, self.card_w()) - 20.0;
+        let preview_w = panel_width(self.content_w(), self.card_w()) - 20.0;
 
         // 顶部大图的**源文件**：默认封面；若目录里找到了更大的本地图（`preview_src`）就用那张。
         let src_path: Option<PathBuf> = self

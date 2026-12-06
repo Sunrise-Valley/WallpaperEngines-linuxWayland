@@ -519,15 +519,6 @@ pub fn bare_class() -> CButton {
     custom_class(Role::Bare)
 }
 
-/// 顶栏标签：选中 = 强调色实心，未选中 = 容器底描边
-pub fn tab_class(selected: bool) -> CButton {
-    if selected {
-        custom_class(Role::Accent)
-    } else {
-        ghost_class()
-    }
-}
-
 /// 勾选框：勾上 = 强调色实心方块（对比色勾），未勾 = 容器底 + 细描边
 pub fn check_class(on: bool) -> CButton {
     if on {
