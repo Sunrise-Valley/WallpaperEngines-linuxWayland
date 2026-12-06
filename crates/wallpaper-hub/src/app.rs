@@ -63,6 +63,9 @@ pub struct AppModel {
     config: Config,
     /// cosmic-config 句柄：`config` 只是它的**值**，要持久化就得留着句柄 `write_entry`
     config_ctx: Option<cosmic_config::Config>,
+    /// 画面色彩拖动时**限频落盘**：上次写配置的时刻。每帧 write_entry 会卡 UI，
+    /// 拖动期间最多约 1 次/秒；松手 `ColorDragEnd` 强制写一次终值。
+    color_persist_last: Option<std::time::Instant>,
 
     /// 最近一次错误（连不上/请求失败）
     error: Option<String>,
@@ -237,6 +240,8 @@ pub struct AppModel {
     show_panel: bool,
     /// 已安装/创意工坊页左侧筛选栏是否展开（Windows 版 230px 竖向筛选栏）
     browse_filter_open: bool,
+    /// 迷你模式：只显示右侧属性面板（左侧浏览区折叠，窗口位置不动）。
+    mini: bool,
     /// 设置页当前分类（0 性能 / 1 通用 / 2 音频 / 3 指针）
     settings_tab: usize,
     /// 只给截图用：属性面板开在**底部**（`--panel-bottom`）—— 本机没有输入模拟工具，
@@ -442,6 +447,8 @@ pub enum Message {
     PropsReset,
     /// 左侧筛选栏（Windows 版布局）：展开/收起
     ToggleBrowseFilter,
+    /// 迷你模式：折叠左侧浏览区，只保留右侧属性面板（方便调亮度等）
+    ToggleMini,
     /// 设置页顶部分类标签：性能 / 通用 / 音频 / 指针
     SettingsTab(usize),
     /// 设置页：开关「显示作者宣传图」（默认开；关掉 = 不显示、不联网。见 `Config::show_promo`）
@@ -557,6 +564,7 @@ fn msg_name(m: &Message) -> &'static str {
         Message::ColorReset => "ColorReset",
         Message::ColorDragEnd => "ColorDragEnd",
         Message::ToggleBrowseFilter => "ToggleBrowseFilter",
+        Message::ToggleMini => "ToggleMini",
         Message::SettingsTab(..) => "SettingsTab",
         Message::GoPage(_) => "GoPage",
         Message::SetPromo(_) => "SetPromo",
@@ -698,6 +706,7 @@ impl cosmic::Application for AppModel {
         // --select-first / --expand-first：启动就选中第一条（截图验证右侧详情面板用；
         // 本机没有输入模拟工具，走的是和点缩略图完全相同的代码路径）
         let select_first = args.contains(&"--select-first") || args.contains(&"--expand-first");
+        let mini_arg = args.contains(&"--mini");
         // --select-id <工坊id>：启动就选中指定的那一条（截图验证某个具体壁纸的属性面板用）
         let select_id = args
             .iter()
@@ -892,6 +901,7 @@ impl cosmic::Application for AppModel {
             key_binds: HashMap::new(),
             config,
             config_ctx,
+            color_persist_last: None,
             error: None,
             wallpapers: Vec::new(),
             native: None,
@@ -974,6 +984,7 @@ impl cosmic::Application for AppModel {
             clip_out: None,
             show_panel: true,
             browse_filter_open: false,
+            mini: mini_arg,
             settings_tab: 0,
             panel_bottom: args.contains(&"--panel-bottom"),
             settings_bottom: args.contains(&"--settings-bottom"),
@@ -1255,6 +1266,54 @@ impl cosmic::Application for AppModel {
             .active_data::<Page>()
             .copied()
             .unwrap_or(Page::Wallpapers);
+
+        // 迷你模式：左侧浏览区折叠，属性栏**保持在右侧原位**（不缩窗，避免向左跳）。
+        if self.mini && page != Page::Settings {
+            let top = widget::row::with_capacity(3)
+                .push(
+                    widget::container(cosmic::iced::widget::space::horizontal())
+                        .width(Length::Fill)
+                        .height(Length::Fixed(1.0)),
+                )
+                .push(we_ui::label("属性", 12.0, we_ui::ink_dim()))
+                .push(we_ui::icon_button(
+                    "展开界面",
+                    "go-previous-symbolic",
+                    we_ui::gray_class(),
+                    Message::ToggleMini,
+                ))
+                .spacing(8.0)
+                .align_y(Alignment::Center)
+                .width(Length::Fill);
+            let panel = widget::container(self.view_detail())
+                .width(Length::Fixed(crate::ui::DETAIL_W))
+                .height(Length::Fill);
+            let body = widget::column::with_capacity(3)
+                .push(widget::container(top).padding([0.0, 0.0, 6.0, 0.0]))
+                .push(
+                    widget::container(panel)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Horizontal::Right),
+                )
+                .height(Length::Fill);
+            let frame_paints_bg = self.core.window.content_container;
+            return widget::container(body)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding([
+                    crate::ui::CONTENT_PAD_TOP,
+                    crate::ui::CONTENT_PAD_X,
+                    crate::ui::CONTENT_PAD_BOTTOM,
+                    crate::ui::CONTENT_PAD_X,
+                ])
+                .style(if frame_paints_bg {
+                    we_ui::window_style
+                } else {
+                    we_ui::window_style_fallback
+                })
+                .into();
+        }
 
         // Windows 版结构：左侧主区（来源标签 + 搜索 + 筛选/网格）+ 右侧 320px 详情栏，
         // 底部一条横跨全宽的操作条（左状态、右确认/取消）。设置页没有详情栏。
@@ -1818,7 +1877,7 @@ impl cosmic::Application for AppModel {
                 let mut c = self.current_color();
                 let (lo, hi) = color_bounds(i);
                 c[i] = (c[i] + delta).clamp(lo, hi);
-                self.set_color(c);
+                self.set_color(c, false);
             }
 
             // 属性面板里的滑块：**直接设成**某个值（和上面 ± 按钮共用同一条写配置+下发路径）
@@ -1826,18 +1885,24 @@ impl cosmic::Application for AppModel {
                 let mut c = self.current_color();
                 let (lo, hi) = color_bounds(i);
                 c[i] = v.clamp(lo, hi);
-                self.set_color(c);
+                self.set_color(c, true);
             }
 
             Message::ColorReset => {
-                self.set_color([1.0f32, 1.0, 1.0, 0.0, 0.0, 1.0]);
+                self.set_color([1.0f32, 1.0, 1.0, 0.0, 0.0, 1.0], false);
             }
 
             // 拖动结束（松手）：① 立刻放行出站队列里最后那个值（不等 55 ms 节流窗口）
-            // ② 覆盖表强落盘（拖动期间最多 4 次/秒）。这就是"松手必发终值"的落点。
+            // ② 覆盖表 + 画面色彩强落盘（拖动期间写配置是限频的）。
             Message::ColorDragEnd => {
                 native::flush_now();
                 self.persist_props(true);
+                if let Some(ctx) = &self.config_ctx
+                    && let Err(err) = self.config.write_entry(ctx)
+                {
+                    self.error = Some(format!("写配置失败（调色不会持久化）：{err}"));
+                }
+                self.color_persist_last = Some(std::time::Instant::now());
             }
 
             Message::PerfFpsStep(step) => {
@@ -2396,6 +2461,10 @@ impl cosmic::Application for AppModel {
 
             Message::ToggleBrowseFilter => {
                 self.browse_filter_open = !self.browse_filter_open;
+            }
+
+            Message::ToggleMini => {
+                self.mini = !self.mini;
             }
 
             Message::SettingsTab(i) => {
@@ -3117,7 +3186,7 @@ impl AppModel {
     ///   以前无选中时会把值写进**全局** `color`，让所有还没记过槽的壁纸一起被改掉 ——
     ///   那条真实路径是 `--perf-msg color-reset`（性能自检在"选中"之前就按了按钮），
     ///   它把分槽设计打穿了。落点判定拆成纯函数 [`write_color`]，单测直接钉它。
-    fn set_color(&mut self, c: [f32; 6]) {
+    fn set_color(&mut self, c: [f32; 6], throttled_persist: bool) {
         let is_default = c == [1.0f32, 1.0, 1.0, 0.0, 0.0, 1.0];
         let (who, s) = match write_color(&mut self.config, self.selected.as_deref(), c) {
             ColorWrite::Slot { id, value } => (id, value),
@@ -3131,10 +3200,20 @@ impl AppModel {
                 return;
             }
         };
-        if let Some(ctx) = &self.config_ctx
-            && let Err(err) = self.config.write_entry(ctx)
-        {
-            self.error = Some(format!("写配置失败（调色不会持久化）：{err}"));
+        // 拖动期间限频写配置：write_entry 是同步落盘，每帧写会让滑动条明显发涩。
+        // 松手（ColorDragEnd）会强制写终值。
+        let now = std::time::Instant::now();
+        let due = !throttled_persist
+            || self
+                .color_persist_last
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(800));
+        if due {
+            if let Some(ctx) = &self.config_ctx
+                && let Err(err) = self.config.write_entry(ctx)
+            {
+                self.error = Some(format!("写配置失败（调色不会持久化）：{err}"));
+            }
+            self.color_persist_last = Some(now);
         }
         // 即时下发：**只有正在播的那条**才需要 —— 与 `set_prop` 同一条规矩。
         // 改的不是在播的那条时只落盘，等切到它时由 `Message::Apply` 带上。
@@ -5469,6 +5548,7 @@ impl AppModel {
             Message::ColorSet(i, nv as f32)
         })
         .step(step)
+        .on_release(Message::ColorDragEnd)
         .class(we_ui::slider_class());
         we_ui::prop_row(
             Some(engine_color_icon(i)),

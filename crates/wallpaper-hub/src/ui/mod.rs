@@ -99,7 +99,7 @@ pub fn source_bar(active: Page, paused: bool) -> Element<'static, Message> {
             "folder-download-symbolic",
         ))
         .width(Length::Fill);
-    let controls = widget::row::with_capacity(3)
+    let controls = widget::row::with_capacity(4)
         .push(we_ui::icon_button(
             "设置",
             "preferences-system-symbolic",
@@ -121,6 +121,12 @@ pub fn source_bar(active: Page, paused: bool) -> Element<'static, Message> {
             },
             we_ui::ghost_class(),
             Message::PauseToggle,
+        ))
+        .push(we_ui::icon_button(
+            "仅属性",
+            "go-next-symbolic",
+            we_ui::ghost_class(),
+            Message::ToggleMini,
         ))
         .spacing(2.0)
         .align_y(Alignment::Center);

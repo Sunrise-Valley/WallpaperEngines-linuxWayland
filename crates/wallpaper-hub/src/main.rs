@@ -50,7 +50,7 @@ fn main() -> cosmic::iced::Result {
             "--help" | "-h" => {
                 println!(
                     "wallpaper-hub {} — COSMIC front-end for the native Wallpaper Engine kernel\n\n\
-                     Usage: wallpaper-hub [--page <name>] [--apply-first] [--win-w N] [--win-h N]\n\n\
+                     Usage: wallpaper-hub [--page <name>] [--apply-first] [--win-w N] [--win-h N] [--mini]\n\n\
                      The UI talks to the kernel over $XDG_RUNTIME_DIR/we-native.sock;\n\
                      it starts the kernel service on launch (reusing an existing one) and\n\
                      stops it when you quit from the tray. Closing the window only hides it.",
