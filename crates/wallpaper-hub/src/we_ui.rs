@@ -273,17 +273,8 @@ pub fn ink_danger() -> Color {
     cur().cosmic().destructive_color().into()
 }
 
-/// 压在危险色上的文字（同样带对比兜底）
-pub fn ink_on_danger() -> Color {
-    let c = cur();
-    let bg: Color = c.cosmic().destructive_color().into();
-    readable_on(bg, c.cosmic().destructive_text_color().into())
-}
-
 /// 纯白（只用在**半透明黑条**上：缩略图标题、角标 —— 与主题无关）
 pub const WHITE: Color = Color::from_rgb(1.0, 1.0, 1.0);
-/// 缩略图底部标题条（半透明黑）
-pub const BAR: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.55);
 
 /// 主题里的小圆角（跟随主题：COSMIC 小、Adwaita 大）
 fn radius_s(t: &CTheme) -> f32 {
@@ -361,15 +352,6 @@ pub fn field_style(t: &CTheme) -> ContStyle {
             radius: radius_s(t).into(),
         },
         text_color: Some(c.component.on.into()),
-        ..ContStyle::default()
-    }
-}
-
-/// 缩略图底部的半透明黑标题条：白字（与主题无关）
-pub fn bar_style(_t: &CTheme) -> ContStyle {
-    ContStyle {
-        background: Some(Background::Color(BAR)),
-        text_color: Some(WHITE),
         ..ContStyle::default()
     }
 }
