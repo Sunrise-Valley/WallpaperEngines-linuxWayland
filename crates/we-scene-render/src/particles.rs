@@ -684,6 +684,13 @@ pub struct Emitter {
     pub speedmax: f32,
     #[serde(default = "default_emitter_rate", deserialize_with = "de_f32_lenient")]
     pub rate: f32,
+    /// `maxtoemitperperiod`（每周期最多发射数）。发射调度目前不按周期量化，
+    /// 但 OWE 把它的**第一个非零值**当作 `mapsequencebetweencontrolpoints` 的
+    /// **隐式 count**（`SceneParticleObjectParser.cpp:243-250`，
+    /// `MapSequenceBetweenControlPoints::ReadFromJson` 的 `implicit_count`）。
+    /// 官方 `lightning/previewthunderbolt` 就靠这一条：32 颗粒子一条闪电。
+    #[serde(default, deserialize_with = "de_f32_lenient")]
+    pub maxtoemitperperiod: f32,
     pub sign: String,
     /// 音频响应（OWE `ParticleAudioResponse`，`ParticleRuntime.cppm:40-46` + 用在
     /// `ParticleEmitter.cpp:181/240`）：`audioprocessingmode != 0` ⇒ 开；发射率 ×
@@ -1030,6 +1037,46 @@ pub struct Renderer {
     /// `spritetrail` 的拖尾最短长度（WE/linux-WE 默认 0）。
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub minlength: f32,
+    /// `rope` 的细分段数（只有 `rope` 读它；OWE `ParticleObject.cpp:95-96`
+    /// 缺省 **3**、`ropetrail` 强制 **1**）。保留 `Option` 是为了区分"没写"
+    /// 与"显式写 0"（官方 lightning 预设就显式写 0 = 不细分）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub subdivision: Option<f32>,
+    /// `ropetrail` 的拖尾采样点数（OWE `ParticleObject.cppm:49` 缺省 **4**，
+    /// 钳到 1..=256 —— 与 WE 的 `AssetLibrary` 同界）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub segments: Option<f32>,
+    /// `rope` 的 UV 平滑开关（WE 数据里有，但官方 `genericropeparticle` 的两种
+    /// 展开路径都没读它；保留原值不做任何事）。
+    #[serde(default)]
+    pub uvsmoothing: bool,
+}
+
+/// WE 的两种绳索渲染器（`renderer[0].name`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RopeKind {
+    /// `rope`：把**同一条序列**里的存活粒子按出生序连成一条带子（闪电/电弧）。
+    Rope,
+    /// `ropetrail`：每颗粒子按自己的**位置历史**拉出一条带子（水流/拖尾）。
+    RopeTrail,
+}
+
+/// `renderer[0]` 归一化后的绳索参数。
+#[derive(Debug, Clone, Copy)]
+pub struct RopeCfg {
+    pub kind: RopeKind,
+    /// `rope` 的分组大小 = `mapsequencebetweencontrolpoints.count`
+    /// （OWE `ParticleSpawnInstruction::SequenceCount`，`ParticleRawGenerator.cpp:377`：
+    /// `group = spawn_sequence / count`）。`None` = 全部存活粒子一组。
+    pub sequence_count: Option<u32>,
+    /// `ropetrail` 的拖尾时长（秒，缺省 0.05）。
+    pub length: f32,
+    /// `ropetrail` 的采样点数（= 历史容量，缺省 4，1..=256）。
+    pub segments: u32,
+    /// 采样间隔 = `length / segments`（秒）。
+    pub interval: f32,
+    /// `rope` 的细分段数（几何 shader 路径用；本实现按 CPU 展开，不读）。
+    pub subdivision: i32,
 }
 
 /// 预设的 `children[]` 条目（WE 的**子粒子系统**）。
@@ -1113,6 +1160,50 @@ impl ParticlePreset {
             if r.maxlength != 0.0 { r.maxlength } else { 10.0 },
             r.minlength,
         ])
+    }
+
+    /// `rope` / `ropetrail` 渲染器参数（`None` = 不是绳索渲染器）。
+    ///
+    /// 依据（Windows/OWE）：
+    /// * 材质 shader 在 `parseParticleRenderer` 里被**强制换成** `genericropeparticle`
+    ///   （OWE `SceneParticleObjectParser.cpp:402`）；
+    /// * `rope` 只读 `subdivision`（缺省 3；`ropetrail` 强制 1）；
+    /// * `ropetrail` 读 `length`（缺省 0.05 秒）与 `segments`（缺省 4，1..=256），
+    ///   采样间隔 = `length / segments`（OWE `ParticleRuntime.cpp:371-374`）。
+    pub fn rope(&self) -> Option<RopeCfg> {
+        let r = self.renderer.first()?;
+        let kind = match r.name.as_str() {
+            "rope" => RopeKind::Rope,
+            "ropetrail" => RopeKind::RopeTrail,
+            _ => return None,
+        };
+        let segments = r
+            .segments
+            .filter(|v| v.is_finite())
+            .map(|v| v.round() as i64)
+            .unwrap_or(4)
+            .clamp(1, 256) as u32;
+        let length = if r.length.is_finite() && r.length > 0.0 {
+            r.length
+        } else {
+            0.05
+        };
+        Some(RopeCfg {
+            kind,
+            sequence_count: None,
+            length,
+            segments,
+            interval: length / segments as f32,
+            subdivision: if kind == RopeKind::RopeTrail {
+                1
+            } else {
+                r.subdivision
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.round() as i32)
+                    .unwrap_or(3)
+                    .max(0)
+            },
+        })
     }
 
     /// `animationmode == "randomframe"` ⇒ 每颗粒子固定在一帧（OWE `ParticleAnimationMode::RANDOMONE`）。
@@ -1987,6 +2078,53 @@ pub struct Particle {
     /// 与 `oscillatealpha` 同一套公式，只是乘在 size 上）。
     pub size_freq: f32,
     pub size_phase: f32,
+    /// 全局唯一的出生序号（只增不减）。`rope` 渲染器按 `seq / sequence_count` 分组
+    /// （OWE `ParticleRawGenerator.cpp:377`）；`retain` 保持相对顺序 ⇒ 数组序即出生序。
+    pub seq: u64,
+    /// 全局唯一 id（历史表键）。`retain` 会压缩数组，不能用下标当历史键。
+    pub id: u64,
+}
+
+/// 单颗 `ropetrail` 粒子的位置历史（OWE `TrailHistoryAttribute`，`ParticleRuntime.cpp:245-289`）。
+///
+/// 环形缓冲 + `len`（**逻辑长度 = 容量**，初始化时一次性填满）、`sample_count`
+/// （真正 push 过的采样数，≥1，用来给 shader 的 `TRAILRENDERER` 分支判断
+/// "还在长"）。`At(logical)` 的 0 = **最老**，`len-1` = 最新。
+#[derive(Debug, Clone)]
+struct TrailHist {
+    cap: usize,
+    /// 环形缓冲；下标 `head` = 最新一次 push 的采样。
+    positions: Vec<[f32; 3]>,
+    head: usize,
+    len: usize,
+    sample_count: usize,
+}
+
+impl TrailHist {
+    fn new(cap: usize, pos: [f32; 3]) -> TrailHist {
+        let cap = cap.max(1);
+        TrailHist {
+            cap,
+            positions: vec![pos; cap],
+            head: 0,
+            len: cap,
+            sample_count: 1,
+        }
+    }
+
+    fn push(&mut self, pos: [f32; 3]) {
+        self.head = (self.head + 1) % self.cap;
+        self.positions[self.head] = pos;
+        self.sample_count = (self.sample_count + 1).min(self.cap);
+        self.len = self.cap;
+    }
+
+    /// `logical`：0 = 最老，`len-1` = 最新（OWE `TrailHistoryAttribute::At` 的索引式）。
+    fn at(&self, logical: usize) -> [f32; 3] {
+        let l = logical.min(self.len.saturating_sub(1));
+        let idx = (self.head + self.cap - (self.len - 1 - l)) % self.cap;
+        self.positions[idx]
+    }
 }
 
 /// 单个积分子步的上限（秒）。粒子的 `dt` 由主循环夹在 0.25 s 内，这里再把一步切成
@@ -2189,6 +2327,17 @@ pub struct ParticleSystem {
     mapseq_between: Option<MapSeqBetweenCfg>,
     /// `mapsequencearoundcontrolpoint` 的**跨粒子序号**（OWE/linux-WE 都是"每 spawn 一次 +1"）。
     seq_index: i32,
+    /// `rope` / `ropetrail` 渲染器配置（`None` = 普通 sprite/spritetrail）。
+    rope: Option<RopeCfg>,
+    /// `ropetrail` 的每粒子位置历史（键 = `Particle.id`；`retain` 压缩数组后仍能对上）。
+    trail_hist: std::collections::HashMap<u64, TrailHist>,
+    /// `ropetrail` 采样累加器（秒）。
+    trail_acc: f32,
+    /// `g_RenderVar0.z`：距下一次采样点的比例（0..1，OWE `ParticleRuntime.cpp:589-593`）。
+    trail_time_offset: f32,
+    /// 出生序号 / 唯一 id 的计数器（只增不减）。
+    next_seq: u64,
+    next_id: u64,
     /// `turbulentvelocityrandom` 的**噪声场采样点**（OWE `TurbulentVelocityRandomProgram::position`，
     /// 是程序级成员、跨 spawn 累积）：每抽一次初速就沿噪声方向推 `0.005 × timescale`，
     /// 于是相邻粒子拿到**逐渐变化**的方向（形成连贯的上升气流），而不是逐粒子独立随机。
@@ -2559,22 +2708,32 @@ impl ParticleSystem {
                 );
             }
         }
-        // `mapsequencearoundcontrolpoint`（初始化器）—— 取第一个出现的。
+        // `mapsequencebetweencontrolpoints`（初始化器）—— 取第一个出现的。
+        // 隐式 count：OWE `SceneParticleObjectParser.cpp:243-250` 取**第一个**
+        // `maxtoemitperperiod > 0` 的发射器的该值，否则 2；`count` 显式写了就赢，
+        // 但下限同样是 2（`MapSequenceBetweenControlPoints::ReadFromJson`）。
+        let implicit_seq = preset
+            .emitter
+            .iter()
+            .find(|e| e.maxtoemitperperiod as u32 > 0)
+            .map(|e| e.maxtoemitperperiod as u32)
+            .unwrap_or(2);
         for ini in &preset.initializer {
             if ini.name == "mapsequencebetweencontrolpoints" && new_ops_on() {
-                let count = ini.count.unwrap_or(1.0).max(1.0) as u32;
-                if count > 1 {
-                    mapseq_between = Some(MapSeqBetweenCfg {
-                        count,
-                        cp_start: cp_index(ini.controlpointstart),
-                        cp_end: cp_index(ini.controlpointend),
-                        mirror: ini.limitbehavior.eq_ignore_ascii_case("mirror")
-                            || (ini.flags as i64 & 2) != 0,
-                        arc_amount: ini.arcamount.unwrap_or(0.0),
-                        arc_dir: v3(&ini.arcdirection, [0.0, 0.0, 0.0]),
-                        size_reduction: ini.sizereductionamount.unwrap_or(0.0),
-                    });
-                }
+                let count = ini.count.unwrap_or(implicit_seq as f32).max(2.0) as u32;
+                mapseq_between = Some(MapSeqBetweenCfg {
+                    count,
+                    cp_start: cp_index(ini.controlpointstart),
+                    // OWE `MapSequenceBetweenControlPoints` 的缺省 `controlpoint_end = 1`
+                    // （`ParticleParser.cpp:139`）；`cp_index(None)` 会落到 0 ⇒ 线段退化成点
+                    // （官方 thunderbolt 就靠这个缺省）。
+                    cp_end: cp_index(Some(ini.controlpointend.unwrap_or(1.0))),
+                    mirror: ini.limitbehavior.eq_ignore_ascii_case("mirror")
+                        || (ini.flags as i64 & 2) != 0,
+                    arc_amount: ini.arcamount.unwrap_or(0.0),
+                    arc_dir: v3(&ini.arcdirection, [0.0, 0.0, 0.0]),
+                    size_reduction: ini.sizereductionamount.unwrap_or(0.0),
+                });
             }
             if ini.name == "mapsequencearoundcontrolpoint" && new_ops_on() {
                 mapseq = Some(MapSeqCfg {
@@ -2674,6 +2833,13 @@ impl ParticleSystem {
                 }
             }
         }
+        if std::env::var("WE_DEBUG_CP").is_ok() {
+            eprintln!(
+                "[控制点] origin={origin:?} scale={scale:?} cp={cp:?} 覆盖={:?} mapseq={:?}",
+                (0..8).map(|i| ov.cp_override(i)).collect::<Vec<_>>(),
+                mapseq_between.map(|m| m.count)
+            );
+        }
         // 默认：`color`/`colorn` 是**替换**（WE 编辑器语义，OWE + wallpaper-scene-renderer）。
         // `WE_PARTICLE_COLOR_OVERRIDE=mult` 回到旧的“乘子”口径做 A/B。
         let color_replace =
@@ -2693,6 +2859,15 @@ impl ParticleSystem {
         } else {
             1.0
         };
+        // `rope` 的分组大小来自 `mapsequencebetweencontrolpoints.count`（OWE
+        // `ParticleRawGenerator.cpp:371-377`）；没有该初始化器 ⇒ 全部存活粒子一组。
+        // `WE_PARTICLE_LEGACY=1` 关掉新渲染器（逐字节回到旧画面，A/B 用）。
+        let mut rope = if legacy() { None } else { preset.rope() };
+        if let Some(rc) = rope.as_mut() {
+            if rc.kind == RopeKind::Rope {
+                rc.sequence_count = mapseq_between.map(|m| m.count);
+            }
+        }
         ParticleSystem {
             origin,
             scale: [scale[0].abs().max(0.001), scale[1].abs().max(0.001)],
@@ -2762,6 +2937,12 @@ impl ParticleSystem {
             mapseq,
             mapseq_between,
             seq_index: 0,
+            rope,
+            trail_hist: std::collections::HashMap::new(),
+            trail_acc: 0.0,
+            trail_time_offset: 0.0,
+            next_seq: 0,
+            next_id: 0,
             tvr_pos: [0.0, 0.0, 0.0],
             emit_audio,
             init_audio,
@@ -3117,6 +3298,35 @@ impl ParticleSystem {
     /// 萤火多长一颗就 66 顶点 > 60 容量 ⇒ 报错 ⇒ 内核丢掉整个渲染器重建。
     pub fn capacity(&self) -> usize {
         (self.preset.maxcount * self.count_mul).clamp(1.0, 4096.0) as usize
+    }
+
+    /// 顶点批要预留的**粒子当量**：`ropetrail` 每颗粒子最多出 `segments` 个绳段
+    /// （OWE `SceneParticleObjectParser.cpp:550-558`：`capacity = mesh_capacity × trail_length`）。
+    /// 其它渲染器 = [`Self::capacity`]。总量封顶 65536 个粒子当量（约 26 MB 顶点缓冲）。
+    pub fn vertex_capacity(&self) -> usize {
+        match self.rope {
+            Some(RopeCfg {
+                kind: RopeKind::RopeTrail,
+                segments,
+                ..
+            }) => self.capacity().saturating_mul(segments as usize).min(65536),
+            _ => self.capacity(),
+        }
+    }
+
+    /// `g_RenderVar0`：`ropetrail` ⇒ `(length, 0, timeOffset, segmentMaxCount)`
+    /// （WE `genericropeparticle.vert` 的 `in_SegmentUVTimeOffset` / `in_SegmentMaxCount`；
+    /// `.z` 每帧变，见 [`Self::trail_time_offset`]）。`rope` 不读它 ⇒ 全 0。
+    pub fn render_var0(&self) -> [f32; 4] {
+        match self.rope {
+            Some(RopeCfg {
+                kind: RopeKind::RopeTrail,
+                length,
+                segments,
+                ..
+            }) => [length, 0.0, self.trail_time_offset, segments as f32],
+            _ => [0.0; 4],
+        }
     }
 
     /// 把一粒子的局部 `(pos, vel)` 过 [`Self::dir_m3`]（方向空间）后的**场景**值。
@@ -3750,6 +3960,42 @@ impl ParticleSystem {
             let _ = life_mul;
         }
         self.particles.retain(|p| p.age < p.life);
+        // `ropetrail` 的位置历史采样（OWE `TrailUpdateProgram`，`ParticleRuntime.cpp:97-145`）。
+        // 每步把 `dt` 累加进采样累加器，跨过整间隔就 push；`g_RenderVar0.z` =
+        // 余量 / 间隔（0..1），给 shader 的 "first element is shorter" 分支用。
+        if let Some(cfg) = self.rope.filter(|c| c.kind == RopeKind::RopeTrail) {
+            let interval = cfg.interval.max(1e-6);
+            self.trail_acc += dt;
+            let total = (self.trail_acc / interval).floor();
+            // OWE 把一次更新里的采样步数夹到历史容量。
+            let steps = (total as usize).min(cfg.segments as usize);
+            if steps > 0 {
+                self.trail_acc -= total * interval;
+            }
+            self.trail_time_offset = (self.trail_acc / interval).clamp(0.0, 1.0);
+            let cap = cfg.segments as usize;
+            for p in &mut self.particles {
+                use std::collections::hash_map::Entry;
+                match self.trail_hist.entry(p.id) {
+                    // OWE：第一帧只做 Initialize（全部采样点 = 当前位置、sample_count = 1），
+                    // 不 push（`ParticleRuntime.cpp:122-126`）。
+                    Entry::Vacant(e) => {
+                        e.insert(TrailHist::new(cap, p.pos));
+                    }
+                    Entry::Occupied(mut e) => {
+                        for _ in 0..steps {
+                            e.get_mut().push(p.pos);
+                        }
+                    }
+                }
+            }
+            // 已死粒子的历史没有读者；历史表超过存活数两倍时清一次（常规时一帧 0 次分配）。
+            if self.trail_hist.len() > self.particles.len() * 2 + 32 {
+                let alive: std::collections::HashSet<u64> =
+                    self.particles.iter().map(|p| p.id).collect();
+                self.trail_hist.retain(|id, _| alive.contains(id));
+            }
+        }
     }
 
     fn spawn(&mut self, em: &Emitter) -> Particle {
@@ -4382,6 +4628,10 @@ impl ParticleSystem {
             ),
             None => (0.0, 0.0),
         };
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let id = self.next_id;
+        self.next_id += 1;
         Particle {
             pos,
             vel,
@@ -4401,6 +4651,8 @@ impl ParticleSystem {
             rand: rand01,
             size_freq,
             size_phase,
+            seq,
+            id,
         }
     }
 
@@ -4411,6 +4663,13 @@ impl ParticleSystem {
     /// **alpha≠0** 的粒子显形，但强不了 alpha；两者一起用才能把 夏日影 「平整积雪」
     /// （`snowflat`，instanceoverride alpha=3.0/rate=0.6）那条「整层 0 像素」定位到 alpha。
     pub fn build(&self, out: &mut Vec<[f32; 17]>) {
+        // `rope` / `ropetrail`：完全不同的几何（把粒子或位置历史连成带宽的四边形）。
+        // 两者都走 WE 官方 `genericropeparticle` 的**无几何 shader**展开路径
+        // （OWE 在 `geometry_shader_supported=false` 时同样走这条，CPU 展开 4 角）。
+        if self.rope.is_some() {
+            self.build_rope(out);
+            return;
+        }
         let aforce: Option<f32> = std::env::var("WE_PARTICLE_ALPHA_FORCE")
             .ok()
             .and_then(|v| v.parse::<f32>().ok());
@@ -4725,6 +4984,396 @@ impl ParticleSystem {
                     c0[2],
                     c0[3],
                 ]);
+            }
+        }
+    }
+
+    /// 绳索粒子的最终渲染属性 `(位置, 尺寸, 颜色+alpha)`。与 `build` 的 sprite 路径
+    /// 同一套 alpha/size/color 算子；绳索路径**不跳过 alpha≈0 的粒子**（它们仍是
+    /// 绳子的中间节点，跳过会把带子断开 —— OWE 也保留全部存活粒子）。
+    fn rope_appearance(
+        &self,
+        p: &Particle,
+        aforce: Option<f32>,
+        norm_fade: bool,
+    ) -> ([f32; 3], f32, [f32; 4]) {
+        let t = p.age / p.life;
+        let mut a = p.alpha0;
+        for op in &self.alpha_ops {
+            let factor = match *op {
+                AlphaOp::Fade { fadein, fadeout } => {
+                    if norm_fade {
+                        let age01 = t.clamp(0.0, 1.0);
+                        if fadein > 0.0 && age01 <= fadein {
+                            (age01 / fadein).clamp(0.0, 1.0)
+                        } else if fadeout < 1.0 - 1e-6 && age01 > fadeout {
+                            ((1.0 - age01) / (1.0 - fadeout)).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        }
+                    } else {
+                        let mut f = 1.0;
+                        if fadein > 0.0 {
+                            f *= (p.age / fadein).clamp(0.0, 1.0);
+                        }
+                        if fadeout > 0.0 {
+                            f *= ((p.life - p.age) / fadeout).clamp(0.0, 1.0);
+                        }
+                        f
+                    }
+                }
+                AlphaOp::Change { st, en, sv, ev } => {
+                    if en > st {
+                        sv + (ev - sv) * ((t - st) / (en - st)).clamp(0.0, 1.0)
+                    } else if t >= en {
+                        ev
+                    } else {
+                        sv
+                    }
+                }
+            };
+            a = p.alpha0 * factor;
+        }
+        a *= self.alpha;
+        if let Some([_, _, smin, smax, _, _]) = self.osc_alpha {
+            let cos01 = ((p.alpha_freq * p.age + p.alpha_phase).cos() + 1.0) * 0.5;
+            let m = smin + (smax - smin) * cos01;
+            a *= match self.blend_osc_alpha {
+                Some(b) => blend_mul(b.weight(t), m),
+                None => m,
+            };
+        }
+        if let Some(x) = aforce {
+            a = x;
+        }
+        let mut size = p.size;
+        for (st, en, sv, ev) in &self.size_ops {
+            let f = if en > st {
+                ((t - st) / (en - st)).clamp(0.0, 1.0)
+            } else if t >= *en {
+                1.0
+            } else {
+                0.0
+            };
+            size = p.size * (sv + (ev - sv) * f);
+        }
+        if let Some([_, _, smin, smax, _, _]) = self.osc_size {
+            let cos01 = ((p.size_freq * p.age + p.size_phase).cos() + 1.0) * 0.5;
+            let m = smin + (smax - smin) * cos01;
+            size *= match self.blend_osc_size {
+                Some(b) => blend_mul(b.weight(t), m),
+                None => m,
+            };
+        }
+        let mut col = p.color;
+        if color_mode() != ColorMode::StrictMaterial {
+            for (st, en, sv, ev) in &self.color_ops {
+                let f = if en > st {
+                    ((t - st) / (en - st)).clamp(0.0, 1.0)
+                } else if t >= *en {
+                    1.0
+                } else {
+                    0.0
+                };
+                col = [
+                    p.color[0] * (sv[0] + (ev[0] - sv[0]) * f),
+                    p.color[1] * (sv[1] + (ev[1] - sv[1]) * f),
+                    p.color[2] * (sv[2] + (ev[2] - sv[2]) * f),
+                ];
+            }
+        }
+        let mut pos = self.rope_xform_pos(p.pos);
+        if let Some((_, _, mask, smin, smax)) = self.osc {
+            let amp0 = smin + (smax - smin) * 0.5;
+            let amp = match self.blend_osc {
+                Some(b) => blend_add(b.weight(t), amp0),
+                None => amp0,
+            };
+            let s = (self.time * p.freq * std::f32::consts::TAU
+                + p.phase * std::f32::consts::TAU)
+                .sin();
+            pos[0] += mask[0] * s * amp;
+            pos[1] += mask[1] * s * amp;
+            pos[2] += mask[2] * s * amp;
+        }
+        if std::env::var("WE_DEBUG_PARTICLES_BIG").is_ok() {
+            (pos, size * 20.0, [1.0, 0.0, 0.0, 1.0])
+        } else {
+            (pos, size, [col[0], col[1], col[2], a])
+        }
+    }
+
+    /// 绳索路径的「局部 → 场景」变换（与 `build` 的 `dir_m3` 分支同一件事；历史点
+    /// 在模拟空间里，出顶点时也要过它）。
+    fn rope_xform_pos(&self, pos: [f32; 3]) -> [f32; 3] {
+        match self.dir_m3 {
+            None => pos,
+            Some(m) => {
+                let o = self.origin;
+                let rel = [pos[0] - o[0], pos[1] - o[1], pos[2] - o[2]];
+                [
+                    o[0] + m[0] * rel[0] + m[1] * rel[1] + m[2] * rel[2],
+                    o[1] + m[3] * rel[0] + m[4] * rel[1] + m[5] * rel[2],
+                    o[2] + m[6] * rel[0] + m[7] * rel[1] + m[8] * rel[2],
+                ]
+            }
+        }
+    }
+
+    /// 一个绳段的 6 个顶点（两三角形）。几何逐行照 WE 官方
+    /// `genericropeparticle.vert` 的 `#else`（无几何 shader）分支：
+    ///
+    /// ```text
+    /// trailRight = normalize(cross(eyeDirection, 切线)) * size
+    /// position   = mix(start, end, v) + mix(rightStart, rightEnd, v) * (u*2 - 1)
+    /// uv         = (u, mix(uvMin, uvMin+uvDelta, v))
+    /// ```
+    ///
+    /// `c1` / `c2` 是上/下下个点的位置（顶点里存的 "spline control point"：
+    /// 非几何路径里 `CPStart = start − c1`、`CPEnd = end − c2`）。非 thick 时
+    /// 两端用同一份 size/color（WE 的 `#if THICKFORMAT` 才会在两端写不同值）。
+    ///
+    /// ⚠ 官方 shader 的 `position += right * uvs.x * 2.0 - 1.0` 里那个 `- 1.0`
+    /// 会给 **xyz 三个分量都减 1**（HLSL 标量广播；场景单位下不到 1 像素），本实现
+    /// 不复刻这个笔误 —— 只保留 `±right`。
+    #[allow(clippy::too_many_arguments)]
+    fn push_rope_quad(
+        &self,
+        out: &mut Vec<[f32; 17]>,
+        start: [f32; 3],
+        end: [f32; 3],
+        c1: [f32; 3],
+        c2: [f32; 3],
+        size_start: f32,
+        size_end: f32,
+        color_start: [f32; 4],
+        color_end: [f32; 4],
+        trail_len: f32,
+        trail_pos: f32,
+        is_trail: bool,
+        seg_max: f32,
+        time_off: f32,
+    ) {
+        // 非 thick：两端同色同宽（OWE `GenRopeParticleData` 的 non-THICKFORMAT 分支）。
+        let (size_end, color_end) = if is_trail {
+            (size_end, color_end)
+        } else {
+            (size_start, color_start)
+        };
+        // eyeDirection = g_OrientationForward × g_ModelMatrixInverse = (0,0,1)
+        // ⇒ cross((0,0,1), v) = (-v.y, v.x, 0)。
+        let d = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+        let cp_s = [start[0] - c1[0], start[1] - c1[1], start[2] - c1[2]];
+        let cp_e = [end[0] - c2[0], end[1] - c2[1], end[2] - c2[2]];
+        let tan_s = [d[0] + cp_s[0], d[1] + cp_s[1], d[2] + cp_s[2]];
+        let tan_e = [d[0] - cp_e[0], d[1] - cp_e[1], d[2] - cp_e[2]];
+        let mut rs = [-tan_s[1], tan_s[0], 0.0];
+        let mut re = [-tan_e[1], tan_e[0], 0.0];
+        let rl = len3(rs);
+        rs = if rl > 1e-9 {
+            [rs[0] / rl, rs[1] / rl, rs[2] / rl]
+        } else {
+            [0.0; 3]
+        };
+        let rl = len3(re);
+        re = if rl > 1e-9 {
+            [re[0] / rl, re[1] / rl, re[2] / rl]
+        } else {
+            [0.0; 3]
+        };
+        // 对象缩放（WE 的模型矩阵；本渲染器已在 CPU 侧展开，故在这里乘）。
+        let (sx, sy) = self.quad_scale.map(|s| (s[0], s[1])).unwrap_or((1.0, 1.0));
+        rs = [rs[0] * size_start * sx, rs[1] * size_start * sy, rs[2] * size_start];
+        re = [re[0] * size_end * sx, re[1] * size_end * sy, re[2] * size_end];
+        // UV（WE `genericropeparticle.vert` 的 `#elif TRAILRENDERER` / `#else` 两条分支）
+        let (uv_min, uv_delta) = if is_trail {
+            let mut usable = trail_len - 1.0;
+            if trail_len < seg_max {
+                usable += time_off;
+            }
+            if usable.abs() < 1e-4 {
+                (0.0, 0.0)
+            } else {
+                let mut m = (trail_pos - (1.0 - time_off)) / usable;
+                let mut dl = 1.0 / usable;
+                if trail_pos < 0.5 {
+                    m = 0.0;
+                    dl = time_off / usable;
+                }
+                (m, dl)
+            }
+        } else {
+            let usable = trail_len - 1.0;
+            if usable <= 1e-4 {
+                (0.0, 0.0)
+            } else {
+                (1.0 - trail_pos / usable, -1.0 / usable)
+            }
+        };
+        // 四角顺序与 OWE 相同（三角 (0,1,3)(1,2,3)）。
+        const CORNERS: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+        const ORDER: [usize; 6] = [0, 1, 3, 1, 2, 3];
+        for &ci in &ORDER {
+            let u = CORNERS[ci][0];
+            let v = CORNERS[ci][1];
+            let px = start[0]
+                + (end[0] - start[0]) * v
+                + (rs[0] + (re[0] - rs[0]) * v) * (u * 2.0 - 1.0);
+            let py = start[1]
+                + (end[1] - start[1]) * v
+                + (rs[1] + (re[1] - rs[1]) * v) * (u * 2.0 - 1.0);
+            let pz = start[2]
+                + (end[2] - start[2]) * v
+                + (rs[2] + (re[2] - rs[2]) * v) * (u * 2.0 - 1.0);
+            let col = [
+                color_start[0] + (color_end[0] - color_start[0]) * v,
+                color_start[1] + (color_end[1] - color_start[1]) * v,
+                color_start[2] + (color_end[2] - color_start[2]) * v,
+                color_start[3] + (color_end[3] - color_start[3]) * v,
+            ];
+            out.push([
+                px,
+                py,
+                pz,
+                u,
+                uv_min + uv_delta * v,
+                0.0,
+                0.0, // size=0：已由 CPU 展开（与 quad_scale 路径同一判据）
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                col[0],
+                col[1],
+                col[2],
+                col[3],
+            ]);
+        }
+    }
+
+    /// `rope` / `ropetrail` 的顶点生成（见 [`Self::push_rope_quad`] 的依据）。
+    fn build_rope(&self, out: &mut Vec<[f32; 17]>) {
+        let cfg = match self.rope {
+            Some(c) => c,
+            None => return,
+        };
+        let aforce: Option<f32> = std::env::var("WE_PARTICLE_ALPHA_FORCE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok());
+        let norm_fade = std::env::var("WE_PARTICLE_ALPHA_NORM").ok().as_deref() != Some("0");
+        let app: Vec<([f32; 3], f32, [f32; 4])> = self
+            .particles
+            .iter()
+            .map(|p| self.rope_appearance(p, aforce, norm_fade))
+            .collect();
+        match cfg.kind {
+            RopeKind::Rope => {
+                // 按出生序分组：`seq / count`（OWE `ParticleRawGenerator.cpp:371-377`）。
+                // 没有 `mapsequencebetweencontrolpoints` ⇒ 全部存活粒子一组。
+                let count = cfg.sequence_count.filter(|c| *c >= 2);
+                let mut begin = 0usize;
+                while begin < self.particles.len() {
+                    let gid = match count {
+                        Some(c) => self.particles[begin].seq / c as u64,
+                        None => 0,
+                    };
+                    let mut end = begin + 1;
+                    while end < self.particles.len() {
+                        let g = match count {
+                            Some(c) => self.particles[end].seq / c as u64,
+                            None => 0,
+                        };
+                        if g != gid {
+                            break;
+                        }
+                        end += 1;
+                    }
+                    let n = end - begin;
+                    if n >= 2 {
+                        // `sequence_offset`：最新那颗在"发射周期"里的相位（OWE 同段代码）。
+                        let newest_age = self.particles[end - 1].age;
+                        let before_age = self.particles[end - 2].age;
+                        let period = before_age - newest_age;
+                        let seq_off = if period > 1e-6 {
+                            -(newest_age / period).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let trail_len = (n - 1) as f32;
+                        for i in begin..end - 1 {
+                            let prev = if i == begin { begin } else { i - 1 };
+                            let after = (i + 2).min(end - 1);
+                            let (sp, sz, sc) = app[i];
+                            let (ep, esz, ec) = app[i + 1];
+                            self.push_rope_quad(
+                                out,
+                                sp,
+                                ep,
+                                app[prev].0,
+                                app[after].0,
+                                sz,
+                                esz,
+                                sc,
+                                ec,
+                                trail_len,
+                                (i - begin) as f32 + seq_off,
+                                false,
+                                0.0,
+                                0.0,
+                            );
+                        }
+                    }
+                    begin = end;
+                }
+            }
+            RopeKind::RopeTrail => {
+                let cap = cfg.segments as usize;
+                let seg_max = cap as f32;
+                let time_off = self.trail_time_offset;
+                for (p, a) in self.particles.iter().zip(app.iter()) {
+                    let (_, sz, col) = *a;
+                    // 历史缺失（理论上 update 已建）⇒ 退化成"所有采样点都在当前位置"。
+                    let fallback;
+                    let hist = match self.trail_hist.get(&p.id) {
+                        Some(h) => h,
+                        None => {
+                            fallback = TrailHist::new(cap, p.pos);
+                            &fallback
+                        }
+                    };
+                    let point = |k: usize| -> [f32; 3] {
+                        if k == 0 {
+                            a.0
+                        } else {
+                            self.rope_xform_pos(hist.at(hist.len.saturating_sub(k)))
+                        }
+                    };
+                    let trail_len = hist.sample_count as f32;
+                    for sample in 0..hist.len {
+                        let previous = point(sample);
+                        let current = point(sample + 1);
+                        let start_control = point(sample.saturating_sub(1));
+                        let end_control = point((sample + 2).min(hist.len));
+                        self.push_rope_quad(
+                            out,
+                            previous,
+                            current,
+                            start_control,
+                            end_control,
+                            sz,
+                            sz,
+                            col,
+                            col,
+                            trail_len,
+                            sample as f32,
+                            true,
+                            seg_max,
+                            time_off,
+                        );
+                    }
+                }
             }
         }
     }
@@ -7317,6 +7966,212 @@ mod tests {
         assert!((ps.time - 0.25).abs() < 1e-6, "10 s 的一圈必须夹到 0.25 s，实际 {}", ps.time);
         ps.update(-1.0);
         assert!((ps.time - 0.25).abs() < 1e-6, "负 dt 不许倒退");
+    }
+
+    // ── rope / ropetrail（WE 官方 `genericropeparticle` 的非几何-shader 路径）──
+
+    fn rope_preset(renderer: &str) -> ParticlePreset {
+        serde_json::from_str(&format!(
+            r#"{{
+            "emitter":[{{"name":"sphererandom","origin":"0 0 0","directions":"1 1 0","distancemin":0,"distancemax":1,"rate":120}}],
+            "initializer":[{{"name":"lifetimerandom","min":9,"max":9}},{{"name":"sizerandom","min":10,"max":10}}],
+            "renderer":[{renderer}],
+            "maxcount":32
+        }}"#
+        ))
+        .unwrap()
+    }
+
+    fn mk_rope_particle(seq: u64, pos: [f32; 3], size: f32) -> Particle {
+        Particle {
+            pos,
+            vel: [0.0; 3],
+            birth_vel: [0.0; 3],
+            birth_pos: pos,
+            age: 0.5,
+            life: 1.0,
+            size,
+            color: [1.0, 0.8, 0.6],
+            alpha0: 1.0,
+            phase: 0.0,
+            freq: 0.0,
+            rot: [0.0; 3],
+            ang_vel: [0.0; 3],
+            alpha_freq: 0.0,
+            alpha_phase: 0.0,
+            rand: 0.5,
+            size_freq: 0.0,
+            size_phase: 0.0,
+            seq,
+            id: seq,
+        }
+    }
+
+    /// 渲染器解析：`rope` subdivision 缺省 3；`ropetrail` subdivision 强制 1、
+    /// segments 缺省 4、采样间隔 = length/segments（OWE `ParticleObject.cpp:94-104`）。
+    #[test]
+    fn rope_renderer_defaults_match_owe() {
+        let p = rope_preset(r#"{"name":"rope"}"#);
+        let r = p.rope().expect("rope 渲染器");
+        assert_eq!(r.kind, RopeKind::Rope);
+        assert_eq!(r.subdivision, 3);
+
+        let p = rope_preset(r#"{"name":"rope","subdivision":0}"#);
+        assert_eq!(p.rope().unwrap().subdivision, 0);
+
+        let p = rope_preset(r#"{"name":"ropetrail","length":0.2}"#);
+        let r = p.rope().expect("ropetrail 渲染器");
+        assert_eq!(r.kind, RopeKind::RopeTrail);
+        assert_eq!(r.segments, 4, "segments 缺省 4");
+        assert!((r.interval - 0.05).abs() < 1e-6, "interval = 0.2/4");
+        assert_eq!(r.subdivision, 1, "ropetrail 的 subdivision 强制 1");
+
+        let p = rope_preset(r#"{"name":"ropetrail","length":0.5,"segments":6}"#);
+        let r = p.rope().unwrap();
+        assert_eq!(r.segments, 6);
+        assert!((r.interval - 0.5 / 6.0).abs() < 1e-6);
+        assert!(p.trail().is_none(), "ropetrail 不是 spritetrail");
+    }
+
+    /// `rope`：同一条序列的粒子按出生序连成 `n-1` 个绳段（每段 6 顶点）；
+    /// 有 `sequence_count` 时按 `seq / count` 分组，组间不连（OWE 同款）。
+    #[test]
+    fn rope_builds_one_quad_per_segment_and_honors_sequence_groups() {
+        let mut ps = ParticleSystem::new(
+            rope_preset(r#"{"name":"rope"}"#),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.set_quad_scale([1.0, 1.0], 1.0);
+        ps.particles = (0..4)
+            .map(|i| mk_rope_particle(i, [i as f32 * 10.0, 0.0, 0.0], 10.0))
+            .collect();
+
+        let mut out = Vec::new();
+        ps.build(&mut out);
+        assert_eq!(out.len(), 3 * 6, "4 颗粒子 = 3 段 = 18 顶点");
+        assert!(out.iter().flatten().all(|v| v.is_finite()), "顶点必须全部有限");
+
+        // 两两分组：{0,1}、{2,3} ⇒ 每段 1 个四边形。
+        ps.rope.as_mut().unwrap().sequence_count = Some(2);
+        out.clear();
+        ps.build(&mut out);
+        assert_eq!(out.len(), 2 * 6, "分组后组间不连：2 段");
+
+        // 单颗粒子：没有绳段。
+        ps.particles.truncate(1);
+        out.clear();
+        ps.build(&mut out);
+        assert!(out.is_empty(), "不足两颗粒子不产生绳段");
+    }
+
+    /// `TrailHist` 的环形索引：0 = 最老、len-1 = 最新（OWE `TrailHistoryAttribute::At`）。
+    #[test]
+    fn trail_history_ring_orders_samples_old_to_new() {
+        let mut h = TrailHist::new(3, [0.0, 0.0, 0.0]);
+        h.push([1.0, 0.0, 0.0]);
+        h.push([2.0, 0.0, 0.0]);
+        h.push([3.0, 0.0, 0.0]);
+        assert_eq!(h.at(0), [1.0, 0.0, 0.0], "逻辑 0 = 最老");
+        assert_eq!(h.at(1), [2.0, 0.0, 0.0]);
+        assert_eq!(h.at(2), [3.0, 0.0, 0.0], "逻辑 len-1 = 最新");
+        h.push([4.0, 0.0, 0.0]);
+        assert_eq!(h.at(0), [2.0, 0.0, 0.0], "环形覆盖最老样本");
+    }
+
+    /// `ropetrail`：每颗粒子的历史产生 `segments` 个绳段（OWE `GenRopeTrailSegments`）。
+    #[test]
+    fn ropetrail_builds_segments_from_history() {
+        let mut ps = ParticleSystem::new(
+            rope_preset(r#"{"name":"ropetrail","length":0.2,"segments":4}"#),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.set_quad_scale([1.0, 1.0], 1.0);
+        ps.particles = vec![mk_rope_particle(0, [40.0, 0.0, 0.0], 10.0)];
+        let mut h = TrailHist::new(4, [0.0, 0.0, 0.0]);
+        h.push([10.0, 0.0, 0.0]);
+        h.push([20.0, 0.0, 0.0]);
+        h.push([30.0, 0.0, 0.0]);
+        ps.trail_hist.insert(0, h);
+        ps.trail_time_offset = 0.5;
+
+        let mut out = Vec::new();
+        ps.build(&mut out);
+        assert_eq!(out.len(), 4 * 6, "4 个采样段");
+        assert!(out.iter().flatten().all(|v| v.is_finite()));
+        // 拖尾沿 x 轴展开（历史点都在 x 轴上）⇒ 四边形宽度应主要落在 y 方向。
+        let q = &out[0..6];
+        let dy = q.iter().map(|v| v[1]).fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(dy > 1.0, "绳带应有可见宽度，实际 |y|max = {dy}");
+
+        assert_eq!(ps.render_var0()[3], 4.0, "segmentMaxCount = segments");
+        assert_eq!(ps.vertex_capacity(), 32 * 4, "容量按 segments 放大");
+    }
+
+    /// `ropetrail` 采样：跨过一个采样间隔后历史增长，`g_RenderVar0.z` 落在 0..1。
+    #[test]
+    fn ropetrail_samples_history_over_time() {
+        let mut ps = ParticleSystem::new(
+            rope_preset(r#"{"name":"ropetrail","length":0.1,"segments":4}"#),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        // 间隔 0.025 s；1/30 s 的一步跨过 1 个采样点。
+        ps.update(1.0 / 30.0);
+        ps.update(1.0 / 30.0);
+        assert!(!ps.trail_hist.is_empty(), "首步之后每颗存活粒子都要有历史");
+        assert!(
+            ps.trail_hist.values().any(|h| h.sample_count >= 2),
+            "跨过采样间隔后 sample_count 必须增长"
+        );
+        let rv = ps.render_var0();
+        assert_eq!(rv[3], 4.0);
+        assert!((0.0..=1.0).contains(&rv[2]), "timeOffset 必须在 0..1，实际 {}", rv[2]);
+    }
+
+    /// `mapsequencebetweencontrolpoints` 的 count 缺省 = 发射器 `maxtoemitperperiod`
+    /// （OWE `SceneParticleObjectParser.cpp:243-250`；官方 thunderbolt 就靠它成串）。
+    #[test]
+    fn mapsequencebetween_uses_emitter_period_as_implicit_count() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","directions":"1 1 0","rate":100,"maxtoemitperperiod":32}],
+            "initializer":[{"name":"lifetimerandom","min":1,"max":1},
+                           {"name":"mapsequencebetweencontrolpoints"}],
+            "renderer":[{"name":"rope"}],
+            "maxcount":64
+        }"#,
+        )
+        .unwrap();
+        let ps = ParticleSystem::new(
+            preset,
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        assert_eq!(
+            ps.mapseq_between.map(|m| m.count),
+            Some(32),
+            "隐式 count = maxtoemitperperiod"
+        );
+        assert_eq!(
+            ps.mapseq_between.map(|m| m.cp_end),
+            Some(1),
+            "controlpointend 缺省 1（OWE ParticleParser.cpp:139）"
+        );
+        assert_eq!(
+            ps.rope.and_then(|r| r.sequence_count),
+            Some(32),
+            "rope 分组大小与 mapsequence 的 count 同源"
+        );
     }
 
 }

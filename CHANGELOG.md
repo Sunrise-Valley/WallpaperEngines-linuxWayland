@@ -32,6 +32,17 @@
 * **`mapsequencebetweencontrolpoints`**：按序号把粒子摆在 CP0→CP1 之间（含
   `arcamount` 抛物弧、`limitbehavior`/flags 镜像往返、`sizereductionamount` 尺寸衰减
   和相干噪声），并把速度清零；lightning 电弧的粒子分布依赖它。
+* **`rope` / `ropetrail` 渲染器**：WE 在 `parseParticleRenderer` 里会把材质 shader
+  强制换成 `genericropeparticle`；本实现按其**无几何 shader** 分支（官方 shader 的
+  `#else`，也是 OWE 在 GS 不可用时的同一路径）在 CPU 侧逐行展开绳带：
+  `rope` 把同一 `mapsequencebetweencontrolpoints` 序列（`spawn_sequence / count` 分组）
+  的存活粒子连成带子；`ropetrail` 按 `length/segments` 定时采样每颗粒子的位置历史
+  （环形缓冲，shader 的 `TRAILRENDERER` UV 分支 + `g_RenderVar0.z` 采样相位），
+  顶点批容量按 `segments` 放大。`WE_PARTICLE_LEGACY=1` 回退成普通 sprite。
+* **`mapsequencebetweencontrolpoints` 缺省值修正**：`controlpointend` 缺省是 **1**
+  （OWE `ParticleParser.cpp:139`，此前落到 0 ⇒ 线段退化成点），`count` 缺省取发射器的
+  `maxtoemitperperiod`（OWE `SceneParticleObjectParser.cpp:243-250`，官方 thunderbolt
+  的 32 颗一条闪电即依赖它）。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 

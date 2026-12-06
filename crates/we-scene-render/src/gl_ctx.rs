@@ -607,6 +607,14 @@ pub struct GlBatch {
     pub is_trail: bool,
 }
 
+impl GlBatch {
+    /// 逐帧更新 `g_RenderVar0`（`ropetrail` 的 `.z` = 采样相位每帧变；普通 sprite 不调）。
+    pub fn set_render_var0(&mut self, v: [f32; 4]) {
+        self.render_var0 = v;
+        self.is_trail = v != [0.0; 4];
+    }
+}
+
 /// 粒子顶点：17 个 f32 = 68 字节
 /// `[px,py,pz, uvx,uvy,rotz,size, rotx,roty, vx,vy,vz,lifetime01, r,g,b,a]`
 /// 对应 WE `genericparticle.vert` 的布局：

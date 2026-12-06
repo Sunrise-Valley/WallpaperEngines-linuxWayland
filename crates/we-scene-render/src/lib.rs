@@ -4613,17 +4613,28 @@ impl SceneRenderer {
                 return None;
             }
         };
-        let v_raw = match shader::load_shader(pkg, pkg_bytes, assets, &shader_name, "vert") {
+        // ★ `rope` / `ropetrail`：WE 在 `parseParticleRenderer` 里把材质 shader
+        // **强制**换成 `genericropeparticle`（OWE `SceneParticleObjectParser.cpp:402`）。
+        // 几何在 CPU 侧按官方的无几何-shader 分支展开（`genericropeparticle.vert`
+        // 的 `#else`），所以顶点源码由我们提供、片元仍用官方装好的那一份。
+        // `WE_PARTICLE_LEGACY=1` 关掉整套绳索渲染器（回到普通 sprite 画法做 A/B）。
+        let rope = if particle_legacy { None } else { preset.rope() };
+        let shader_load = if rope.is_some() {
+            "genericropeparticle".to_string()
+        } else {
+            shader_name.clone()
+        };
+        let v_raw = match shader::load_shader(pkg, pkg_bytes, assets, &shader_load, "vert") {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("[场景] 粒子 shader 取不到（{shader_name}）：{e}");
+                eprintln!("[场景] 粒子 shader 取不到（{shader_load}）：{e}");
                 return None;
             }
         };
-        let f_raw = match shader::load_shader(pkg, pkg_bytes, assets, &shader_name, "frag") {
+        let f_raw = match shader::load_shader(pkg, pkg_bytes, assets, &shader_load, "frag") {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("[场景] 粒子 shader 取不到（{shader_name}）：{e}");
+                eprintln!("[场景] 粒子 shader 取不到（{shader_load}）：{e}");
                 return None;
             }
         };
@@ -4635,7 +4646,8 @@ impl SceneRenderer {
         // "64 帧选帧失效导致糊块"，还是"尺寸/贴图坐标"的问题：
         // 关掉后每个粒子会采样**整张** 1024² 精灵表 ⇒ 应该看到 8×8 的火苗网格。
         let no_sheet = std::env::var_os("WE_NO_SPRITESHEET").is_some();
-        let frames = if no_sheet { 1 } else { frames_raw };
+        // 绳索渲染器不使用精灵表选帧（官方 `genericropeparticle` 没有 SPRITESHEET 分支）。
+        let frames = if no_sheet || rope.is_some() { 1 } else { frames_raw };
         // TEX0FORMAT：喂 WE 的贴图**通道格式码**，shader 里的 `ConvertTexture0Format`
         // 才会把 rg88/r8 这类"强度掩膜"贴图转成 (r,r,r,g) / (1,1,1,r)。不喂 = 硬边实心块。
         // 不变量（**本轮根因修复**）：RG88/R8 的通道语义必须**恰好应用一次**。
@@ -4678,30 +4690,66 @@ impl SceneRenderer {
             && preset.sequence_frame()
             && !preset.no_frame_blending()
             && std::env::var("WE_PARTICLE_SHEET_BLEND").ok().as_deref() != Some("0");
+        let rope_trail = rope.map(|r| r.kind == particles::RopeKind::RopeTrail).unwrap_or(false);
         let mut combos: Vec<(String, i32)> = [
             ("SPRITESHEET", i32::from(frames > 1)),
             ("SPRITESHEETBLEND", i32::from(sheet_blend)),
-            ("THICKFORMAT", 1),
+            // 绳索的两种渲染器在 WE 里都是**非 thick**（OWE：`thick_format =
+            // material.hasSprite || (hastrail && !rope_trail)`，官方 rope 预览的
+            // halo 材质不是 sprite sheet）；sprite 路径依旧必须开。
+            ("THICKFORMAT", i32::from(rope.is_none())),
             ("TEX0FORMAT", tex0_format),
             ("LIGHTING", 0),
             ("REFRACT", 0),
             ("CUTOUT", 0),
             ("FOG", 0),
             ("GS_ENABLED", 0),
-            ("TRAILRENDERER", i32::from(preset.trail().is_some() && !particle_legacy)),
+            (
+                "TRAILRENDERER",
+                i32::from(
+                    rope_trail || (rope.is_none() && preset.trail().is_some() && !particle_legacy),
+                ),
+            ),
+            // 只在几何 shader 路径里生效；本实现按官方 `#else` 分支 CPU 展开，保留
+            // 只为让 `#if` 里的名字有定义（缺失时 compose 会给 0）。
+            (
+                "TRAILSUBDIVISION",
+                rope.map(|r| r.subdivision).unwrap_or(0),
+            ),
         ]
         .iter()
         .map(|(n, v)| (n.to_string(), *v))
         .collect();
         // 粒子材质自己声明的 `passes[].combos`。**并在这张硬编码表之后** ⇒
         // 材质里写了就赢，没写才用上面的默认值。`WE_MAT_COMBOS=0` 可关（默认开）。
-        if mat_combos_on() {
+        // 绳索路径不合并：材质组合（THICKFORMAT/SPRITESHEET 等）会把我们自带的
+        // 顶点源码与官方片元的 varying 布局扯坏（例如 SPRITESHEET 会要求 vec4 UV）。
+        if mat_combos_on() && rope.is_none() {
             let n = merge_pass_combos(&mut combos, &pmat_combos, &[&f_raw, &v_raw]);
             if n > 0 && pdbg {
                 eprintln!("[材质combo] 粒子材质 {} 趟：{} 条 ⇒ {:?}", shader_name, n, combos);
             }
         }
-        let (vs, fs) = shader::compose_stages_with(&v_raw, &f_raw, &combos);
+        // 绳索顶点源码：官方 `genericropeparticle.vert` 的 `#else`（无几何 shader）
+        // 在 CPU 侧逐行展开（`particles.rs::push_rope_quad`）⇒ 顶点已经就是
+        // 场景空间的四角，这里只做 MVP 和 attribute → varying 的搬运。
+        const ROPE_VS: &str = r#"
+uniform mat4 g_ModelViewProjectionMatrix;
+attribute vec3 a_Position;
+attribute vec4 a_TexCoordVec4;
+attribute vec4 a_Color;
+varying vec2 v_TexCoord;
+varying vec4 v_Color;
+void main() {
+    v_TexCoord = a_TexCoordVec4.xy;
+    v_Color = a_Color;
+    gl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix);
+}
+"#;
+        let (vs, fs) = match rope {
+            Some(_) => shader::compose_stages_with(ROPE_VS, &f_raw, &combos),
+            None => shader::compose_stages_with(&v_raw, &f_raw, &combos),
+        };
         if let Ok(p) = std::env::var("WE_DUMP_SHADER") {
             let _ = std::fs::write(format!("{p}.particle.{}.frag", name), &fs);
         }
@@ -4727,9 +4775,17 @@ impl SceneRenderer {
         // 非精灵表：顶点 shader 用整张贴图的高/宽（官方 `#else` 分支）。
         let tex_ratio = if frames > 1 { frame_ratio } else { tex.2 as f32 / tex.1.max(1) as f32 };
         // ⚠ 必须在 `preset` 被 move 进 `ParticleSystem::new` **之前**算。
-        let rv0 = match preset.trail() {
-            Some([len, maxlen, minlen]) if !particle_legacy => [len, maxlen, minlen, 0.0],
-            _ => [0.0; 4],
+        let rv0 = match rope {
+            // `ropetrail`：`g_RenderVar0 = (length, 0, timeOffset, segments)`；
+            // `.z` 每帧由 `ParticleSystem::render_var0` 覆盖。
+            Some(r) if r.kind == particles::RopeKind::RopeTrail => {
+                [r.length, 0.0, 0.0, r.segments as f32]
+            }
+            Some(_) => [0.0; 4],
+            None => match preset.trail() {
+                Some([len, maxlen, minlen]) if !particle_legacy => [len, maxlen, minlen, 0.0],
+                _ => [0.0; 4],
+            },
         };
         // `spritetrail`：顶点 shader 用**速度 + g_RenderVar0** 算 up（不吃尺寸展开的那一套），
         // 这一趟保持旧口径（size 仍由 GPU 撑开）。
@@ -4817,7 +4873,7 @@ impl SceneRenderer {
         // 而这里以前只用了 maxcount ⇒ 萤火多长一颗就成了 66 > 60 顶点 ⇒ 画不下 ⇒ `Err`
         // ⇒ 内核把整个渲染器丢掉重建（每 ~22 秒一次，白花 200ms+ 还打断动画）。
         // 现在直接从模拟器取上限，杜绝两处公式漂移。
-        let maxc = sys.capacity().min(4096);
+        let maxc = sys.vertex_capacity().min(65536);
         let batch = match self.gl.make_batch(&vs, &fs, None, tex, maxc, sheet, rv0) {
             Ok(b) => b,
             Err(e) => {
@@ -4825,7 +4881,7 @@ impl SceneRenderer {
                 return None;
             }
         };
-        Some((batch, sys, additive, shader_name, tex_name, frames, maxc))
+        Some((batch, sys, additive, shader_load, tex_name, frames, maxc))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -14324,6 +14380,12 @@ impl SceneRenderer {
                 }
             }
             inst.sys.update(dt);
+            // `ropetrail` 的 `g_RenderVar0.z`（采样相位）每帧变；其它渲染器保持建批时
+            // 的常量（`spritetrail` 的 rv0 = length/maxlength/minlength）。
+            let rv = inst.sys.render_var0();
+            if rv != [0.0; 4] {
+                inst.batch.set_render_var0(rv);
+            }
             // 诊断 `WE_PARTICLE_FRAME_PROBE=<名字子串>`：逐帧打印最老那颗粒子的
             // 精灵表帧号（用来验 `WE_PARTICLE_FRAME_MODE=loop` 的单调循环序列）。
             if let Ok(want) = std::env::var("WE_PARTICLE_FRAME_PROBE") {
