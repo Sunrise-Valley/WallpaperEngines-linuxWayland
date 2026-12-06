@@ -695,6 +695,17 @@ pub struct Emitter {
     /// 和 inherit 预览都用它：`instantaneous: 5` + `rate: 0` ⇒ 每个事件喷 5 颗）。
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub instantaneous: f32,
+    /// `layerimage` 的采样点随机偏移区间（Windows 构造函数缺省 `"0 0 0"`；
+    /// 某些模式缺省 `-5 5`）。单位与场景坐标一致。
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    pub offsetmin: String,
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    pub offsetmax: String,
+    /// 发射器 `flags` 位域。`layerimage` 的 Windows 构造函数缺省 **0x10000**
+    /// （`FUN_1401b9930`），对应编辑器里的 "Copy layer color"：粒子出生色取
+    /// 图片层在出生点的像素颜色。用 `Option` 区分"没写"（⇒ 0x10000）与显式 0。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub flags: Option<f32>,
     pub sign: String,
     /// 音频响应（OWE `ParticleAudioResponse`，`ParticleRuntime.cppm:40-46` + 用在
     /// `ParticleEmitter.cpp:181/240`）：`audioprocessingmode != 0` ⇒ 开；发射率 ×
@@ -2794,6 +2805,12 @@ pub struct ParticleSystem {
     inherit_init: Vec<(u8, u8)>,
     /// `inheritvaluefromevent` 算子。
     inherit_ops: Vec<InheritCfg>,
+    /// `layerimage` 发射器的**采样点**（场景坐标；由 lib.rs 从依赖的图片层解码后喂入）。
+    layer_samples: Vec<[f32; 3]>,
+    /// 与 `layer_samples` 一一对应的像素颜色（0..1）。
+    layer_colors: Vec<[f32; 3]>,
+    /// "Copy layer color"（flags 位 0x10000，layerimage 缺省开）。
+    layer_copy_color: bool,
     /// `turbulentvelocityrandom` 的**噪声场采样点**（OWE `TurbulentVelocityRandomProgram::position`，
     /// 是程序级成员、跨 spawn 累积）：每抽一次初速就沿噪声方向推 `0.005 × timescale`，
     /// 于是相邻粒子拿到**逐渐变化**的方向（形成连贯的上升气流），而不是逐粒子独立随机。
@@ -3439,6 +3456,9 @@ impl ParticleSystem {
             spawn_base: None,
             inherit_init,
             inherit_ops,
+            layer_samples: Vec::new(),
+            layer_colors: Vec::new(),
+            layer_copy_color: false,
             tvr_pos: [0.0, 0.0, 0.0],
             emit_audio,
             init_audio,
@@ -3801,6 +3821,19 @@ impl ParticleSystem {
     pub fn set_event_kind(&mut self, kind: EventKind, instances: u32) {
         self.event_kind = Some(kind);
         self.event_instances = instances.max(1);
+    }
+
+    /// `layerimage` 发射器：由 lib.rs 解码依赖图片层后喂入的采样点（场景坐标）、
+    /// 每点颜色与 "Copy layer color" 开关。
+    pub fn set_layer_image_samples(
+        &mut self,
+        samples: Vec<[f32; 3]>,
+        colors: Vec<[f32; 3]>,
+        copy_color: bool,
+    ) {
+        self.layer_samples = samples;
+        self.layer_colors = colors;
+        self.layer_copy_color = copy_color;
     }
 
     /// lib.rs 每帧喂入父粒子快照（子层数组排在父层之前 ⇒ 用的是上一帧的父状态）。
@@ -5144,6 +5177,39 @@ impl ParticleSystem {
                 base[2] + local[2],
             ],
         };
+        // `layerimage`：出生点 = 依赖图片层里一个不透明像素映射到场景坐标的位置，
+        // 初速 = 随机方向 × random(speedmin, speedmax)（Windows 构造函数缺省 0.1..0.2），
+        // 再加 `offsetmin/offsetmax` 抖动。采样点由 lib.rs 解码依赖图片后喂入。
+        if em.name == "layerimage" && !self.layer_samples.is_empty() {
+            let n = self.layer_samples.len();
+            let idx = ((self.rng.f() * n as f32) as usize).min(n - 1);
+            let mut sp = self.layer_samples[idx];
+            let omin = v3(&em.offsetmin, [0.0; 3]);
+            let omax = v3(&em.offsetmax, [0.0; 3]);
+            sp[0] += self.rng.range(omin[0], omax[0]);
+            sp[1] += self.rng.range(omin[1], omax[1]);
+            sp[2] += self.rng.range(omin[2], omax[2]);
+            pos = sp;
+            // "Copy layer color"：出生色 = 图片在该采样点的像素色（仍乘实例
+            // brightness / color 乘子，保持与普通颜色同一条收尾）。
+            if self.layer_copy_color {
+                if let Some(c) = self.layer_colors.get(idx) {
+                    color = [
+                        c[0] * self.color_mul[0] * self.brightness,
+                        c[1] * self.color_mul[1] * self.brightness,
+                        c[2] * self.color_mul[2] * self.brightness,
+                    ];
+                }
+            }
+            let spd = if em.speedmin == 0.0 && em.speedmax == 0.0 {
+                // Windows FUN_1401b9930 的缺省（"Inherit layer motion" 的 min/max speed）。
+                self.rng.range(0.1, 0.2)
+            } else {
+                self.rng.range(em.speedmin, em.speedmax)
+            };
+            let ang = self.rng.range(0.0, std::f32::consts::TAU);
+            vel = [ang.cos() * spd, ang.sin() * spd, 0.0];
+        }
         // `mapsequencearoundcontrolpoint`（初始化器）：把粒子沿控制点周围的环按序号摆位，
         // 位置/速度都按 OWE 的公式（见 `MapSeqCfg`）。`seq_index` 是**跨粒子**计数器
         // （OWE 的 `SpawnSequence` / linux-WE 的 `sequenceIndex` 都是"每 spawn 一次 +1"）。
@@ -9354,6 +9420,49 @@ mod tests {
         ps.set_event_parents(&[]);
         ps.update(1.0 / 30.0);
         assert!((ps.particles[0].color[0] - 0.9).abs() < 1e-4);
+    }
+
+    /// `layerimage`：出生点取喂入的采样点、初速缺省 0.1..0.2、Copy layer color
+    /// 生效时出生色取像素色。
+    #[test]
+    fn layerimage_uses_sample_points_and_copies_pixel_color() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"layerimage","rate":120}],
+            "initializer":[{"name":"lifetimerandom","min":9,"max":9},
+                           {"name":"sizerandom","min":10,"max":10},
+                           {"name":"colorrandom","min":"255 255 255"}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":8
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.set_layer_image_samples(
+            vec![[10.0, 20.0, 0.0], [30.0, 40.0, 0.0]],
+            vec![[0.2, 0.4, 0.6], [0.9, 0.1, 0.1]],
+            true,
+        );
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), 4, "120/s × 1/30 s");
+        for p in &ps.particles {
+            let near_a = (p.pos[0] - 10.0).abs() < 1.0 && (p.pos[1] - 20.0).abs() < 1.0;
+            let near_b = (p.pos[0] - 30.0).abs() < 1.0 && (p.pos[1] - 40.0).abs() < 1.0;
+            assert!(near_a || near_b, "出生点必须是采样点，实际 {:?}", p.pos);
+            let sp = len3(p.vel);
+            assert!((0.02..=0.25).contains(&sp), "缺省初速应在 0.1..0.2，实际 {sp}");
+            // 颜色必须是两色之一（复制像素色，不是 colorrandom 的白）。
+            let c = p.color;
+            let a = (c[0] - 0.2).abs() < 1e-3 && (c[1] - 0.4).abs() < 1e-3;
+            let b = (c[0] - 0.9).abs() < 1e-3 && (c[1] - 0.1).abs() < 1e-3;
+            assert!(a || b, "颜色应取采样点像素色，实际 {c:?}");
+        }
     }
 
 }

@@ -489,6 +489,55 @@ impl AnimationLayer {
     }
 }
 
+/// `objects[].dependencies[]`（WE 2023+ 的**对象依赖**，如 `layerimage` 发射器的
+/// `{"id":38,"index":0,"type":"emitterimage"}`：粒子对象依赖 id=38 的图片对象）。
+/// 旧字段是 `Vec<i64>` ⇒ 遇到对象形态的依赖**整份场景解析失败**
+/// （官方 `particleelementpreviews/layerimage` 就是这样）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dependency {
+    pub id: i64,
+    pub index: i64,
+    /// `"emitterimage"` / `"effect"` 等。
+    pub r#type: String,
+}
+
+fn de_dependencies<'de, D>(d: D) -> std::result::Result<Vec<Dependency>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    let Some(serde_json::Value::Array(a)) = v else {
+        return Ok(Vec::new());
+    };
+    Ok(a.into_iter()
+        .map(|x| match x {
+            serde_json::Value::Object(m) => {
+                let num = |k: &str| {
+                    m.get(k)
+                        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+                        .unwrap_or(0)
+                };
+                Dependency {
+                    id: num("id"),
+                    index: num("index"),
+                    r#type: m
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                }
+            }
+            // 老形态：纯 id 数组（没有类型 ⇒ 不是 layerimage 依赖）。
+            serde_json::Value::Number(n) => Dependency {
+                id: n.as_i64().unwrap_or(0),
+                index: 0,
+                r#type: String::new(),
+            },
+            _ => Dependency::default(),
+        })
+        .collect())
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct Object {
@@ -539,7 +588,8 @@ pub struct Object {
     #[serde(default, rename = "disablepropagation", deserialize_with = "bound::opt_bool")]
     pub disable_propagation: Option<bool>,
     pub effects: Vec<Effect>,
-    pub dependencies: Vec<i64>,
+    #[serde(deserialize_with = "de_dependencies")]
+    pub dependencies: Vec<Dependency>,
     /// 骨骼动画层（puppet 部件）：`[{"animation":246,"additive":false,"blend":1.0,"visible":true}]`。
     /// **非加法层替换参考姿态** ⇒ 部件几何要用动画帧摆（见 [`AnimationLayer`]）。
     #[serde(rename = "animationlayers")]
@@ -1642,5 +1692,24 @@ mod tests {
         assert_eq!(o.maxwidth, None);
         assert_eq!(o.limitwidth, None);
         assert_eq!(o.padding, None);
+    }
+
+    /// `dependencies` 的两种形态：对象（`{id,index,type}`）与老式的纯 id。
+    /// 官方 `particleelementpreviews/layerimage` 用对象形态；以前 `Vec<i64>` 会让
+    /// **整份场景**解析失败。
+    #[test]
+    fn dependencies_accept_object_and_plain_id_forms() {
+        let src = r#"{"objects":[
+            {"id":19,"origin":"0 0 0","size":"10 10",
+             "dependencies":[{"id":38,"index":0,"type":"emitterimage"}]},
+            {"id":20,"origin":"0 0 0","size":"10 10","dependencies":[7,8]}
+        ]}"#;
+        let doc = parse_scene(src.as_bytes()).unwrap();
+        assert_eq!(doc.objects[0].dependencies.len(), 1);
+        let d = &doc.objects[0].dependencies[0];
+        assert_eq!((d.id, d.index, d.r#type.as_str()), (38, 0, "emitterimage"));
+        assert_eq!(doc.objects[1].dependencies.len(), 2);
+        assert_eq!(doc.objects[1].dependencies[1].id, 8);
+        assert!(doc.objects[1].dependencies[1].r#type.is_empty());
     }
 }

@@ -67,6 +67,14 @@
   （缺省 `input="setcoloropacity"`，`FUN_1401c0080`；父粒子已死 ⇒ 保持最后一次的值），
   支持 blend 窗口。官方 `inheritinitialvaluefromevent` / `inheritvaluefromevent`
   预览场景均能渲出“子粒子继承父色”的效果。
+* **`layerimage` 发射器**：按图片层的不透明像素（alpha ≥ 16）生成粒子。场景
+  `objects[].dependencies` 现在解析对象形态（`{id,index,type:"emitterimage"}`，
+  以前声明成 `Vec<i64>` ⇒ 官方 layerimage 预览整份场景解析失败）；构建粒子层时
+  沿依赖找到图片对象，经模型/材质解出 `.tex`、解码 RGBA，把不透明像素中心映射到
+  对象矩形（支持 center 及各对齐方式）后作为出生点。初速缺省 0.1..0.2
+  （`FUN_1401b9930`），`offsetmin/offsetmax` 抖动；`flags` 缺省 0x10000 =
+  "Copy layer color"（粒子出生色取图片像素色）。官方 layerimage 预览从“加载失败”
+  变为渲出着色粒子构成的图案。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 

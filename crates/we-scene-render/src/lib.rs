@@ -4554,6 +4554,107 @@ impl SceneRenderer {
     ///
     /// ⚠ 这段以前整块写在 `build()` 的粒子循环里；抽出来是为了让子层走**同一套**语义
     /// （材质 combo / RGBA 通道格式 / 精灵表 / 尺寸量纲任一处分叉都会变成两套行为）。
+    /// `layerimage` 发射器的采样点：解析粒子对象依赖的 `emitterimage` 图片对象，
+    /// 解出它的贴图像素，把**不透明像素**（alpha ≥ 16）的中心映射到场景坐标。
+    ///
+    /// 依据：官方 `particleelementpreviews/layerimage` 的对象依赖
+    /// `{"id":38,"index":0,"type":"emitterimage"}` + 被依赖对象
+    /// `{"image":"models/effectpreview.json","origin":"128 128","size":"256 256"}`；
+    /// 贴图 `materials/effectpreview.tex` 的形状由 alpha 通道给出（实测 2720/16104
+    /// 个采样点为全透明）。Windows 构造函数 `FUN_1401b9930` 给该发射器缺省
+    /// `speedmin=0.1 / speedmax=0.2 / offsetmin=offsetmax=0`。
+    fn layer_image_samples(
+        &mut self,
+        pkg: &we_scene::pkg::Pkg,
+        pkg_bytes: &[u8],
+        assets: &Path,
+        obj: &we_scene::scene::Object,
+        scene: &we_scene::scene::SceneDoc,
+    ) -> Option<(Vec<[f32; 3]>, Vec<[f32; 3]>)> {
+        let dep = obj
+            .dependencies
+            .iter()
+            .find(|d| d.r#type == "emitterimage")?;
+        let img_obj = scene.objects.iter().find(|o| o.id == dep.id)?;
+        let ipath = img_obj.image.as_deref()?;
+        let read = |path: &str| -> Option<Vec<u8>> {
+            pkg.get(pkg_bytes, path)
+                .map(|b| b.to_vec())
+                .or_else(|| std::fs::read(assets.join(path)).ok())
+        };
+        // image 可能是模型 json（material → texture）或直接是 .tex。
+        let tex_name = if let Some(rest) = ipath.strip_suffix(".tex") {
+            rest.trim_start_matches("materials/").to_string()
+        } else {
+            let mbytes = read(ipath)?;
+            let model = we_scene::model::Model::parse(ipath, &mbytes)?;
+            let mpath = model.material?;
+            let mbytes = read(&mpath)?;
+            let mat = we_scene::json::from_slice::<shader::MaterialFile>(&mbytes).ok()?;
+            mat.passes.into_iter().next()?.textures.first().cloned()?
+        };
+        let tex_path = format!("materials/{tex_name}.tex");
+        let bytes = read(&tex_path).or_else(|| {
+            std::fs::read(assets.join("materials").join(format!("{tex_name}.tex"))).ok()
+        })?;
+        let img = self.tex_to_rgba(&tex_name, &bytes)?;
+        let (tw, th) = (img.width().max(1), img.height().max(1));
+        let size = we_scene::scene::parse_vec2(&img_obj.size).unwrap_or([0.0, 0.0]);
+        let (w, h) = if size[0] > 0.0 && size[1] > 0.0 {
+            (size[0], size[1])
+        } else {
+            (tw as f32, th as f32)
+        };
+        let org = we_scene::scene::parse_vec3(&img_obj.origin).unwrap_or([0.0, 0.0, 0.0]);
+        // 场景 y 向上；贴图第 0 行是**顶部** ⇒ top = 中心 y + h/2。
+        let (left, top) = match img_obj.alignment.as_deref().unwrap_or("center") {
+            "topleft" => (org[0], org[1]),
+            "topright" => (org[0] - w, org[1]),
+            "bottomleft" => (org[0], org[1] + h),
+            "bottomright" => (org[0] - w, org[1] + h),
+            "left" => (org[0], org[1] + h * 0.5),
+            "right" => (org[0] - w, org[1] + h * 0.5),
+            "top" => (org[0] - w * 0.5, org[1]),
+            "bottom" => (org[0] - w * 0.5, org[1] + h),
+            _ => (org[0] - w * 0.5, org[1] + h * 0.5),
+        };
+        let raw = img.as_raw();
+        let total = (tw as usize) * (th as usize);
+        let step = (total / 20000).max(1);
+        let mut samples = Vec::new();
+        let mut colors = Vec::new();
+        let mut i = 0usize;
+        while i < total {
+            if raw[i * 4 + 3] >= 16 {
+                let x = i % tw as usize;
+                let y = i / tw as usize;
+                let u = (x as f32 + 0.5) / tw as f32;
+                let v = (y as f32 + 0.5) / th as f32;
+                samples.push([left + u * w, top - v * h, 0.0]);
+                colors.push([
+                    raw[i * 4] as f32 / 255.0,
+                    raw[i * 4 + 1] as f32 / 255.0,
+                    raw[i * 4 + 2] as f32 / 255.0,
+                ]);
+            }
+            i += step;
+        }
+        if samples.is_empty() {
+            None
+        } else {
+            if std::env::var("WE_DEBUG_PARTICLES").is_ok() {
+                eprintln!(
+                    "[layerimage] 「{}」依赖「{}」贴图 {tex_name} {tw}x{th} 方块 {w}x{h} \
+                     采样点 {}",
+                    obj.name,
+                    img_obj.name,
+                    samples.len()
+                );
+            }
+            Some((samples, colors))
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build_particle_layer(
         &mut self,
@@ -4569,6 +4670,8 @@ impl SceneRenderer {
         emit_m3: Option<[f32; 9]>,
         dir_m3: Option<[f32; 9]>,
         obj_color: [f32; 3],
+        // `layerimage` 发射器的采样点（场景坐标；`None` = 不是该发射器）。
+        layer_samples: Option<(Vec<[f32; 3]>, Vec<[f32; 3]>)>,
     ) -> Option<(
         gl_ctx::GlBatch,
         particles::ParticleSystem,
@@ -4832,7 +4935,18 @@ void main() {
         } else {
             ov
         };
+        let layer_copy = layer_samples.is_some() && {
+            let f = preset
+                .emitter
+                .first()
+                .and_then(|e| e.flags)
+                .unwrap_or(0x10000 as f32) as i64;
+            f & 0x10000 != 0
+        };
         let mut sys = particles::ParticleSystem::new(preset, origin, [sc[0], sc[1]], ov, frames);
+        if let Some((samples, colors)) = layer_samples {
+            sys.set_layer_image_samples(samples, colors, layer_copy);
+        }
         // ★ 颜色链：`base_color` 默认口径；`material_color` 只给 `=1` A/B 用。
         sys.set_base_color(base_rgb, base_explicit);
         sys.set_material_color(mat_rgb.unwrap_or([1.0, 1.0, 1.0]));
@@ -11059,11 +11173,22 @@ void main() {
             };
             // `build_particle_layer` 会 move `preset`；先把跟随要用的 emitter origin 留一份。
             let first_emitter_origin = preset.first_emitter_origin();
+            // `layerimage` 发射器：先解码依赖的图片层，得到场景坐标采样点。
+            let layer_samples = if preset
+                .emitter
+                .first()
+                .map(|e| e.name == "layerimage")
+                .unwrap_or(false)
+            {
+                self.layer_image_samples(pkg, pkg_bytes, assets, obj, scene)
+            } else {
+                None
+            };
             let dir_m3 = dir_m3_of(obj);
             let (batch, sys, additive, shader_name, tex_name, frames, maxc) =
                 match self.build_particle_layer(
                     pkg, pkg_bytes, assets, &obj.name, preset, &ov, origin, sc, emit_scale,
-                    emit_m3, dir_m3, obj.color_rgb(),
+                    emit_m3, dir_m3, obj.color_rgb(), layer_samples,
                 ) {
                     Some(v) => v,
                     None => continue,
@@ -11386,6 +11511,7 @@ void main() {
                     None,
                     dir_m3,
                     obj.color_rgb(),
+                    None,
                 ) {
                     Some((cbatch, csys, cadditive, cshader, ctex, cframes, cmaxc)) => {
                         println!(
