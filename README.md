@@ -16,7 +16,7 @@ GL/EGL 渲染器把画面画到 `wlr-layer-shell` 背景层上，并提供一个
 **引擎不依赖 Steam 客户端。** 它不登录、不订阅、不下载，甚至完全不需要装 Steam。它只读
 磁盘上普通的目录里的场景壁纸 —— 见[壁纸从哪来](#壁纸从哪来)。
 
-**版本：** 0.4.3 · **Changelog：** [CHANGELOG.md](CHANGELOG.md) —— 改了什么，以及预编译
+**版本：** 0.4.4 · **Changelog：** [CHANGELOG.md](CHANGELOG.md) —— 改了什么，以及预编译
 包的 `libc6` 注意事项。
 
 ---
@@ -219,7 +219,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 > git clone https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
 > cd WallpaperEngines-linuxWayland
 > packaging/build-deb.sh          # 需要 Rust 工具链 + docs/BUILDING.md 里的开发头文件
-> sudo apt install ./dist/wallpaper-hub_0.4.3_amd64.deb
+> sudo apt install ./dist/wallpaper-hub_0.4.4_amd64.deb
 > ```
 >
 > 用 `ldd --version | head -1` 看你自己的 `libc6`；低于 2.43 的话，预编译文件不是给你的。
@@ -228,7 +228,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 
 ```sh
 # 1. 拿到包（release 附件，或自己构建：见下）
-sudo apt install ./dist/wallpaper-hub_0.4.3_amd64.deb   # 文件在本仓库 dist/ 里
+sudo apt install ./dist/wallpaper-hub_0.4.4_amd64.deb   # 文件在本仓库 dist/ 里
 
 # 2. 给当前用户启动；unit 都是 user unit，不需要 root
 systemctl --user daemon-reload
@@ -265,14 +265,17 @@ SIGTERM 时会先发控制面 `quit`，再停内核 unit。这就是 Windows 版
 
 重启策略是故意不同的。`wallpaper-hub.service` 是 `Restart=on-failure` 加
 `SuccessExitStatus=0`，所以**正常退出（托盘「退出」/ SIGTERM）不会被重新拉起**；只有崩溃
-（非零退出）才重启。注意**关窗口不是退出**：X 只是把窗口最小化，进程和内核都继续跑（见下一节）。
+（非零退出）才重启。注意**关窗口不是退出进程**：X 会真正关闭主窗口（从任务栏消失），
+但程序留在托盘、内核继续跑，托盘「显示主窗口」会重建窗口（见下一节）。
 `wallpaper-native-kernel.service` 同样是 `Restart=on-failure`，但内核
 非零退出一定意味着真出事了 —— 渲染器 watchdog 卡死时就以非零退出 —— 所以崩掉的内核会被
 拉回来。
 
 ## 窗口、托盘与单实例
 
-**关窗口（X）= 最小化，不是退出。** 进程、内核、壁纸都继续；真正退出只有两条路：
+**关窗口（X）= 真正关闭窗口，不是退出进程。** 窗口会从任务栏消失，前台不留任何
+隐藏/保活窗口；进程、托盘、内核、壁纸都继续。托盘「显示主窗口」或再次启动程序会
+重建主窗口。真正退出只有两条路：
 
 * 托盘菜单「退出」；
 * `systemctl --user stop wallpaper-hub`（等价于 `kill -TERM <pid>`）。
@@ -282,8 +285,8 @@ SIGTERM 时会先发控制面 `quit`，再停内核 unit。这就是 Windows 版
 `~/.cache/wallpaper-hub/ui.sock`）上做单实例：
 
 * 第二个实例 `connect` 成功 ⇒ 发一行 `show`，自己 **立刻 `exit(0)`**，不开窗口；
-* 老实例收到 `show` ⇒ 走和托盘「显示主窗口」完全相同的路
-  （`zcosmic_toplevel_manager_v1.activate`）把最小化的窗口还原并聚焦；
+* 老实例收到 `show` ⇒ 走和托盘「显示主窗口」完全相同的路：窗口还在就
+  `zcosmic_toplevel_manager_v1.activate` 还原并聚焦；窗口已被 X 关闭就重建一个；
 * socket 是上次崩溃留下的死文件（连不上）⇒ 删掉、由新进程接管，不会卡住启动。
 
 所以随便点多少次图标，`pgrep -x wallpaper-hub | wc -l` 始终是 1。
@@ -378,4 +381,4 @@ sudo apt remove wallpaper-hub
 
 ---
 
-英文版：[**README.en.md（English）**](README.en.md) · 版本 0.4.3 · [CHANGELOG.md](CHANGELOG.md)
+英文版：[**README.en.md（English）**](README.en.md) · 版本 0.4.4 · [CHANGELOG.md](CHANGELOG.md)

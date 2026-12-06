@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-//! 托盘（StatusNotifierItem）：窗口隐藏之后**唯一**能把它找回来的入口。
+//! 托盘（StatusNotifierItem）：主窗口关闭之后**唯一**能把它找回来的入口。
 //!
 //! 菜单只有两项 —— `显示主窗口` / `退出`：
 //!
@@ -99,7 +99,7 @@ pub fn spawn() {
                 "[tray] 托盘已注册：COSMIC 面板右侧「通知托盘」里（点图标=显示主窗口；菜单：显示主窗口 / 退出）"
             );
         }
-        Err(e) => eprintln!("[tray] 托盘注册失败：{e}（隐藏窗口后只能用 systemctl 结束本程序）"),
+        Err(e) => eprintln!("[tray] 托盘注册失败：{e}（关窗后只能用 systemctl 结束本程序）"),
     }
 }
 

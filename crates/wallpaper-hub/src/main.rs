@@ -35,8 +35,20 @@ fn main() -> cosmic::iced::Result {
                 };
                 std::process::exit(code);
             }
+            // 诊断：请求合成器关闭主窗口 —— 和标题栏 X 走同一条关闭路径。
+            // 本机没有输入模拟工具，用 `--close-window` 验收"关窗留托盘、再开能重建"。
+            "--close-window" => {
+                let code = match win_activate::request_close(win_activate::APP_ID) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("[window] 关闭失败：{e}");
+                        1
+                    }
+                };
+                std::process::exit(code);
+            }
             // 诊断：列出合成器里所有 toplevel（app_id / 标题 / 状态）。
-            // 验收"关窗口=最小化、再启动=唤醒同一个窗口"用它，不靠肉眼。
+            // 验收"关窗口是否真的从任务栏消失、再开是否重建同一个 app_id"用它。
             "--toplevels" => {
                 let code = match win_activate::dump_toplevels() {
                     Ok(()) => 0,
@@ -53,7 +65,8 @@ fn main() -> cosmic::iced::Result {
                      Usage: wallpaper-hub [--page <name>] [--apply-first] [--win-w N] [--win-h N] [--mini]\n\n\
                      The UI talks to the kernel over $XDG_RUNTIME_DIR/we-native.sock;\n\
                      it starts the kernel service on launch (reusing an existing one) and\n\
-                     stops it when you quit from the tray. Closing the window only hides it.",
+                     stops it when you quit from the tray. Closing the window keeps the\n\
+                     app in the tray; use the tray to show it again or quit.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -102,12 +115,13 @@ fn main() -> cosmic::iced::Result {
         ))
         .size_limits(
             cosmic::iced::Limits::NONE
-                // 迷你模式要把窗口缩成 320px 属性栏宽。
-                .min_width(900.0)
-                .min_height(560.0),
+                // 主窗口的布局下限：再窄右栏和缩略图网格就排不开了。
+                .min_width(app::WIN_MIN.0)
+                .min_height(app::WIN_MIN.1),
         )
-        // ★ 关窗口 ≠ 退出：X 只产生一条 close_request（app 里把它变成"隐藏窗口"），
-        //   窗口不会被 winit 直接销毁，事件循环也不会因为主窗口没了而退出。
+        // ★ 关窗口 ≠ 退出进程：X 会真的销毁窗口（从任务栏消失），桌面上不留任何
+        //   本程序窗口；程序留在托盘、内核照常跑，托盘「显示主窗口」重建窗口。
+        //   libcosmic 用 iced::daemon 起事件循环，零窗口时事件循环不会退出。
         //   真正退出只有一条路：托盘「退出」或 SIGTERM/SIGINT（见 app::quit）。
         .exit_on_close(false);
 

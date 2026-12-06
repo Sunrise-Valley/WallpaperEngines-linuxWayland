@@ -1612,7 +1612,7 @@ dependencies = [
 
 [[package]]
 name = "we-native"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "image",
  "libc",

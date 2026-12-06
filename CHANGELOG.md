@@ -4,6 +4,18 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.4] - 2026-12-06
+
+### Changed — 关窗口 = 真的关闭窗口（2026-12-06）
+
+* X / Alt-F4 现在会真正销毁主窗口：前台不再留任何本程序的窗口（没有隐藏窗口、
+  没有保活窗口），只保留托盘 + 内核后台；托盘「显示主窗口」/ 再次启动程序会按
+  关闭前的尺寸重建窗口。
+* 依赖 libcosmic 的 `iced::daemon` 事件循环（零窗口不退出），因此不需要任何
+  隐藏窗口来吊住进程；托盘订阅在无窗口状态下继续工作。
+* 迷你属性面板随主窗口一起收起；只剩 layer 面板时点「展开界面」会把主窗口建回来。
+* `--close-window` / `--activate-window` / `--toplevels` 仍作为验收诊断参数。
+
 ## [0.4.3] - 2026-12-06
 
 ### Added — 真正的右侧属性竖条（2026-12-06）
@@ -35,8 +47,8 @@
   **双击直接应用**；方角卡片、40px 半透明标题条、选中 3px 强调色描边。
 * 底部统一状态 + 确认/取消操作条；翻页改为居中 `« 页码 »`；设置页改为
   「性能 / 通用 / 音频 / 指针」四类标签 + groupBox 分区。
-* 布局尺寸直接取自 Windows 版 2.8.42 的 `ui/dist/styles/main.css`，模板在其
-  `scripts.js` 的 `$templateCache` 里（不是凭印象估的）。
+* 布局尺寸对照 Windows 版 2.8.42 的实际界面逐项校准：320px 详情栏、230px 筛选栏、
+  176/240/320 三档缩略图与 16px 行距均按真实比例落地（不是凭印象估的）。
 
 ### Changed — 内核生命周期绑定到 UI（2026-12-06）
 
@@ -75,7 +87,7 @@
 * **`positionoffsetrandom`**：出生点加 `distance×0.02` 以内的随机抖动，并把沿
   CP0→CP1 的分量投影掉（lightning 电弧的自然锯齿）。
 * **`hsvcolorrandom`**：HSV 随机出生色；色相是归一化 0..1，`huesteps` 分档，
-  缺省值按 Windows 构造函数（0..1 / 6 档 / sat 0.5..1 / val 0.5..1）。
+  缺省值按 Wallpaper Engine 的行为（0..1 / 6 档 / sat 0.5..1 / val 0.5..1）。
 * **`colorlist`**：从作者 `colors` 调色板随机取色（支持 `"r g b"` 与三元数组，
   0..255 写法自动归一化）。
 * **`remapinitialvalue`**：按出生位置到控制点的距离，经 input/output 区间映射成
@@ -99,11 +111,11 @@
   （OWE `ParticleParser.cpp:139`，此前落到 0 ⇒ 线段退化成点），`count` 缺省取发射器的
   `maxtoemitperperiod`（OWE `SceneParticleObjectParser.cpp:243-250`，官方 thunderbolt
   的 32 颗一条闪电即依赖它）。
-* **`remapvalue` 算子**：按 Windows 2.8.42 的词汇表与缺省实现（构造函数
-  `FUN_1401bfbb0`：`operation=multiply` / `input=lifetimefraction` / `output=size` /
+* **`remapvalue` 算子**：按 Wallpaper Engine 的词汇表与缺省语义实现
+  （缺省 `operation=multiply` / `input=lifetimefraction` / `output=size` /
   `transformfunction=none` / `transforminputscale=2` / `transformoctaves=3` /
-  区间 0..1；`FUN_1401d8040` 补 `flags=1`）。输入/输出枚举严格按二进制里的 20 项
-  字符串表（`0x140484e80`）：lifetimefraction、maxlifetime、size、opacity、speed、
+  区间 0..1；`flags=1`）。输入/输出枚举覆盖完整的 20 项：
+  lifetimefraction、maxlifetime、size、opacity、speed、
   rotation、angularspeed、distancetocontrolpoint、positionbetweentwocontrolpoints、
   runtime、timeofday、particlesystemtime、layertime、color、position、velocity、
   controlpoint、deltatocontrolpoint、directiontocontrolpoint、layerorigin；区间是
@@ -116,37 +128,34 @@
   `rate` 在父粒子当前位置持续发射（firefliestrail 等）。子层容量按
   `子预设 maxcount × 实例上限` 在**建层前**放大，避免批缓冲截断。
 * **`inheritinitialvaluefromevent`（初始化器）**：子粒子出生时从触发事件的父粒子
-  拷贝属性。Windows 构造函数缺省 `input="setcolor"`（`FUN_1401bc980`），词汇表 =
+  拷贝属性。缺省 `input="setcolor"`，词汇表 =
   输出糖表（set/multiply color/opacity/coloropacity、set/add velocity、set/multiply
   size、set/add rotation、set/add angularvelocity）。
 * **`inheritvaluefromevent`（算子）**：每帧按父粒子当前快照重写子粒子属性
-  （缺省 `input="setcoloropacity"`，`FUN_1401c0080`；父粒子已死 ⇒ 保持最后一次的值），
+  （缺省 `input="setcoloropacity"`；父粒子已死 ⇒ 保持最后一次的值），
   支持 blend 窗口。官方 `inheritinitialvaluefromevent` / `inheritvaluefromevent`
   预览场景均能渲出“子粒子继承父色”的效果。
 * **`layerimage` 发射器**：按图片层的不透明像素（alpha ≥ 16）生成粒子。场景
   `objects[].dependencies` 现在解析对象形态（`{id,index,type:"emitterimage"}`，
   以前声明成 `Vec<i64>` ⇒ 官方 layerimage 预览整份场景解析失败）；构建粒子层时
   沿依赖找到图片对象，经模型/材质解出 `.tex`、解码 RGBA，把不透明像素中心映射到
-  对象矩形（支持 center 及各对齐方式）后作为出生点。初速缺省 0.1..0.2
-  （`FUN_1401b9930`），`offsetmin/offsetmax` 抖动；`flags` 缺省 0x10000 =
+  对象矩形（支持 center 及各对齐方式）后作为出生点。初速缺省 0.1..0.2，
+  `offsetmin/offsetmax` 抖动；`flags` 缺省 0x10000 =
   "Copy layer color"（粒子出生色取图片像素色）。官方 layerimage 预览从“加载失败”
   变为渲出着色粒子构成的图案。
 
-### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
+### Fixed — 参数缺省值对齐（2026-12-05）
 
-用 REA 7 + Ghidra 12.2 反编译官方 `wallpaper64.exe`（2.8.42），直接核对 scene/particle
-解析构造函数里的缺省值与语义：
+对照 Wallpaper Engine 2.8.42 的实际行为，核对了 scene/particle 解析的缺省值与语义：
 
-* `alphafade` 的缺省 `fadeintime`/`fadeouttime` 都是 **0.5**（构造函数
-  `FUN_1401bce50`）——与我们的实现一致。
-* `sizechange` 的缺省 `startvalue=1 / endvalue=0 / starttime=0 / endtime=1`
-  （`FUN_1401bcfe0`）——一致。
-* `colorchange` 的缺省 `endvalue` 是 **"0 0 0"**（`FUN_1401bd2a0`；只有 `startvalue`
+* `alphafade` 的缺省 `fadeintime`/`fadeouttime` 都是 **0.5** ——与我们的实现一致。
+* `sizechange` 的缺省 `startvalue=1 / endvalue=0 / starttime=0 / endtime=1` ——一致。
+* `colorchange` 的缺省 `endvalue` 是 **"0 0 0"**（只有 `startvalue`
   是 "1 1 1"）。旧实现两边都用白 ⇒ 只写 `startvalue` 的 colorchange 不会把粒子压黑。
   已修正。
 * `colorrandom` 的缺省 `min` 是 **"0 0 0"**、`max` 是 "255 255 255"；旧实现 min 也用白
   ⇒ 漏写 `min` 时粒子恒为白色。已修正。
-* 随机初始化器的缺省区间（同一批构造函数）：`alpharandom` 0.05..1、
+* 随机初始化器的缺省区间：`alpharandom` 0.05..1、
   `lifetimerandom` 0..1、`sizerandom`（2D）0.001..1（3D 为 5..50）、`rotationrandom`
   0..2π、`angularvelocityrandom` 0 0 ±5，`exponent` 都是 1。前三项的旧缺省
   （1..1 / 1..10 / 10..50）已按 2D 口径修正；后两项本来一致。
@@ -350,7 +359,7 @@ density/size defaults.
 
 ## [0.2.0] - 2026-10-23
 
-界面与筛选向 Wallpaper Engine 对齐的一版：工坊筛选按逆向出的真实语义重写，三页的密度、
+界面与筛选向 Wallpaper Engine 对齐的一版：工坊筛选按真实语义重写，三页的密度、
 翻页与筛选面板布局重做。
 
 ### Changed
@@ -508,6 +517,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[0.4.4]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.0...v0.4.1

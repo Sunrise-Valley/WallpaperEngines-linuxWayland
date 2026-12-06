@@ -19,7 +19,7 @@ subscribe, does not download anything, and does not need Steam installed at all.
 scene wallpapers from plain directories on your disk — see
 [Where wallpapers come from](#where-wallpapers-come-from).
 
-**Version:** 0.4.3 · **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed, and the
+**Version:** 0.4.4 · **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed, and the
 `libc6` caveat for the prebuilt package.
 
 ---
@@ -243,7 +243,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 > git clone https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
 > cd WallpaperEngines-linuxWayland
 > packaging/build-deb.sh          # needs a Rust toolchain + the dev headers in docs/BUILDING.md
-> sudo apt install ./dist/wallpaper-hub_0.4.3_amd64.deb
+> sudo apt install ./dist/wallpaper-hub_0.4.4_amd64.deb
 > ```
 >
 > Read `libc6` of your own system with `ldd --version | head -1`; if it is below 2.43 the
@@ -254,7 +254,7 @@ install it.
 
 ```sh
 # 1. get the package (release asset, or build it yourself: see below)
-sudo apt install ./dist/wallpaper-hub_0.4.3_amd64.deb   # file lives in dist/ in this repo
+sudo apt install ./dist/wallpaper-hub_0.4.4_amd64.deb   # file lives in dist/ in this repo
 
 # 2. start it for the current user; the units are user units, no root involved
 systemctl --user daemon-reload
@@ -296,15 +296,17 @@ this lifecycle.
 Restart policy differs on purpose. `wallpaper-hub.service` is `Restart=on-failure` with
 `SuccessExitStatus=0`, so **a clean exit (tray → Quit, or SIGTERM) is not respawned**;
 only a crash (non-zero exit) is restarted. Note that **closing the window is not an exit**:
-the X button only minimizes it, and both the process and the kernel keep running (next
-section). `wallpaper-native-kernel.service` is also `Restart=on-failure`, but there a
+the X button really closes the main window (it leaves the taskbar), but the process stays
+in the tray and the kernel keeps running; *Show window* rebuilds it (next section). `wallpaper-native-kernel.service` is also `Restart=on-failure`, but there a
 non-zero exit is always real trouble — the renderer watchdog exits non-zero when it
 wedges — so a crashed kernel is pulled back up.
 
 ## Window, tray and single instance
 
-**Closing the window (X) minimizes it; it does not quit.** The process, the kernel and the
-wallpaper keep running. There are only two ways to really quit:
+**Closing the window (X) really closes it; it does not quit the process.** The window
+leaves the taskbar and no hidden/keep-alive window is left behind; the process, tray,
+kernel and wallpaper keep running. The tray's *Show window* item (or launching the app
+again) rebuilds it. There are only two ways to really quit:
 
 * the tray menu's **Quit** item;
 * `systemctl --user stop wallpaper-hub` (same as `kill -TERM <pid>`).
@@ -315,8 +317,9 @@ start a second process.** Single-instance is a unix socket at
 
 * a second instance that can `connect` sends one `show` line and **exits 0 immediately**
   without creating a window;
-* the running instance answers by taking the same path as the tray's *Show window* item
-  (`zcosmic_toplevel_manager_v1.activate`), restoring and focusing the minimized window;
+* the running instance answers by taking the same path as the tray's *Show window* item:
+  if the window still exists it is restored and focused via
+  `zcosmic_toplevel_manager_v1.activate`; if it was closed with X it is rebuilt;
 * a stale socket left by a crash (connect refused) is unlinked and taken over, so startup
   never hangs on it.
 

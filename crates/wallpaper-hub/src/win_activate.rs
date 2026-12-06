@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: MIT
 //
-//! 把主窗口从"最小化"里拿回来 —— 走合成器的 `zcosmic_toplevel_manager_v1.activate`。
+//! COSMIC 合成器专用的小工具 —— `zcosmic_toplevel_manager_v1` 的
+//! `activate` / `set_minimized` / `close`，以及 `--toplevels` 诊断。
 //!
 //! 为什么不能只用 iced：
 //!
-//! * Wayland **没有** "隐藏窗口" 这个动作（winit 的 `set_visible` 在 Wayland 是空实现），
-//!   所以关窗口只能**最小化**（这是 Wayland 的"藏起来"）；
-//! * 而 winit 的 `set_minimized(false)` 在 Wayland 上也是**空实现**
-//!   （源码注释：`You can't unminimize the window on Wayland.`）。
+//! * winit 的 Wayland 后端把 `focus_window` / `set_minimized` / `set_visible` 都实现成
+//!   **空操作**（源码注释：`You can't unminimize the window on Wayland.`）；
+//! * 迷你模式要把主窗口真的最小化（只留右侧 layer-shell 属性条），托盘/单实例要把
+//!   窗口还原并聚焦，新重建的窗口要主动请求激活 —— 都得走合成器协议。
 //!
-//! 唯一能把它拿回来的，就是任务栏点一下时用的那条协议请求：`activate(toplevel, seat)`。
-//! COSMIC 会把它还原并聚焦（实测：最小化后截图里窗口消失，activate 后原样回来）。
+//! `activate(toplevel, seat)` 就是任务栏点一下时用的那条请求；COSMIC 会还原并聚焦。
+//! 它必须从**外部进程**发（合成器会忽略窗口属主自己激活自己），所以
+//! [`request_activate`] 起一个 `--activate-window` 子进程去发。
 //!
 //! 实现上开**第二个 Wayland 连接**（同一进程可以有多个 `wl_display`），在后台线程里
-//! 找 `app_id` 对应的 toplevel 然后 activate。失败只留一行日志，绝不影响退出/内核。
+//! 找 `app_id` 对应的 toplevel。失败只留一行日志，绝不影响退出/内核。
 
 use cosmic_protocols::toplevel_info::v1::client::{
     zcosmic_toplevel_handle_v1, zcosmic_toplevel_info_v1,
@@ -164,12 +166,23 @@ pub fn activate(app_id: &str) -> Result<(), String> {
     let Some(seat) = st.seat.clone() else {
         return Err("没有 wl_seat".into());
     };
-    let Some(target) = st
-        .handles
-        .iter()
-        .find(|(_, _, id, _)| id.as_deref() == Some(app_id))
-        .map(|(h, ..)| h.clone())
-    else {
+
+    // 重试：主窗口可能是**刚刚重建**的，toplevel 还没被合成器的 toplevel_info
+    // 广播出来。每轮 roundtrip 都会把新到的 toplevel 收进 `st.handles`，最多等 1.5 秒。
+    let mut target = None;
+    for _ in 0..20 {
+        q.roundtrip(&mut st).map_err(|e| format!("roundtrip: {e}"))?;
+        target = st
+            .handles
+            .iter()
+            .find(|(_, _, id, _)| id.as_deref() == Some(app_id))
+            .map(|(h, ..)| h.clone());
+        if target.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(75));
+    }
+    let Some(target) = target else {
         return Err(format!("没找到 app_id={app_id} 的窗口"));
     };
 
@@ -216,10 +229,42 @@ pub fn set_minimized(app_id: &str, minimized: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// 请求合成器关闭 `app_id` 对应的窗口（`zcosmic_toplevel_manager_v1.close`）。
+///
+/// 给 `--close-window` 验收用：本机没有输入模拟工具，点不到标题栏的 X；
+/// 合成器关闭请求和 X 在应用里走同一条 `Message::WindowClose`。
+pub fn request_close(app_id: &str) -> Result<(), String> {
+    let (conn, mut q, _registry) = open()?;
+    let mut st = Finder {
+        info: None,
+        mgr: None,
+        seat: None,
+        handles: Vec::new(),
+    };
+    q.roundtrip(&mut st).map_err(|e| format!("roundtrip 1: {e}"))?;
+    q.roundtrip(&mut st).map_err(|e| format!("roundtrip 2: {e}"))?;
+
+    let Some(mgr) = st.mgr.clone() else {
+        return Err("合成器没有 zcosmic_toplevel_manager_v1".into());
+    };
+    let Some(target) = st
+        .handles
+        .iter()
+        .find(|(_, _, id, _)| id.as_deref() == Some(app_id))
+        .map(|(h, ..)| h.clone())
+    else {
+        return Err(format!("没找到 app_id={app_id} 的窗口"));
+    };
+    mgr.close(&target);
+    conn.flush().map_err(|e| format!("flush: {e}"))?;
+    q.roundtrip(&mut st).ok();
+    Ok(())
+}
+
 /// 诊断：把合成器里**所有** toplevel 的 app_id / 标题 / 状态打出来（`--toplevels`）。
 ///
-/// 用来验证"关窗口只是最小化、再启动只是唤醒同一个窗口"：状态里的 `minimized`
-/// 出现/消失是证据，同一 app_id 出现两次就是"开了第二个窗口"。
+/// 用来验证关窗/重建/单实例：主窗口的 app_id 消失说明窗口真的关了（托盘进程还在）；
+/// 再次 Show 后同一个 app_id 重新出现且没有重复条目。
 pub fn dump_toplevels() -> Result<(), String> {
     let (_conn, mut q, _registry) = open()?;
     let mut st = Finder {

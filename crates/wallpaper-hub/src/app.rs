@@ -417,8 +417,9 @@ pub enum Message {
     // 页面切换（顶部横向标签）
     GoPage(Page),
     /// 主窗口尺寸变了（逻辑像素，宽 + 高）：缩略图网格据此重排列数，
-    /// 筛选面板的高度上限也按它算（不能把缩略图网格挤没）
-    WindowResized(f32, f32),
+    /// 筛选面板的高度上限也按它算（不能把缩略图网格挤没）。
+    /// 带窗口 id：只有主窗口的尺寸事件能改布局。
+    WindowResized(window::Id, f32, f32),
     /// 壁纸页·类型筛选（0 = 全部）—— 下拉选择，不再循环点击
     SetTypeFilter(usize),
     /// 壁纸页·标签筛选（0 = 全部）
@@ -489,8 +490,12 @@ pub enum Message {
     KernelReady(Result<kernel::BootOutcome, String>),
     /// 内核起不来时横幅上的「重试」
     RetryKernel,
-    /// 主窗口收到关闭请求（X）⇒ **隐藏窗口**，进程与内核都不动
+    /// 主窗口收到关闭请求（X / Alt-F4 / 合成器关闭）⇒ **真正关闭窗口**。
+    /// 前台不留任何窗口；进程、托盘、内核都继续活着（iced daemon 零窗口不退出）。
     WindowClose(window::Id),
+    /// 某个窗口/表面**真的**销毁了（`on_close_requested` ← `SurfaceClosed`）。
+    /// 主窗口在这里把 `core.main_window_id` 清空，托盘下次「显示主窗口」才会重建。
+    WindowDestroyed(window::Id),
     /// 托盘「显示主窗口」（或左键点托盘图标）
     ShowWindow,
     /// 托盘「退出」：唯一退出口（先停内核，再退事件循环）
@@ -645,25 +650,26 @@ impl cosmic::Application for AppModel {
         &mut self.core
     }
 
-    /// ★ 2026-11-28：关窗口 = **藏窗口**，不是退出。
+    /// ★ 关窗口 = **真的关窗口**（Windows 习惯），不是最小化、也不是退出进程。
     ///
     /// 标题栏关闭按钮（libcosmic 自绘的 CSD）走的是 `cosmic::Action::Close`：
-    /// 默认实现会 `window::close()` **直接销毁窗口**，`close_requests` 订阅根本收不到。
-    /// 返回一条消息即可覆盖“关闭”，改成和合成器关闭请求同一条路 —— 最小化到托盘。
+    /// 默认实现会 `window::close()` 直接销毁窗口，`close_requests` 订阅根本收不到。
+    /// 返回一条消息即可接管关闭：`Message::WindowClose` 会销毁主窗口；
+    /// 应用本身是 iced daemon（零窗口时事件循环继续跑），托盘、内核、壁纸都不受影响。
     fn on_app_exit(&mut self) -> Option<Self::Message> {
         let id = self.core.main_window_id()?;
-        eprintln!("[window] 标题栏关闭 → 最小化到托盘（不退出、不停内核）");
+        eprintln!("[window] 标题栏关闭 → 关闭主窗口（进程/托盘/内核继续）");
         Some(Message::WindowClose(id))
     }
 
-    /// 真正的关闭请求由 `iced::window::close_requests()` 送进
-    /// [`Message::WindowClose`]（因为 `Settings::exit_on_close(false)` 让 winit 不销毁窗口）；
-    /// 这里只处理"窗口**真的**没了"（SurfaceClosed）的情况。`core.exit_on_main_window_closed`
-    /// 也已经是 false（同一条设置），所以即使窗口被合成器销毁，事件循环与内核都继续活着 ——
-    /// 退出只走托盘「退出」/ SIGTERM 那一条 `quit()`。
+    /// `SurfaceClosed`：窗口/表面**真的**销毁之后才走到这里。
+    /// 主窗口要在这里清掉 `core.main_window_id`，托盘下次「显示主窗口」才会走重建分支。
+    /// `core.exit_on_main_window_closed` 是 false（`settings.exit_on_close(false)`），
+    /// 且 libcosmic 用 `iced::daemon` 起事件循环（零窗口不退出），所以进程和内核都
+    /// 继续活着 —— 退出只走托盘「退出」/ SIGTERM 那一条 `quit()`。
     fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Self::Message> {
-        eprintln!("[close] 窗口 {id:?} 已被销毁（不是 X：X 只会隐藏）；进程与内核继续运行");
-        None
+        eprintln!("[close] 表面 {id:?} 已销毁");
+        Some(Message::WindowDestroyed(id))
     }
 
     fn init(
@@ -1414,11 +1420,12 @@ impl cosmic::Application for AppModel {
                 Message::UpdateConfig(update.config)
             }),
             native::subscription(),
-            // 窗口尺寸：方块缩略图按它自动决定每行放几个
-            cosmic::iced::window::resize_events().map(|(_id, size)| Message::WindowResized(size.width, size.height)),
-            // ★ 关窗口（X）= 藏到后台：`exit_on_close(false)` 让 winit 把关闭请求交给 app，
-            //   这里把它接住 —— 不销毁窗口、不退出进程、内核照常跑。Wayland 没有真正的
-            //   "隐藏"，最小化就是它的等价物（winit 的 set_visible 在 Wayland 是空实现）。
+            // 窗口尺寸：方块缩略图按它自动决定每行放几个。
+            // 带上 id：只有主窗口的 resize 能改布局（layer 面板不算）。
+            cosmic::iced::window::resize_events()
+                .map(|(id, size)| Message::WindowResized(id, size.width, size.height)),
+            // 合成器发来的关闭请求（Alt-F4 / 任务栏关闭）：`exit_on_close(false)` 让
+            // winit 把请求交给 app。和标题栏 X 一样，真正销毁窗口、进程留在托盘。
             cosmic::iced::window::close_requests().map(Message::WindowClose),
             // 托盘（显示主窗口 / 退出）
             tray::subscription(),
@@ -1541,24 +1548,37 @@ impl cosmic::Application for AppModel {
                 }
             },
 
-            // ── 关窗口 = 藏窗口 ────────────────────────────────────────────
+            // ── 关窗口 = 真的关窗口（Windows 习惯），进程留在托盘 ──────────────
             Message::WindowClose(id) => {
-                // ⚠ Wayland 上**没有"隐藏窗口"这个动作**：winit 的 `set_visible(false)`
-                // 在 Wayland 后端是空实现（`Not possible on Wayland`）。能真正让它从
-                // 桌面上消失、又能原样拿回来的只有**最小化** —— 这就是 Wayland 的"隐藏"。
-                // 进程、内核、壁纸都不受影响（只是窗口不再映射到屏幕上）。
-                eprintln!("[window] 窗口 {id:?} 关闭请求 → 最小化（Wayland 的隐藏；进程/内核/壁纸都继续）");
-                return window::minimize::<cosmic::Action<Message>>(id, true);
+                if self.core.main_window_id() != Some(id) {
+                    // 非主窗口的关闭请求（正常不会出现）：直接关，不影响托盘。
+                    eprintln!("[window] 关闭非主窗口 {id:?}");
+                    return window::close::<cosmic::Action<Message>>(id);
+                }
+                return self.close_main_window(id);
+            }
+            Message::WindowDestroyed(id) => {
+                if self.core.main_window_id() == Some(id) {
+                    self.core.set_main_window_id(None);
+                    eprintln!(
+                        "[window] 主窗口已真正关闭 → 桌面上没有本程序的窗口；进程留在托盘、内核继续渲染，托盘「显示主窗口」会重建"
+                    );
+                }
             }
             Message::ShowWindow => {
                 if self.mini_layer.is_some() {
                     eprintln!("[window] 托盘「显示主窗口」→ 退出迷你面板，展开主窗口");
                     self.mini = false;
-                    return self.close_mini_layer();
+                    let close_layer = self.close_mini_layer();
+                    if self.core.main_window_id().is_none() {
+                        // 极端情况：迷你面板还在、主窗口却已经销毁 —— 一并重建。
+                        return Task::batch([close_layer, self.reopen_main_window()]);
+                    }
+                    return close_layer;
                 }
                 let Some(id) = self.core.main_window_id() else {
-                    eprintln!("[window] 托盘「显示主窗口」：没有主窗口可显示");
-                    return Task::none();
+                    eprintln!("[window] 托盘「显示主窗口」：主窗口已关闭 ⇒ 重建");
+                    return self.reopen_main_window();
                 };
                 eprintln!("[window] 托盘「显示主窗口」→ 还原并聚焦 {id:?}");
                 // Wayland 的 `set_minimized(false)` 是空实现 ⇒ 真正把它拿回来的是
@@ -1983,16 +2003,19 @@ impl cosmic::Application for AppModel {
                 }
             }
 
-            Message::WindowResized(w, h) => {
-                // 布局（每行几列 / 面板宽度 / 筛选面板的高度上限）全靠这两个数；
-                // `WPHUB_MSG_STATS=1` 时打出来，免得截图量尺寸时靠猜。
-                if msg_stats_on() && (self.win_w - w).abs() > 0.5 {
-                    let cw = crate::ui::content_width(w);
-                    let lw = crate::ui::left_width(cw, self.show_panel);
-                    eprintln!("[win] 窗口逻辑宽度 {w:.0}（内容区 {cw:.0} / 左栏 {lw:.0} / 每行 {} 列）", tiles_per_row(lw, self.card_w()));
+            Message::WindowResized(id, w, h) => {
+                // 只认主窗口：layer 面板/其它表面的尺寸事件不能把主窗口布局带偏。
+                if self.core.main_window_id() == Some(id) {
+                    // 布局（每行几列 / 面板宽度 / 筛选面板的高度上限）全靠这两个数；
+                    // `WPHUB_MSG_STATS=1` 时打出来，免得截图量尺寸时靠猜。
+                    if msg_stats_on() && (self.win_w - w).abs() > 0.5 {
+                        let cw = crate::ui::content_width(w);
+                        let lw = crate::ui::left_width(cw, self.show_panel);
+                        eprintln!("[win] 窗口逻辑宽度 {w:.0}（内容区 {cw:.0} / 左栏 {lw:.0} / 每行 {} 列）", tiles_per_row(lw, self.card_w()));
+                    }
+                    self.win_w = w;
+                    self.win_h = h;
                 }
-                self.win_w = w;
-                self.win_h = h;
             }
 
             Message::Refresh => self.refresh_all(),
@@ -2493,7 +2516,12 @@ impl cosmic::Application for AppModel {
                 return if self.mini {
                     self.open_mini_layer()
                 } else {
-                    self.close_mini_layer()
+                    let close_layer = self.close_mini_layer();
+                    if self.core.main_window_id().is_none() {
+                        // 主窗口已被关闭、只剩 layer 面板时，点「展开界面」应把主窗口建回来。
+                        return Task::batch([close_layer, self.reopen_main_window()]);
+                    }
+                    close_layer
                 };
             }
 
@@ -2815,6 +2843,59 @@ impl Drop for AppModel {
 }
 
 impl AppModel {
+    /// 真正关闭主窗口，但**不退出进程**。
+    ///
+    /// libcosmic 的 `cosmic::app::run` 走的是 `iced::daemon(...)`（多窗口 -> no window
+    /// settings -> `is_daemon = true`）：**所有窗口关闭后事件循环不退出**，订阅（托盘、
+    /// 内核回执）继续运行。所以这里不需要任何保活窗口 —— 直接关，桌面上干干净净，
+    /// 托盘「显示主窗口」再 `window::open` 重建。
+    fn close_main_window(&mut self, id: window::Id) -> Task<cosmic::Action<Message>> {
+        // 迷你属性面板如果还开着，跟着主窗口一起收起：关闭 = 前台全部清掉、只留后台。
+        // 这里**不能**走 `close_mini_layer()` —— 它会先把主窗口 unminimize 再还原焦点，
+        // 而主窗口马上就要销毁了。
+        let mut tasks = Vec::new();
+        if let Some(layer) = self.mini_layer.take() {
+            self.mini = false;
+            let action = cosmic::surface::action::destroy_layer_shell::<Message>(layer);
+            tasks.push(Task::done(cosmic::Action::Surface(action)));
+        }
+
+        eprintln!("[window] 关闭主窗口 {id:?}（无隐藏窗口；进程/托盘/内核继续）");
+        tasks.push(window::close::<cosmic::Action<Message>>(id));
+        Task::batch(tasks)
+    }
+
+    /// 主窗口被关闭后，从托盘「显示主窗口」重建一个：尺寸沿用关窗前的逻辑尺寸，
+    /// CSD / 透明 / 不因关闭而退出这些属性和启动时保持一致。
+    fn reopen_main_window(&mut self) -> Task<cosmic::Action<Message>> {
+        let w = self.win_w.max(WIN_MIN.0);
+        let h = self.win_h.max(WIN_MIN.1);
+
+        let mut settings = window::Settings::default();
+        settings.size = cosmic::iced::Size::new(w, h);
+        settings.min_size = Some(cosmic::iced::Size::new(WIN_MIN.0, WIN_MIN.1));
+        settings.decorations = false;
+        settings.transparent = true;
+        settings.exit_on_close_request = false;
+        settings.platform_specific.application_id =
+            <Self as cosmic::Application>::APP_ID.to_string();
+
+        let (id, opened) = window::open(settings);
+        self.core.set_main_window_id(Some(id));
+        self.win_w = w;
+        self.win_h = h;
+        eprintln!(
+            "[window] 托盘「显示主窗口」→ 重建主窗口 {id:?}（{w:.0}×{h:.0}）"
+        );
+
+        // Wayland 的 `focus_window` 是空实现，新窗口默认不抢焦点（COSMIC 防抢焦策略）。
+        // 走和托盘唤醒旧的同一套外部 activate；`activate()` 内部会等新 toplevel 注册。
+        win_activate::request_activate();
+
+        let title = self.update_title();
+        Task::batch([opened.discard(), title])
+    }
+
     /// 迷你模式：在屏幕右侧创建一个 layer-shell 面板，只画属性栏；主窗口最小化。
     /// layer 面板有自己的 surface，不占主窗口、不会拉伸主窗口内容。
     fn open_mini_layer(&mut self) -> Task<cosmic::Action<Message>> {
@@ -6146,6 +6227,10 @@ const FILTER_PANEL_KEY: &str = "panel";
 /// Windows 版结构：左右各 18px clientArea 边距 + 320px 详情栏；1488 宽窗口的左侧
 /// 主区 1132px，默认档 240px 卡片能排 4 列（带筛选栏时 3 列）。
 pub const WIN_DEFAULT: (f32, f32) = (1488.0, 900.0);
+
+/// 主窗口的最小尺寸（逻辑像素）。`main.rs` 的 `size_limits` 与「关窗后重开」
+/// 都从这里取，别再各写一份。
+pub const WIN_MIN: (f32, f32) = (900.0, 560.0);
 
 /// 详情栏里预览区的可用尺寸（Windows 版 320 宽侧栏：左右各 20px 内边距 ⇒ 280×260）。
 fn detail_preview_size(_content_w: f32, _card_w: f32) -> (f32, f32) {
