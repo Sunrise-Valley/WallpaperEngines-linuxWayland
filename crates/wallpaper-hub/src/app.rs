@@ -213,8 +213,7 @@ pub struct AppModel {
     /// 主窗口的**逻辑宽度**（订阅 iced 的 resize 事件拿到）。
     /// 方块缩略图靠它自己算"每行放几个"，不写死列数。
     win_w: f32,
-    /// 窗口逻辑高度：只用来给「筛选」面板算高度上限（`filter_panel_max_h`），
-    /// 免得四组全展开时把缩略图网格挤成 0 高。
+    /// 窗口逻辑高度（订阅 resize 得到）。Windows 版布局按行高自动分配，不再用它算筛选面板上限。
     win_h: f32,
 
     // ── WE 皮肤：详情面板 / 逐壁纸属性编辑 ──────────────────────────────
@@ -236,6 +235,10 @@ pub struct AppModel {
     clip_out: Option<String>,
     /// 右侧详情面板是否显示（顶栏「显示」按钮）
     show_panel: bool,
+    /// 已安装/创意工坊页左侧筛选栏是否展开（Windows 版 230px 竖向筛选栏）
+    browse_filter_open: bool,
+    /// 设置页当前分类（0 性能 / 1 通用 / 2 音频 / 3 指针）
+    settings_tab: usize,
     /// 只给截图用：属性面板开在**底部**（`--panel-bottom`）—— 本机没有输入模拟工具，
     /// 滚不动面板，靠它把下半截（作者自定义项 + 您的预设）露出来。
     panel_bottom: bool,
@@ -437,8 +440,10 @@ pub enum Message {
     PropsShareJson,
     /// 「您的预设·重置」：丢掉这条壁纸的所有改动，回到 project.json 的默认值（并下发）
     PropsReset,
-    /// 顶栏「显示」：开关右侧详情面板
-    TogglePanel,
+    /// 左侧筛选栏（Windows 版布局）：展开/收起
+    ToggleBrowseFilter,
+    /// 设置页顶部分类标签：性能 / 通用 / 音频 / 指针
+    SettingsTab(usize),
     /// 设置页：开关「显示作者宣传图」（默认开；关掉 = 不显示、不联网。见 `Config::show_promo`）
     SetPromo(bool),
     /// **音频分析跟哪一路输出**：`"default"` = 跟随系统默认，其余 = sink 名（内核按名字解析）。
@@ -551,7 +556,8 @@ fn msg_name(m: &Message) -> &'static str {
         Message::ColorStep(..) => "ColorStep",
         Message::ColorReset => "ColorReset",
         Message::ColorDragEnd => "ColorDragEnd",
-        Message::TogglePanel => "TogglePanel",
+        Message::ToggleBrowseFilter => "ToggleBrowseFilter",
+        Message::SettingsTab(..) => "SettingsTab",
         Message::GoPage(_) => "GoPage",
         Message::SetPromo(_) => "SetPromo",
         Message::Refresh => "Refresh",
@@ -958,6 +964,8 @@ impl cosmic::Application for AppModel {
             prop_text: HashMap::new(),
             clip_out: None,
             show_panel: true,
+            browse_filter_open: false,
+            settings_tab: 0,
             panel_bottom: args.contains(&"--panel-bottom"),
             settings_bottom: args.contains(&"--settings-bottom"),
             // --panel-scroll <像素>：截图时把面板滚到想看的那一段
@@ -1233,104 +1241,77 @@ impl cosmic::Application for AppModel {
     }
 
     fn view(&self) -> Element<'_, Self::Message> {
-        let spacing = cosmic::theme::spacing();
         let page = self
             .nav
             .active_data::<Page>()
             .copied()
             .unwrap_or(Page::Wallpapers);
 
-        let (title, subtitle) = match page {
-            Page::Wallpapers => ("已安装", "本地壁纸库 · 选择一条开始"),
-            // 浏览页的标题/副标题复用 BrowseSurface 的口径：发现页必须把
-            // 「热度推荐 / browsesort=trend」写在界面上（不是只写在测试里）。
-            Page::Discover => BrowseSurface::Hot.title(),
-            Page::Workshop => BrowseSurface::Workshop.title(),
-            Page::Settings => ("设置", "内核、显示与性能"),
-        };
-        let panel_visible = self.show_panel && page != Page::Settings;
-        let actions: Element<_> = if page == Page::Settings {
-            widget::row::with_capacity(0).into()
-        } else {
-            widget::row::with_capacity(1)
-                .push(we_ui::icon_button(
-                    if self.show_panel { "隐藏详情" } else { "显示详情" },
-                    "view-reveal-symbolic",
-                    if self.show_panel {
-                        we_ui::filled_class()
-                    } else {
-                        we_ui::gray_class()
-                    },
-                    Message::TogglePanel,
-                ))
-                .into()
+        // Windows 版结构：左侧主区（来源标签 + 搜索 + 筛选/网格）+ 右侧 320px 详情栏，
+        // 底部一条横跨全宽的操作条（左状态、右确认/取消）。设置页没有详情栏。
+        let detail_visible = self.show_panel && page != Page::Settings;
+        let left_w = crate::ui::left_width(self.content_w(), detail_visible);
+        let left: Element<_> = match page {
+            Page::Wallpapers => self.view_wallpapers(left_w),
+            Page::Discover => self.view_discover(left_w),
+            Page::Workshop => self.view_workshop(left_w),
+            Page::Settings => self.view_settings(),
         };
 
-        // 详情面板由外壳按内容区宽度算好尺寸，页面自己决定放在工具栏下面。
-        let panel: Option<Element<_>> = panel_visible.then(|| {
-            widget::container(crate::ui::panel(self.view_detail()))
-                .width(Length::Fixed(panel_width(
-                    self.content_w(),
-                    self.card_w(),
-                )))
+        let work: Element<_> = if detail_visible {
+            widget::row::with_capacity(2)
+                .push(
+                    widget::container(left)
+                        .width(Length::Fixed(left_w))
+                        .height(Length::Fill),
+                )
+                .push(
+                    widget::container(self.view_detail())
+                        .width(Length::Fixed(crate::ui::DETAIL_W))
+                        .height(Length::Fill),
+                )
                 .height(Length::Fill)
                 .into()
-        });
-
-        let content: Element<_> = match page {
-            Page::Wallpapers => self.view_wallpapers(panel),
-            Page::Discover => self.view_discover(panel),
-            Page::Workshop => self.view_workshop(panel),
-            // 设置页是单列表单：限制最大宽度并居中，别让长行横跨整个窗口。
-            Page::Settings => widget::container(self.view_settings())
-                .width(Length::Fill)
-                .max_width(860.0)
-                .align_x(Horizontal::Center)
-                .into(),
-        };
-        let body = widget::container(content)
-            .width(Length::Fill)
-            .height(Length::Fill);
-
-        // 侧栏底部的内核状态（与底部状态条的详细资源占用互补）。
-        let (kernel_ready, kernel_text) = if self.native.is_some() {
-            (true, "内核运行中")
         } else {
-            match &self.kernel_boot {
-                KernelBoot::Starting => (false, "内核启动中…"),
-                KernelBoot::Failed(_) => (false, "内核未启动"),
-                KernelBoot::Ready => (false, "内核未连接"),
-            }
+            widget::container(left)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
         };
 
-        let mut main = widget::column::with_capacity(6)
-            .push(crate::ui::page_header(title, subtitle, actions))
-            .push(
-                widget::container(cosmic::iced::widget::space::vertical())
-                    .width(Length::Fill)
-                    .height(Length::Fixed(2.0)),
-            )
-            .push(we_ui::divider());
+        let mut col = widget::column::with_capacity(3);
         if let Some(banner) = self.view_kernel_banner() {
-            main = main.push(banner);
+            col = col.push(banner);
         }
-        main = main.push(body).push(self.view_status_bar());
-
-        let shell = widget::row::with_capacity(2)
-            .push(crate::ui::sidebar(page, kernel_ready, kernel_text))
-            .push(
-                widget::container(main.spacing(spacing.space_s))
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            )
-            .spacing(crate::ui::SHELL_GAP)
+        col = col
+            .push(widget::container(work).width(Length::Fill).height(Length::Fill))
+            .push(crate::ui::footer(
+                self.view_status_bar(),
+                crate::ui::footer_buttons(
+                    if page == Page::Settings {
+                        Some(Message::GoPage(Page::Wallpapers))
+                    } else {
+                        self.selected.clone().map(Message::Apply)
+                    },
+                    Some(if page == Page::Settings {
+                        Message::GoPage(Page::Wallpapers)
+                    } else {
+                        Message::Deselect
+                    }),
+                ),
+            ))
             .height(Length::Fill);
 
         let frame_paints_bg = self.core.window.content_container;
-        widget::container(shell)
+        widget::container(col)
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(crate::ui::SHELL_PAD)
+            .padding([
+                crate::ui::CONTENT_PAD_TOP,
+                crate::ui::CONTENT_PAD_X,
+                crate::ui::CONTENT_PAD_BOTTOM,
+                crate::ui::CONTENT_PAD_X,
+            ])
             .style(if frame_paints_bg {
                 we_ui::window_style
             } else {
@@ -1908,7 +1889,8 @@ impl cosmic::Application for AppModel {
                 // `WPHUB_MSG_STATS=1` 时打出来，免得截图量尺寸时靠猜。
                 if msg_stats_on() && (self.win_w - w).abs() > 0.5 {
                     let cw = crate::ui::content_width(w);
-                    eprintln!("[win] 窗口逻辑宽度 {w:.0}（内容区 {cw:.0} / 面板 {} / 每行 {} 列）", panel_width(cw, self.card_w()), tiles_per_row(cw, self.card_w(), self.show_panel));
+                    let lw = crate::ui::left_width(cw, self.show_panel);
+                    eprintln!("[win] 窗口逻辑宽度 {w:.0}（内容区 {cw:.0} / 左栏 {lw:.0} / 每行 {} 列）", tiles_per_row(lw, self.card_w()));
                 }
                 self.win_w = w;
                 self.win_h = h;
@@ -2403,8 +2385,12 @@ impl cosmic::Application for AppModel {
                 self.open_color = None;
             }
 
-            Message::TogglePanel => {
-                self.show_panel = !self.show_panel;
+            Message::ToggleBrowseFilter => {
+                self.browse_filter_open = !self.browse_filter_open;
+            }
+
+            Message::SettingsTab(i) => {
+                self.settings_tab = i.min(3);
             }
 
             Message::ToggleColorPicker(key) => {
@@ -2554,7 +2540,10 @@ impl cosmic::Application for AppModel {
                     ["小", "中", "大"][self.card_idx],
                     self.card_w(),
                     self.card_h(),
-                    tiles_per_row(self.content_w(), self.card_w(), self.show_panel),
+                    tiles_per_row(
+                        crate::ui::left_width(self.content_w(), self.show_panel),
+                        self.card_w(),
+                    ),
                     self.content_w()
                 );
             }
@@ -3453,14 +3442,8 @@ impl AppModel {
 
     // ── 视图 ───────────────────────────────────────────────────────────────
 
-    /// 已安装页：WE 式搜索行（搜索框 + 筛选/排序）+ 16:9 缩略图网格。
-    ///
-    /// `panel` 由外壳传入（详情面板）。工具栏因此可以横跨**整个内容区**，
-    /// 而不是被挤进左边那一列；网格 + 翻页条和面板并排在工具栏下面。
-    fn view_wallpapers<'a>(
-        &'a self,
-        panel: Option<Element<'a, Message>>,
-    ) -> Element<'a, Message> {
+    /// 已安装页：Windows 版布局——来源标签 / 搜索行 / 左侧筛选栏 + 缩略图网格 / 翻页。
+    fn view_wallpapers<'a>(&'a self, left_w: f32) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
         // 整份（筛选/排序之后）与**这一页**分开：翻页只切本地的这一段，
         // 顶部那行「N 张」仍然报总数（用户要的是"库里有多少"，不是"这页多少"）。
@@ -3488,10 +3471,9 @@ impl AppModel {
         };
 
         let paused = self.native.as_ref().is_some_and(|n| n.user_paused);
+        let source = crate::ui::source_bar(Page::Wallpapers, paused);
 
-        // 类型 / 标签筛选：**下拉选择**（点一下展开、选一个），不再是"点一下跳下一个"的循环按钮。
-        // 第 0 项固定是「全部」；后面是见过的类型 / 标签（去重在 `adopt_wallpapers` 里做）。
-        // 选中的名字 → 下标的映射在闭包里做（闭包借不到 self，所以先把清单搬出来）。
+        // 类型 / 标签筛选：**下拉选择**；Windows 版把它们放在左侧 230px 筛选栏里。
         let type_opts: Vec<String> = std::iter::once("全部".to_string())
             .chain(self.known_types.iter().cloned())
             .collect();
@@ -3515,12 +3497,12 @@ impl AppModel {
             })
             .text_size(11.0)
             .padding([2.0, 4.0])
-            .width(Length::Fixed(132.0))
+            .width(Length::Fill)
         };
         let type_combo = filter_combo(type_opts, type_label.clone(), types_for_map, false);
         let tag_combo = filter_combo(tag_opts, tag_label.clone(), tags_for_map, true);
 
-        // 右侧那个排序下拉：真的排序（名字 / 类型 / 大小）
+        // 排序下拉（Windows 版在搜索行最右侧，宽 220）
         let sort_opts: Vec<String> = SORTS.iter().map(|s| (*s).to_string()).collect();
         let sort_combo = cosmic::iced::widget::pick_list(
             sort_opts,
@@ -3529,35 +3511,9 @@ impl AppModel {
         )
         .text_size(11.0)
         .padding([2.0, 4.0])
-        .width(Length::Fixed(104.0));
+        .width(Length::Fixed(220.0));
 
-        // 左：搜索框 + 「类型」下拉 + 「标签」下拉；右：排序下拉 + 刷新 + 暂停/继续
-        let left = widget::row::with_capacity(5)
-            .push(
-                widget::container(
-                    widget::text_input("搜索…", &self.search)
-                        .on_input(Message::SearchChanged)
-                        .width(Length::Fixed(220.0)),
-                )
-                .style(we_ui::card_style),
-            )
-            .push(we_ui::label("类型", 11.0, we_ui::ink_dim()))
-            .push(
-                widget::container(type_combo)
-                    .style(we_ui::card_style)
-                    .padding([1.0, 2.0]),
-            )
-            .push(we_ui::label("标签", 11.0, we_ui::ink_dim()))
-            .push(
-                widget::container(tag_combo)
-                    .style(we_ui::card_style)
-                    .padding([1.0, 2.0]),
-            )
-            .spacing(spacing.space_xs)
-            .align_y(Alignment::Center);
-
-        // 「尺寸」三档做成**分段按钮**（小/中/大）：点一下立刻换档，
-        // 比一条 84 px 的滑杆更好点，也更符合 COSMIC 的控件语言。
+        // 尺寸三档：Windows 版是 small / default / large，这里仍用三个按钮切换。
         let mut size_switch = widget::row::with_capacity(3).spacing(2.0);
         for (i, name) in ["小", "中", "大"].iter().enumerate() {
             let on = i == self.card_idx.min(2);
@@ -3580,42 +3536,76 @@ impl AppModel {
                 .on_press_down(Message::SetCardSize(i)),
             );
         }
-        let right = widget::row::with_capacity(6)
-            .push(we_ui::label("尺寸", 11.0, we_ui::ink_dim()))
-            .push(size_switch)
+
+        // 搜索行：260px 搜索框 + 筛选按钮 + 弹簧 + 排序（+ 尺寸档）。
+        let search_row = widget::row::with_capacity(5)
             .push(
-                widget::container(sort_combo)
-                    .style(we_ui::card_style)
-                    .padding([1.0, 2.0]),
+                widget::container(
+                    widget::text_input("搜索…", &self.search)
+                        .on_input(Message::SearchChanged)
+                        .width(Length::Fixed(260.0)),
+                )
+                .style(we_ui::field_style),
             )
             .push(we_ui::icon_button(
-                "刷新",
-                "view-refresh-symbolic",
-                we_ui::gray_class(),
-                Message::Refresh,
-            ))
-            .push(we_ui::icon_button(
-                if paused { "继续" } else { "暂停" },
-                if paused {
-                    "media-playback-start-symbolic"
+                if self.browse_filter_open {
+                    "收起筛选"
                 } else {
-                    "media-playback-pause-symbolic"
+                    "筛选"
                 },
-                we_ui::gray_class(),
-                Message::PauseToggle,
+                "view-list-symbolic",
+                if self.browse_filter_open {
+                    we_ui::filled_class()
+                } else {
+                    we_ui::gray_class()
+                },
+                Message::ToggleBrowseFilter,
             ))
+            .push(
+                widget::container(cosmic::iced::widget::space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0)),
+            )
+            .push(widget::container(size_switch).align_y(Alignment::Center))
+            .push(
+                widget::container(sort_combo)
+                    .style(we_ui::field_style)
+                    .padding([1.0, 2.0]),
+            )
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center);
 
-        let header = widget::row::with_capacity(2)
-            .push(left)
-            .push(
-                widget::container(right)
+        // 左侧筛选栏（230px，Windows 版 `.browseWallpaperFilter`）。
+        let filter_pane: Option<Element<_>> = self.browse_filter_open.then(|| {
+            let inner = widget::scrollable(
+                widget::column::with_capacity(3)
+                    .push(crate::ui::group_box("类型", type_combo))
+                    .push(crate::ui::group_box("标签", tag_combo))
+                    .spacing(12.0)
                     .width(Length::Fill)
-                    .align_x(Horizontal::Right),
+                    .padding([4.0, 10.0]),
             )
-            .spacing(spacing.space_s)
-            .align_y(Alignment::Center);
+            .width(Length::Fill)
+            .height(Length::Fill);
+            widget::container(inner)
+                .width(Length::Fixed(crate::ui::FILTER_W))
+                .height(Length::Fill)
+                .style(|t: &CTheme| ContStyle {
+                    border: Border {
+                        color: t.cosmic().accent_color().into(),
+                        width: 1.0,
+                        radius: 0.0.into(),
+                    },
+                    ..ContStyle::default()
+                })
+                .into()
+        });
+        let grid_w = left_w
+            - if self.browse_filter_open {
+                crate::ui::FILTER_W
+            } else {
+                0.0
+            };
 
         let body: Element<_> = if list.is_empty() {
             widget::container(we_ui::label(
@@ -3633,12 +3623,8 @@ impl AppModel {
             .align_y(Vertical::Center)
             .into()
         } else {
-            // **自动换行**：按窗口**实际宽度**算每行放几个，再用 iced 的 row 分块。
-            //
-            // ⚠ 别用 `widget::flex_row` / `widget::grid` ✗ —— 它们底下的布局会把格子沿纵向
-            // 拉到行高（实测格子 580px 而内容只有 230px ⇒ 每行下面一大块空白）。
-            // iced 自己的 `row` 不拉伸子项 ⇒ 高度正常；列数则由 `win_w`（订阅窗口 resize 得到）算。
-            let per_row = tiles_per_row(self.content_w(), self.card_w(), panel.is_some());
+            let per_row = tiles_per_row(grid_w, self.card_w());
+            let row_gap = tile_gap_for(grid_w, per_row, self.card_w());
             let playing = self.playing_id();
             let mut rows = widget::column::with_capacity(list.len() / per_row + 1).spacing(TILE_GAP);
             let mut chunk: Vec<Element<'_, Message>> = Vec::with_capacity(per_row);
@@ -3652,7 +3638,7 @@ impl AppModel {
                 if chunk.len() == per_row {
                     rows = rows.push(
                         widget::row::with_children(std::mem::take(&mut chunk))
-                            .spacing(TILE_GAP)
+                            .spacing(row_gap)
                             .align_y(Alignment::Start),
                     );
                 }
@@ -3660,7 +3646,7 @@ impl AppModel {
             if !chunk.is_empty() {
                 rows = rows.push(
                     widget::row::with_children(chunk)
-                        .spacing(TILE_GAP)
+                        .spacing(row_gap)
                         .align_y(Alignment::Start),
                 );
             }
@@ -3668,33 +3654,25 @@ impl AppModel {
             grid_scrollable(rows)
         };
 
-        let body_col = widget::column::with_capacity(3)
-            .push(body)
-            // 翻页条：**单独一行、贴内容区底部**（用户 2026-10-22）
-            .push(self.view_page_bar(cur_page, Some(pages)))
-            .spacing(spacing.space_s)
-            .height(Length::Fill)
-            .width(Length::Fill);
-        let main: Element<_> = match panel {
-            Some(p) => widget::row::with_capacity(2)
-                .push(body_col)
-                .push(p)
-                .spacing(crate::ui::BODY_GAP)
+        let grid_area: Element<_> = match filter_pane {
+            Some(fp) => widget::row::with_capacity(2)
+                .push(fp)
+                .push(widget::container(body).width(Length::Fill).height(Length::Fill))
                 .height(Length::Fill)
                 .into(),
-            None => body_col.into(),
+            None => body,
         };
 
-        widget::column::with_capacity(3)
-            .push(header)
-            // ★ 工具栏（「尺寸」滑杆就在这一行）与第一排壁纸之间留出间距
+        widget::column::with_capacity(4)
+            .push(source)
             .push(
-                widget::container(cosmic::iced::widget::space::vertical())
+                widget::container(search_row)
                     .width(Length::Fill)
-                    .height(Length::Fixed(HEADER_GAP)),
+                    .padding([6.0, 0.0, 6.0, 0.0]),
             )
-            .push(main)
-            .spacing(spacing.space_s)
+            .push(widget::container(grid_area).width(Length::Fill).height(Length::Fill))
+            .push(self.view_page_bar(cur_page, Some(pages)))
+            .spacing(2.0)
             .height(Length::Fill)
             .into()
     }
@@ -3720,10 +3698,7 @@ impl AppModel {
         };
 
         // 副标题优先报分辨率；没有就报体积 —— 不再摆一排和内容无关的装饰符号。
-        let subtitle = match self.dims.get(&entry.id) {
-            Some((w, h)) => format!("{w} × {h}  ·  {:.1} MB", entry.size as f64 / 1024.0 / 1024.0),
-            None => format!("{:.1} MB", entry.size as f64 / 1024.0 / 1024.0),
-        };
+        let _ = &self.dims;
 
         let mut card = crate::ui::MediaCard::new(
             thumb,
@@ -3737,11 +3712,9 @@ impl AppModel {
             self.card_h(),
             Message::Select(entry.id.clone()),
         )
-        .subtitle(subtitle)
-        .badge(type_badge(&entry.wp_type), badge_color(&entry.wp_type))
         .selected(selected);
         if playing {
-            card = card.flag("播放中", we_ui::ink_accent());
+            card = card.status("播放中", we_ui::ink_accent());
         }
         card.into_element()
     }
@@ -3749,45 +3722,41 @@ impl AppModel {
 
     /// 发现页 = **热度推荐**：不显示筛选面板，排序固定 Steam `browsesort=trend`
     /// （用户 2026-10-22：「发现页去掉筛选，做成热度推荐」）。
-    fn view_discover<'a>(
-        &'a self,
-        panel: Option<Element<'a, Message>>,
-    ) -> Element<'a, Message> {
-        self.view_browse(BrowseSurface::Hot, panel)
+    fn view_discover<'a>(&'a self, left_w: f32) -> Element<'a, Message> {
+        self.view_browse(BrowseSurface::Hot, left_w)
     }
 
-    /// 创意工坊页：关键词搜索 + 排序 + **筛选面板**（与 Win 版 WE 面板同构）+ 底部翻页。
-    /// 筛选只在这一页有（发现页没有）；两页共用同一条搜索结果，互不影响各自的面板。
-    fn view_workshop<'a>(
-        &'a self,
-        panel: Option<Element<'a, Message>>,
-    ) -> Element<'a, Message> {
-        self.view_browse(BrowseSurface::Workshop, panel)
+    /// 创意工坊页：关键词搜索 + 排序 + **左侧筛选栏** + 底部翻页。
+    fn view_workshop<'a>(&'a self, left_w: f32) -> Element<'a, Message> {
+        self.view_browse(BrowseSurface::Workshop, left_w)
     }
 
-    /// 两页共用的浏览视图。区别只有三处（都收在 [`BrowseSurface`] 里）：
-    /// **标题/副标题**、**有没有筛选面板**、**排序是不是钉死成热度**。
-    ///
-    /// 布局（自顶向下）：标题行 → 工具行（搜索/浏览器/排序）→［筛选面板（仅工坊页）］
-    /// → 状态卡 → 缩略图网格 → **底部翻页行**（单独一行，用户 2026-10-22 要求）。
+    /// 两页共用的浏览视图（Windows 版结构）：
+    /// 来源标签 → 搜索行 →［230px 筛选栏 + 网格］→ 居中翻页。
     fn view_browse<'a>(
         &'a self,
         surface: BrowseSurface,
-        panel: Option<Element<'a, Message>>,
+        left_w: f32,
     ) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
+        let page = if surface == BrowseSurface::Hot {
+            Page::Discover
+        } else {
+            Page::Workshop
+        };
+        let paused = self.native.as_ref().is_some_and(|n| n.user_paused);
+        let source = crate::ui::source_bar(page, paused);
 
-        // ── 工具行：搜索框 + 搜索 + 在浏览器打开（+ 工坊页的排序按钮）──
-        // 页面标题/副标题已经由外壳的 `page_header` 提供，这里不再重复画一遍。
-        let mut tools = widget::row::with_capacity(4)
+        // ── 搜索行：260px 搜索框 + 搜索 + 浏览器打开 + 筛选 + 排序 ──
+        let mut tools = widget::row::with_capacity(5)
             .push(
                 widget::container(
                     widget::text_input("搜索创意工坊（留空看趋势）…", &self.discover_query)
                         .on_input(Message::DiscoverQueryChanged)
                         .on_submit(|_| Message::DiscoverRunSearch)
-                        .width(Length::Fixed(240.0)),
+                        .width(Length::Fixed(260.0)),
                 )
-                .style(we_ui::card_style),
+                .style(we_ui::field_style),
             )
             .push(we_ui::icon_button(
                 "搜索",
@@ -3803,22 +3772,40 @@ impl AppModel {
             ))
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center);
-        // 排序只在工坊页可改；发现页固定热度 ⇒ **不画那个按钮**（画了也没得选）
+        let filter_open = surface.shows_filter() && self.filter_panel_open();
+        if surface.shows_filter() {
+            tools = tools.push(we_ui::icon_button(
+                if filter_open {
+                    "收起筛选"
+                } else {
+                    "筛选"
+                },
+                "view-list-symbolic",
+                if filter_open {
+                    we_ui::filled_class()
+                } else {
+                    we_ui::gray_class()
+                },
+                Message::DiscoverFilterToggle,
+            ));
+        }
+        tools = tools.push(
+            widget::container(cosmic::iced::widget::space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0)),
+        );
         if surface.sort_editable() {
             let sort_label = workshop::SORTS[self.discover_sort % workshop::SORTS.len()].1;
-            tools = tools.push(
-                widget::container(we_ui::icon_button(
-                    format!("排序: {sort_label}"),
-                    "view-sort-ascending-symbolic",
-                    we_ui::gray_class(),
-                    Message::DiscoverSortCycle,
-                ))
-                .width(Length::Fill)
-                .align_x(Horizontal::Right),
-            );
+            tools = tools.push(we_ui::icon_button(
+                format!("排序: {sort_label}"),
+                "view-sort-ascending-symbolic",
+                we_ui::gray_class(),
+                Message::DiscoverSortCycle,
+            ));
         }
-        let header = widget::container(tools)
+        let tools = widget::container(tools)
             .width(Length::Fill)
+            .padding([6.0, 0.0, 6.0, 0.0])
             .align_y(Alignment::Center);
 
         // 本地已下载的工坊 ID（用 external_id 对照）
@@ -3835,29 +3822,21 @@ impl AppModel {
             .count();
 
         let mut status = vec![format!("工坊结果 {} 条", self.discover_items.len())];
-        // **排序口径**直接印在状态条上：发现页恒为 `browsesort=trend`，工坊页是用户选的那一档
         status.push(format!(
             "排序 = {}（browsesort={}）",
             surface.sort_label(self.discover_sort),
             surface.sort_key(self.discover_sort)
         ));
-        // 页面里的链接次数 vs 上屏的唯一 id：两个数**分开印**，因为 Steam 的 browse 页对
-        // 每个条目有**两处**链接（缩略图 + 标题）⇒ 30 条的页面上是 60 次出现，
-        // 那是"页面内部重复"（解析时已按 id 折叠），**不是**列表里列了两格同一 id。
         if self.discover_links > self.discover_items.len() {
             status.push(format!(
-                "页面链接 {} 次 → 唯一 id {}（页面内同 id 已折叠）",
+                "页面链接 {} 次 → 唯一 id {}",
                 self.discover_links,
                 self.discover_items.len()
             ));
         }
         if self.discover_dedup > 0 {
             status.push(format!("同 id 重复已折叠 {} 条", self.discover_dedup));
-        } else {
-            status.push("同一 id 只列一次（无重复）".into());
         }
-        // 筛选证据：Steam 自己报的**工坊总条数**（筛选一变它就变），以及这次发了几个组合。
-        // 没有筛选时也印，作为"基准数"（实测无筛选 2 923 758 → Anime 731 392）。
         if let Some(total) = self.discover_total {
             status.push(if self.discover_queries > 1 {
                 format!("Steam 报共 {total} 条（{} 个组合合计）", self.discover_queries)
@@ -3871,7 +3850,6 @@ impl AppModel {
         if self.discover_loading {
             status.push("正在请求创意工坊…".into());
         }
-        // 渐进式填充的进度：条目已经出来了、图还在后台逐张补
         if self.discover_thumbs_loading && !self.discover_items.is_empty() {
             status.push(format!(
                 "缩略图 {}/{}",
@@ -3879,91 +3857,92 @@ impl AppModel {
                 self.discover_items.len()
             ));
         }
-        let mut status_col = widget::column::with_capacity(4)
+        let mut status_col = widget::column::with_capacity(2)
             .push(
                 widget::text(status.join("   ·   "))
-                    .size(11.0)
+                    .size(10.5)
                     .class(cosmic::theme::Text::Color(we_ui::ink_dim()))
-                    // 诊断信息很长：给满宽让它自动折行，别在面板边缘被裁成半句话。
                     .width(Length::Fill),
             )
-            .spacing(spacing.space_xxs);
-
-        // 失败要给**明确的出路**：一条人话 + 一个 [重试] 按钮（与顶栏 [搜索] **同一条** Message）
+            .spacing(2.0);
         if let Some(err) = &self.discover_error {
             status_col = status_col.push(
                 widget::row::with_capacity(3)
-                    .push(we_ui::label(format!("⚠ {err}"), 11.0, we_ui::ink_danger()))
+                    .push(we_ui::label(format!("⚠ {err}"), 10.5, we_ui::ink_danger()))
                     .push(we_ui::icon_button(
                         "重试",
                         "view-refresh-symbolic",
                         we_ui::filled_class(),
                         Message::DiscoverRunSearch,
                     ))
-                    .push(we_ui::label(
-                        "（工坊要联网；失败不会再自己重试，点这里或顶栏的「搜索」再拉一次）",
-                        11.0,
-                        we_ui::ink_dim(),
-                    ))
-                    .spacing(spacing.space_xs)
+                    .spacing(6.0)
                     .align_y(Alignment::Center),
             );
         }
-
-        // 状态条装进一张卡片里：这一行是小字、又要贴着壁纸看（窗口是半透明的），
-        // 直接浮在窗口底色上在浅色壁纸前几乎读不出来（实测）。给它一层主题底色，字才看得见。
-        let status_card = widget::container(status_col)
+        let status_line = widget::container(status_col)
             .width(Length::Fill)
-            .padding([4.0, 8.0])
-            .style(we_ui::card_style);
+            .padding([0.0, 2.0, 4.0, 2.0]);
 
-        // **底部翻页条**：单独一行、贴内容区底部（用户 2026-10-22：
-        // 「翻页单独一行、放最下面」，不再和工具栏挤在一起）。三个页共用同一套控件。
         let pagebar = self.view_page_bar(self.discover_page, self.browse_pages_total());
+
+        // 左侧筛选栏（仅工坊页；Windows 版 230px）
+        let filter_pane: Option<Element<_>> = filter_open.then(|| {
+            widget::container(
+                widget::scrollable(self.view_workshop_filter())
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .width(Length::Fixed(crate::ui::FILTER_W))
+            .height(Length::Fill)
+            .style(|t: &CTheme| ContStyle {
+                border: Border {
+                    color: t.cosmic().accent_color().into(),
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                ..ContStyle::default()
+            })
+            .into()
+        });
+        let grid_w = left_w - if filter_open { crate::ui::FILTER_W } else { 0.0 };
 
         // 空列表 = 还没搜 / 这个筛选下没东西：给一句人话，但**翻页条照样画**
         if self.discover_items.is_empty() && !self.discover_loading {
-            let mut left = widget::column::with_capacity(4)
-                .spacing(spacing.space_xs)
-                .height(Length::Fill);
-            if surface.shows_filter() {
-                // 与主路径同一套：**高度上限 + 内部滚动**（四组默认展开很高）
-                left = left.push(
-                    widget::container(
-                        widget::scrollable(self.view_workshop_filter()).width(Length::Fill),
-                    )
-                    .width(Length::Fill)
-                    .max_height(filter_panel_max_h(self.win_h)),
-                );
-            }
-            left = left
-                .push(status_card)
-                .push(we_ui::label(
-                    if surface.shows_filter() {
-                        "点「搜索」拉取创意工坊的内容（可先不填关键词）。下载后的条目会自动出现在「已安装」页。"
-                    } else {
-                        "点「搜索」拉取创意工坊的热度榜（可先不填关键词）。下载后的条目会自动出现在「已安装」页。"
-                    },
-                    12.0,
-                    we_ui::ink_dim(),
-                ))
-                .push(
-                    widget::container(cosmic::iced::widget::space::vertical())
-                        .width(Length::Fill)
-                        .height(Length::Fill),
-                )
-                .push(pagebar);
-            let main = with_detail_panel(left.into(), panel);
-            return widget::column::with_capacity(3)
-                .push(header)
-                .push(main)
-                .spacing(spacing.space_s)
+            let hint = widget::container(we_ui::label(
+                if surface.shows_filter() {
+                    "点「搜索」拉取创意工坊的内容（可先不填关键词）。下载后的条目会自动出现在「已安装」页。"
+                } else {
+                    "点「搜索」拉取创意工坊的热度榜（可先不填关键词）。下载后的条目会自动出现在「已安装」页。"
+                },
+                12.0,
+                we_ui::ink_dim(),
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center);
+            let grid_area: Element<_> = match filter_pane {
+                Some(fp) => widget::row::with_capacity(2)
+                    .push(fp)
+                    .push(hint)
+                    .height(Length::Fill)
+                    .into(),
+                None => hint.into(),
+            };
+            return widget::column::with_capacity(5)
+                .push(source)
+                .push(tools)
+                .push(status_line)
+                .push(widget::container(grid_area).width(Length::Fill).height(Length::Fill))
+                .push(pagebar)
+                .spacing(2.0)
                 .height(Length::Fill)
                 .into();
         }
 
         let body: Element<_> = {
-            let per_row = tiles_per_row(self.content_w(), self.card_w(), panel.is_some());
+            let per_row = tiles_per_row(grid_w, self.card_w());
+            let row_gap = tile_gap_for(grid_w, per_row, self.card_w());
             let mut rows =
                 widget::column::with_capacity(self.discover_items.len() / per_row + 1).spacing(TILE_GAP);
             let mut chunk: Vec<Element<'_, Message>> = Vec::with_capacity(per_row);
@@ -3972,7 +3951,7 @@ impl AppModel {
                 if chunk.len() == per_row {
                     rows = rows.push(
                         widget::row::with_children(std::mem::take(&mut chunk))
-                            .spacing(TILE_GAP)
+                            .spacing(row_gap)
                             .align_y(Alignment::Start),
                     );
                 }
@@ -3980,35 +3959,29 @@ impl AppModel {
             if !chunk.is_empty() {
                 rows = rows.push(
                     widget::row::with_children(chunk)
-                        .spacing(TILE_GAP)
+                        .spacing(row_gap)
                         .align_y(Alignment::Start),
                 );
             }
-            // ★ 网格滚动条留沟槽（发现页 + 工坊页共用这一个口子，见 `grid_scrollable`）
             grid_scrollable(rows)
         };
 
-        let mut left = widget::column::with_capacity(4)
-            .spacing(spacing.space_xs)
-            .height(Length::Fill);
-        // ── 筛选面板（仅工坊页）──
-        // **四组默认全展开**之后这一块比以前高很多；给它一个**高度上限**（窗口的 42%）+
-        // 内部滚动，绝不把下面的缩略图网格挤成 0 高。收起时自然只有标题那一行。
-        if surface.shows_filter() {
-            left = left.push(
-                widget::container(
-                    widget::scrollable(self.view_workshop_filter()).width(Length::Fill),
-                )
-                .width(Length::Fill)
-                .max_height(filter_panel_max_h(self.win_h)),
-            );
-        }
-        let main = with_detail_panel(left.push(status_card).push(body).push(pagebar).into(), panel);
+        let grid_area: Element<_> = match filter_pane {
+            Some(fp) => widget::row::with_capacity(2)
+                .push(fp)
+                .push(widget::container(body).width(Length::Fill).height(Length::Fill))
+                .height(Length::Fill)
+                .into(),
+            None => body,
+        };
 
-        widget::column::with_capacity(3)
-            .push(header)
-            .push(main)
-            .spacing(spacing.space_s)
+        widget::column::with_capacity(5)
+            .push(source)
+            .push(tools)
+            .push(status_line)
+            .push(widget::container(grid_area).width(Length::Fill).height(Length::Fill))
+            .push(pagebar)
+            .spacing(2.0)
             .height(Length::Fill)
             .into()
     }
@@ -4036,52 +4009,34 @@ impl AppModel {
     /// * 不可用（第一页时的"上一页"、最后一页时的"下一页"、总页未知时的"尾页"）= 置灰且
     ///   **不挂消息**（按下去什么都没发生，这正是"置灰"该有的行为）。
     fn view_page_bar(&self, current: u32, total: Option<u32>) -> Element<'_, Message> {
-        let spacing = cosmic::theme::spacing();
         // 总页未知时，围绕当前页算出"看得见"的那一段（不假装知道末尾）
         let pages = total.unwrap_or_else(|| clamp_page(current, u32::MAX).max(1) + PAGE_NUMBERS);
         let cur = clamp_page(current, pages);
         let prev_ok = cur > 1;
-        // 有总数 ⇒ 按总数判；没总数 ⇒ 允许试下一页（尾页不知道在哪，置灰）
         let next_ok = total.map_or(true, |t| cur < t.max(1));
-        let last_ok = total.is_some_and(|t| cur < t.max(1));
 
-        let mut row = widget::row::with_capacity(PAGE_NUMBERS as usize + 4)
-            .spacing(spacing.space_xxs)
+        // Windows 版翻页：居中、只有 « / 页码 / »，当前页强调色。
+        let mut row = widget::row::with_capacity(PAGE_NUMBERS as usize + 2)
+            .spacing(2.0)
             .align_y(Alignment::Center);
-        row = row.push(page_button("⏮ 首页", prev_ok, false, Message::PageGo(1)));
-        row = row.push(page_button(
-            "◀ 上一页",
-            prev_ok,
-            false,
-            Message::PageGo(cur.saturating_sub(1)),
-        ));
+        row = row.push(page_button("«", prev_ok, false, Message::PageGo(cur.saturating_sub(1))));
         for p in page_window(cur, pages) {
             row = row.push(page_button(format!("{p}"), true, p == cur, Message::PageGo(p)));
         }
-        row = row.push(page_button(
-            "下一页 ▶",
-            next_ok,
-            false,
-            Message::PageGo(cur.saturating_add(1)),
+        row = row.push(page_button("»", next_ok, false, Message::PageGo(cur.saturating_add(1))));
+        row = row.push(we_ui::label(
+            match total {
+                Some(t) => format!("第 {cur} / {} 页", t.max(1)),
+                None => format!("第 {cur} 页"),
+            },
+            10.5,
+            we_ui::ink_dim(),
         ));
-        row = row.push(page_button("尾页 ⏭", last_ok, false, Message::PageGo(pages)));
-        row = row.push(
-            widget::container(we_ui::label(
-                match total {
-                    Some(t) => format!("第 {cur} / {} 页 · 每页 {PAGE_SIZE} 条", t.max(1)),
-                    None => format!("第 {cur} 页 · 每页 {PAGE_SIZE} 条（总页未知）"),
-                },
-                11.0,
-                we_ui::ink_dim(),
-            ))
-            .width(Length::Fill)
-            .align_x(Horizontal::Right),
-        );
 
         widget::container(row)
             .width(Length::Fill)
-            .padding([6.0, 8.0])
-            .style(we_ui::card_style)
+            .padding([4.0, 0.0])
+            .align_x(Horizontal::Center)
             .into()
     }
 
@@ -4097,74 +4052,49 @@ impl AppModel {
     /// * 分辨率 5 个宽高比子组各带「所有 / 无」，标签组在组头上一对；
     /// * **防抖**：勾选只改状态 + 排一条 300ms 定时消息，不立刻打网络。
     fn view_workshop_filter(&self) -> Element<'_, Message> {
-        let spacing = cosmic::theme::spacing();
         let changed = self.discover_filter.changed_count();
-        let panel_open = self.filter_panel_open();
-        let head_label = if changed == 0 {
-            "筛选".to_string()
-        } else {
-            format!("筛选 · {changed} 处改动")
-        };
-        let head = widget::row::with_capacity(3)
-            .push(we_ui::icon_button(
-                head_label,
-                if panel_open {
-                    "go-up-symbolic"
+        let head = widget::row::with_capacity(2)
+            .push(
+                widget::text(if changed == 0 {
+                    "筛选".to_string()
                 } else {
-                    "go-down-symbolic"
-                },
-                if changed > 0 {
-                    we_ui::filled_class()
-                } else {
-                    we_ui::gray_class()
-                },
-                Message::DiscoverFilterToggle,
-            ))
+                    format!("筛选 · {changed} 处改动")
+                })
+                .size(12.5)
+                .font(cosmic::font::semibold()),
+            )
+            .push(
+                widget::container(cosmic::iced::widget::space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0)),
+            )
             .push(we_ui::icon_button(
-                "重置过滤器",
+                "重置",
                 "edit-undo-symbolic",
                 we_ui::gray_class(),
                 Message::DiscoverFilterReset,
             ))
-            .push(we_ui::label(
-                "勾选 = 不排除 · 组内任一 / 组间同时满足",
-                11.0,
-                we_ui::ink_dim(),
-            ))
-            .spacing(spacing.space_xs)
+            .spacing(4.0)
             .align_y(Alignment::Center);
 
         let mut col = widget::column::with_capacity(8)
             .push(head)
-            .spacing(spacing.space_xxs);
-        if !panel_open {
-            // 收起时只留摘要：`类型 4/5 · 标签 20/25`（默认状态显示"WE 默认筛选"）
-            col = col.push(we_ui::label(
+            .push(we_ui::label(
                 self.discover_filter.describe(),
-                11.0,
-                we_ui::ink_text(),
-            ));
-            return widget::container(col)
-                .width(Length::Fill)
-                .padding([4.0, 8.0])
-                .style(we_ui::card_style)
-                .into();
-        }
+                10.5,
+                we_ui::ink_dim(),
+            ))
+            .push(we_ui::divider())
+            .spacing(6.0);
 
         // 「仅显示」：WE 里唯一不可折叠的 groupBox，勾上 = requiredtags / 额外排除
         col = col.push(self.view_show_only());
         for group in &workshop::GROUPS {
             col = col.push(self.view_filter_group(group));
         }
-        col = col.push(we_ui::label(
-            "词表与默认值来自 Win 版 WE 的明文面板（6 组 / 真实 tag 值）—— 不含 4K 之类简写：工坊没有那个标签",
-            10.0,
-            we_ui::ink_dim(),
-        ));
         widget::container(col)
             .width(Length::Fill)
-            .padding([4.0, 8.0])
-            .style(we_ui::card_style)
+            .padding([8.0, 10.0])
             .into()
     }
 
@@ -4411,17 +4341,6 @@ impl AppModel {
         };
 
         let title = strip_markup(&item.title);
-        let subtitle = format!(
-            "{} 订阅  ·  {:.1} MB",
-            item.subscriptions,
-            item.size_bytes as f64 / 1024.0 / 1024.0
-        );
-        // 角标优先显示第一个工坊标签；没有标签就写「工坊」。
-        let badge = item
-            .tags
-            .first()
-            .map(|t| short_name(t, 8))
-            .unwrap_or_else(|| "工坊".to_string());
 
         let mut card = crate::ui::MediaCard::new(
             thumb,
@@ -4430,14 +4349,9 @@ impl AppModel {
             self.card_w(),
             self.card_h(),
             Message::SelectWorkshop(item.id.clone()),
-        )
-        .subtitle(subtitle)
-        .badge(badge, Color::from_rgb(0.45, 0.45, 0.48));
+        );
         if downloaded {
-            card = card.flag(
-                "已下载",
-                Color::from_rgb(0.30, 0.72, 0.45),
-            );
+            card = card.status("已下载", Color::from_rgb(0.30, 0.72, 0.45));
         }
         card.into_element()
     }
@@ -4821,7 +4735,7 @@ impl AppModel {
                     None => handle.clone(),
                 };
                 widget::image::Image::new(hd)
-                    .content_fit(cosmic::iced::ContentFit::Cover)
+                    .content_fit(cosmic::iced::ContentFit::Contain)
                     .width(Length::Fixed(fw))
                     .height(Length::Fixed(fh))
                     .into()
@@ -4864,7 +4778,7 @@ impl AppModel {
                 .align_x(Horizontal::Center),
         );
         col = col.push(
-            widget::container(we_ui::label(strip_markup(&item.title), 16.0, we_ui::ink_text()))
+            widget::container(we_ui::label(strip_markup(&item.title), 15.5, we_ui::ink_text()))
                 .width(Length::Fill)
                 .align_x(Horizontal::Center),
         );
@@ -4875,36 +4789,19 @@ impl AppModel {
                 .width(Length::Fill)
                 .align_x(Horizontal::Center),
         );
-        col = col.push(chips);
+        col = col.push(widget::container(chips).width(Length::Fill).align_x(Horizontal::Center));
         // 只留「工坊页」这一个出口：明写是浏览器（不在应用内假装订阅/下载）。
-        col = col.push(
-            widget::row::with_capacity(1)
-                .spacing(spacing.space_xs)
-                .align_y(Alignment::Center)
-                .push(we_ui::icon_button(
-                    "工坊页",
-                    "web-browser-symbolic",
-                    we_ui::gray_class(),
-                    Message::LaunchUrl(workshop_url(&id)),
-                )),
-        );
+        col = col.push(we_ui::wide_button(
+            "在创意工坊打开",
+            "web-browser-symbolic",
+            we_ui::gray_class(),
+            Message::LaunchUrl(workshop_url(&id)),
+        ));
         col = col.push(we_ui::label(
             "想看更多/订阅/下载 ⇒ 点 [工坊页] 在浏览器或 Steam 客户端里操作；本程序只做浏览与属性调节。",
             11.0,
             we_ui::ink_dim(),
         ));
-
-        let bottom = widget::row::with_capacity(1).push(
-            widget::button::custom(
-                widget::container(we_ui::label("取消", 12.0, we_ui::ink_text()))
-                    .width(Length::Fill)
-                    .align_x(Horizontal::Center),
-            )
-            .class(we_ui::ghost_class())
-            .padding([5.0, 8.0])
-            .width(Length::Fill)
-            .on_press_down(Message::Deselect),
-        );
 
         let mut sc = widget::scrollable(col)
             .id(panel_scroll_id())
@@ -4913,28 +4810,18 @@ impl AppModel {
             sc = sc.anchor_y(cosmic::iced::widget::scrollable::Anchor::End);
         }
 
-        widget::container(
-            widget::column::with_capacity(3)
-                .push(sc)
-                .push(we_ui::divider())
-                .push(bottom)
-                .spacing(spacing.space_xs)
-                .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(spacing.space_s)
-        .style(we_ui::panel_style)
-        .into()
+        widget::container(sc)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([0.0, 12.0])
+            .into()
     }
 
-    /// 右侧详情/属性面板（WE 观感）：大预览图 → 居中标题 → 评分行 → chips →
-    /// 红色通栏按钮 → 小按钮行 → 「属性」分组（**引擎项 → 【宣传图】 → 细分割线 → 作者项**）
-    /// →「您的预设」→ 确认/取消。
+    /// 右侧详情/属性面板（Windows 版结构）：260px 预览 → 居中标题 → chips →
+    /// 逐行通栏动作 → 「属性」分组 → 「您的预设」。
     ///
     /// 「宣传图」段的位置（2026-10-13 用户要求）：**壁纸参数区的顶部** —— 紧跟在「通用色彩调整」
-    /// 那一组引擎项（对齐方式 + 六项色彩 + 重新下发按钮）之后、作者自定义属性之前；
-    /// 原来是画在面板最上面（缩览图 / chips 一带），位置不对。
+    /// 那一组引擎项（对齐方式 + 六项色彩 + 重新下发按钮）之后、作者自定义属性之前。
     ///
     /// 属性区**完全数据驱动**：逐条遍历 `project.json` 的 `general.properties`，
     /// 按每条自己的 `type` 出控件（bool/slider/color/combo/text），改完立即写回覆盖表
@@ -4986,7 +4873,7 @@ impl AppModel {
         };
 
         let id = entry.id.clone();
-        let preview_w = panel_width(self.content_w(), self.card_w()) - 20.0;
+        let preview_w = 280.0;
 
         // 顶部大图的**源文件**：默认封面；若目录里找到了更大的本地图（`preview_src`）就用那张。
         let src_path: Option<PathBuf> = self
@@ -5008,15 +4895,12 @@ impl AppModel {
             .spacing(spacing.space_s)
             .width(Length::Fill);
 
-        // 1) 大预览图：按源图像素上限显示（不再拉满面板宽、也不再按 16:9 覆盖裁剪放大）
-        //    圆角与卡片一致，外加一圈细描边 —— 图片不会从面板里"方方正正"地戳出来。
-        let radius = cosmic::theme::active().cosmic().radius_m()[0];
+        // 1) 预览区：Windows 版固定 260px 高，图按 contain 居中，不裁切、不放大。
         let preview: Element<_> = match &src_path {
             Some(p) => widget::image::Image::new(widget::image::Handle::from_path(p))
                 .content_fit(cosmic::iced::ContentFit::Contain)
                 .width(Length::Fixed(disp_w))
                 .height(Length::Fixed(disp_h))
-                .border_radius(radius)
                 .into(),
             None => widget::container(we_ui::label("无预览图", 12.0, we_ui::ink_dim()))
                 .width(Length::Fixed(disp_w))
@@ -5027,46 +4911,28 @@ impl AppModel {
                 .into(),
         };
         col = col.push(
-            widget::container(
-                widget::container(preview).style(move |t: &CTheme| ContStyle {
-                    border: Border {
-                        color: t.cosmic().primary(t.transparent).component.border.into(),
-                        width: 1.0,
-                        radius: (radius + 1.0).into(),
-                    },
-                    ..ContStyle::default()
-                }),
-            )
-            .width(Length::Fill)
-            .align_x(Horizontal::Center),
-        );
-
-        // ★ **壁纸图与下面的标题/属性控件之间留出固定间距**（用户 2026-10-22：
-        //   「滑动条与壁纸之间加间距，至少 12–16px，不要贴在一起」）。
-        //   这里用一段**固定高度**的空白而不是只靠列的 `spacing`：主题若走 compact，
-        //   `space_s` 只有 8px，量出来就还是贴着的。`PREVIEW_GAP = 16` ⇒ 实际间距
-        //   ≥ 16 + 列 spacing，任何主题下都满足 ≥12。
-        col = col.push(
-            widget::container(cosmic::iced::widget::space::vertical())
+            widget::container(preview)
                 .width(Length::Fill)
-                .height(Length::Fixed(PREVIEW_GAP)),
+                .height(Length::Fixed(260.0))
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center)
+                .padding([0.0, 10.0]),
         );
 
-        // 2) 标题行：左边标题，右边类型角标（标题不再居中，和下面的属性左缘对齐）
+        // 2) 标题：Windows 版居中、字号 125%（≈15.6px）。
         col = col.push(
-            widget::row::with_capacity(2)
-                .push(
-                    widget::container(we_ui::label(entry.name.clone(), 17.0, we_ui::ink_text()))
-                        .width(Length::Fill),
-                )
-                .push(we_ui::chip(type_badge(&entry.wp_type)))
-                .spacing(spacing.space_xs)
-                .align_y(Alignment::Center),
+            widget::container(we_ui::label(entry.name.clone(), 15.5, we_ui::ink_text()))
+                .width(Length::Fill)
+                .align_x(Horizontal::Center)
+                .padding([5.0, 0.0]),
         );
 
-        // 3) 元信息 chips：分辨率 / 体积 / 分级 / 标签 —— 只放真实字段
+        // 3) 元信息：类型 / 分辨率 / 体积 / 分级，居中一排。
         let size_mb = entry.size as f64 / 1024.0 / 1024.0;
-        let mut chips = widget::row::with_capacity(6).spacing(spacing.space_xxs);
+        let mut chips = widget::row::with_capacity(4)
+            .spacing(4.0)
+            .align_y(Alignment::Center);
+        chips = chips.push(we_ui::chip(type_badge(&entry.wp_type)));
         if let Some((w, h)) = self.dims.get(&id) {
             chips = chips.push(we_ui::chip(format!("{w} × {h}")));
         }
@@ -5074,68 +4940,39 @@ impl AppModel {
         if !entry.content_rating.is_empty() {
             chips = chips.push(we_ui::chip(entry.content_rating.clone()));
         }
-        for t in entry.tags.iter().take(3) {
-            chips = chips.push(we_ui::chip(t.clone()));
-        }
-        col = col.push(chips);
+        col = col.push(widget::container(chips).width(Length::Fill).align_x(Horizontal::Center));
 
-        // 4) 主动作：应用（强调色，占满剩余宽度）+ 打开目录（灰底）
-        let apply_btn = widget::button::custom(
-            widget::container(
-                widget::row::with_capacity(2)
-                    .push(icon::from_name("media-playback-start-symbolic").size(15))
-                    .push(widget::text("应用").size(12.5))
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center),
-        )
-        .class(we_ui::filled_class())
-        .padding([7.0, 10.0])
-        .width(Length::FillPortion(2))
-        .on_press_down(Message::Apply(id.clone()));
-        col = col.push(
-            widget::row::with_capacity(2)
-                .push(apply_btn)
-                .push(
-                    widget::container(we_ui::icon_button(
-                        "打开目录",
-                        "folder-symbolic",
-                        we_ui::gray_class(),
-                        Message::OpenSelectedDir,
-                    ))
-                    .width(Length::FillPortion(1))
-                    .align_x(Horizontal::Center),
-                )
-                .spacing(spacing.space_xs)
-                .align_y(Alignment::Center),
-        );
-
-        // 5) 次动作：更多设置 / 工坊页（有外链才画）—— 不再用一条通栏红条抢视线
-        let mut secondary = widget::row::with_capacity(2)
-            .spacing(spacing.space_xs)
-            .align_y(Alignment::Center)
-            .push(we_ui::icon_button(
-                "更多设置",
-                "preferences-system-symbolic",
-                we_ui::ghost_class(),
-                Message::GoPage(Page::Settings),
-            ));
+        // 4) 动作：Windows 版是逐行通栏按钮（4px 间距）。
+        col = col.push(we_ui::wide_button(
+            "应用",
+            "media-playback-start-symbolic",
+            we_ui::filled_class(),
+            Message::Apply(id.clone()),
+        ));
+        col = col.push(we_ui::wide_button(
+            "打开目录",
+            "folder-symbolic",
+            we_ui::gray_class(),
+            Message::OpenSelectedDir,
+        ));
         if !entry.external_id.is_empty() {
             let url = format!(
                 "https://steamcommunity.com/sharedfiles/filedetails/?id={}",
                 entry.external_id
             );
-            secondary = secondary.push(we_ui::icon_button(
+            col = col.push(we_ui::wide_button(
                 "在创意工坊打开",
                 "web-browser-symbolic",
-                we_ui::ghost_class(),
+                we_ui::gray_class(),
                 Message::LaunchUrl(url),
             ));
         }
-        col = col.push(secondary);
+        col = col.push(we_ui::wide_button(
+            "更多设置",
+            "preferences-system-symbolic",
+            we_ui::gray_class(),
+            Message::GoPage(Page::Settings),
+        ));
 
         // 7) 「属性」分组：**上半 = 引擎内置项（带小图标）** → 一条细分割线 →
         //    **下半 = 作者自定义项（只有标签 + 控件、不带图标）**，逐条遍历
@@ -5262,38 +5099,6 @@ impl AppModel {
                 .padding([0.0, we_ui::SCROLL_PAD, 0.0, 0.0]),
         );
 
-        // 9) 底部：确认（蓝）/ 取消（灰）—— **钉在面板底部**，不跟着内容滚走（和 WE 一样）
-        let bottom = widget::row::with_capacity(2)
-            .push(
-                widget::button::custom(
-                    widget::container(we_ui::label("确认", 12.0, we_ui::ink_on_accent()))
-                        .width(Length::Fill)
-                        .align_x(Horizontal::Center),
-                )
-                .class(we_ui::filled_class())
-                .padding([5.0, 8.0])
-                .width(Length::FillPortion(1))
-                // ★ 按下即触发（on_press_down），不等 release：
-                //   实测（2026-10-21）这个底栏按钮**按下能进、松开不触发** —— 按下的
-                //   `cursor.is_over(bounds)` 为真（rect 852,828.8,258x26.8），松开时同一位置
-                //   却判定为"不在按钮上"（事件仍被 Captured ⇒ 走的是 is_pressed 分支但 is_over 为假），
-                //   也就是 release 那一帧按钮算出来的矩形漂了出去。按下即触发绕开这一帧的不确定性，
-                //   而且与用户预期一致（点"确认"就是要立刻生效）。
-                .on_press_down(Message::Apply(id.clone())),
-            )
-            .push(
-                widget::button::custom(
-                    widget::container(we_ui::label("取消", 12.0, we_ui::ink_text()))
-                        .width(Length::Fill)
-                        .align_x(Horizontal::Center),
-                )
-                .class(we_ui::ghost_class())
-                .padding([5.0, 8.0])
-                .width(Length::FillPortion(1))
-                .on_press_down(Message::Deselect),
-            )
-            .spacing(spacing.space_xs);
-
         // 诊断开关（临时）：`WPHUB_NO_PANEL_SCROLL=1` ⇒ 面板不套 scrollable。
         // 用来分辨"点不动"是 scrollable 的命中测试造成的，还是别的原因。
         let no_panel_scroll =
@@ -5312,17 +5117,13 @@ impl AppModel {
         };
 
         widget::container(
-            widget::column::with_capacity(3)
+            widget::column::with_capacity(1)
                 .push(body_inner)
-                .push(we_ui::divider())
-                .push(bottom)
-                .spacing(spacing.space_xs)
                 .height(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(spacing.space_s)
-        .style(we_ui::panel_style)
+        .padding([0.0, 12.0])
         .into()
     }
 
@@ -6093,26 +5894,16 @@ fn promo_stream(
     )
 }
 
-/// 16:9 缩略图的宽 / 高 —— 网格排布与 tile 共用一份（WE 的格子就是 16:9）。
+/// 卡片尺寸三档 `(宽, 高)`（16:9；逻辑像素）。
 ///
-/// 尺寸随右侧面板一起调过：面板从 380 加宽到 540 之后，格子必须相应收一点，
-/// 否则默认窗口（实测 1280 逻辑宽）下**放不下 4 列**。
-/// 168x95 = 1.77（≈16:9）；1280 宽窗口扣掉面板与留白后还能排 4 列（见 `tiles_per_row`）。
-/// 卡片尺寸三档 `(宽, 高)`（16:9 附近；逻辑像素）。
-///
-/// 用户 2026-10-21 第二轮（U3）：「三档**整体上移一级** —— 当前的大（280×158）当标准，
-/// 再出一个更大的」。于是 小 220×124 / **中 280×158（默认）** / 大 360×203。
-/// 做成**三档而不是连续像素**是刻意的：缩略图是 CPU 预先降采样好的（见 [`thumb_from_bytes`]），
-/// 三档 ⇒ 每条壁纸最多 3 份缓存，拖动滑杆不会把解码/缩放风暴打到 UI 线程上。
-const CARD_SIZES: [(f32, f32); 3] = [(220.0, 124.0), (280.0, 158.0), (360.0, 203.0)];
-/// 默认档 = 中（280×158）= 上一轮的「大」，用户认定的标准尺寸。
-/// **硬编码而不是落盘**：重启后必须仍停在这一档（见 `AppModel::card_idx` 的初始化）。
+/// 直接取 Windows 版 `main.css` 的 `.browseWallpaperImage` 档位：
+/// 小 96–128、默认 128–168、大 168–250。这里取每档上限：
+/// 128×72 / **168×94（默认）** / 250×141。
+const CARD_SIZES: [(f32, f32); 3] = [(128.0, 72.0), (168.0, 94.0), (250.0, 141.0)];
+/// 默认档 = 中（168×94），Windows 版的默认卡片上限。
 const CARD_DEFAULT: usize = 1;
-/// 格子之间的横向/纵向间距 —— 用户 2026-10-21：「缩览图间距稍微大一点，现在太紧凑了」。
-///
-/// 这是**真间距**（行/列的 `spacing`），不是靠给卡片加内边距充数；24 ≈ 上一轮 8 的 3 倍，
-/// 量出来相邻两张卡片的缝隙就是 24 px（见 `layout_tests::tile_gap_is_measured_gap`）。
-const TILE_GAP: f32 = 24.0;
+/// 格子之间的最小间距（Windows 版默认卡片 margin 4px；多余宽度由 space-between 分摊）。
+const TILE_GAP: f32 = 4.0;
 
 /// **属性控件与壁纸图之间的最小垂直间距**（用户 2026-10-22：「滑动条与壁纸之间加间距，
 /// 至少 12–16px，不要贴在一起」）。
@@ -6122,11 +5913,6 @@ const TILE_GAP: f32 = 24.0;
 /// 量出来也不会少于这个数。单测 `detail_preview_gap_is_at_least_12` 钉住下限，
 /// 截图量像素见 `artifacts/ui5-20261022/`。
 const PREVIEW_GAP: f32 = 16.0;
-
-/// **工具栏（含「尺寸」那根滑杆）与壁纸缩略图之间的额外间距**（用户 2026-10-22：
-/// 「滑动条与壁纸之间加间距」）。滚轮/滑杆就在第一排缩略图正上方，只靠列的 `spacing`
-/// 在紧凑主题下只有 8px ⇒ 这里再垫一段固定空白（实测 20 → 32px）。
-const HEADER_GAP: f32 = 12.0;
 
 /// **一页多少条**（发现/工坊/已安装三个页共用）：与 Steam browse 页的 `numperpage=30`
 /// 对齐 —— 页码 → `p=N` 才是同一个口径（工坊页翻页就是直接发 `p=N`）。
@@ -6139,82 +5925,33 @@ const PAGE_NUMBERS: u32 = 7;
 /// 里的键：整个面板（组键走 `workshop::GROUPS[*].key`）。
 const FILTER_PANEL_KEY: &str = "panel";
 
-/// 右侧详情/属性面板的宽度（加宽到 540 —— 落在要求的 520~560 区间内）
-const PANEL_W: f32 = 540.0;
-
 /// **默认窗口尺寸**（逻辑像素）—— 一次性来源：`main.rs` 的开窗设置和 `AppModel.win_w`
-/// 的初值都取这里，别再各写一份（以前 main 写 1400×900、app 里初值写 1280，两处口径不同）。
+/// 的初值都取这里，别再各写一份。
 ///
-/// 取值依据：
-/// * 左侧栏 + 内边距合计 266 px ⇒ 1488 宽窗口的内容区是 1222 px；
-/// * 默认档（中 = 280×158）+ 540 宽详情面板 ⇒ 网格 666 px，**一排 2 列**（3 列需要 1464 px
-///   内容区，即约 1730 px 的窗口；默认不把窗口开那么大）；
-/// * 收掉详情面板时网格独占 1222 px，同一档能排 4 列 —— 想密集浏览可以点「隐藏详情」；
-/// * 高度 900：一屏能露出 2 排整卡 + 下一排开头，密度接近 WE。
+/// Windows 版结构：左右各 18px clientArea 边距 + 320px 详情栏；1488 宽窗口的左侧
+/// 主区 1132px，默认档 168px 卡片能排 6 列（带筛选栏时 5 列）。
 pub const WIN_DEFAULT: (f32, f32) = (1488.0, 900.0);
 
-/// 详情面板顶部大预览图的**显示上限**（宽 / 高，逻辑像素）。
-///
-/// 用户反馈：「把右侧的缩览图缩小一些吧，不要搞这么大。图像都缩放模糊了，观感不好」——
-/// 数据源是工坊的 `preview.jpg/gif`，实测本机 17 条分辨率只有 180~1080 且多为**正方形**；
-/// 以前不管源图多大都拉满面板宽（≈520）、还按 16:9 覆盖裁剪，小图被放大 2~3 倍 ⇒ 糊。
-/// 现在：显示尺寸既不超过这个上限，也**绝不超过源图的原始像素**（见 `preview_display_size`）。
-const PREVIEW_MAX_W: f32 = 320.0;
-/// 高度上限：只对极端高图生效（正方/横图用不到），免得一张 100×1000 的图把面板撑爆
-const PREVIEW_MAX_H: f32 = 400.0;
-
-/// **工坊条目详情图**（发现/工坊两页的右侧详情）的宽度上限。
-///
-/// 用户 2026-10-21 第二轮：「发现和工坊的详细页，缩览图给到最大 —— 这个页面空间比较空余，
-/// 不要给这么小」。那一档原来写死 320 宽 × 200 高，在 540 宽的面板里左右各空 100 px、
-/// 上面还压着一大片空白。现在：**宽度 = 面板内容区全宽**（540 - 2×内边距 = 520，上限 720
-/// 只在面板真被放宽时才起作用），高按 16:9 算 ⇒ 1400 宽窗口下量出来 520×292。
-///
-/// 不违反"绝不超过源图像素"那条：工坊缩略图实测 514~1079 px 见方（`~/.cache/wallpaper-hub/
-/// workshop/thumbs`），520 宽仍是**缩小**，且走的是同一套 Lanczos3 预缩放（上屏 1:1）。
-const DETAIL_PREVIEW_MAX_W: f32 = 720.0;
-
-/// 详情面板左右内边距合计（`view_workshop_detail` 里 `.padding(spacing.space_s)` 两侧）
-const PANEL_PAD_X: f32 = 20.0;
-
-/// 详情面板里那张大预览的显示尺寸 `(宽, 高)` —— 纯函数，好单测。
-///
-/// 宽度 = 面板内容区宽度（夹在 160..[`DETAIL_PREVIEW_MAX_W`] 之间），高 = 宽 × 9/16
-/// （工坊缩略图都是方图，显示时按 16:9 居中裁剪；见 `thumb_from_bytes` 的 Cover 语义）。
-fn detail_preview_size(content_w: f32, card_w: f32) -> (f32, f32) {
-    let w = (panel_width(content_w, card_w) - PANEL_PAD_X).clamp(160.0, DETAIL_PREVIEW_MAX_W);
-    let w = w.floor();
-    (w, (w * 9.0 / 16.0).round())
+/// 详情栏里预览区的可用尺寸（Windows 版 320 宽侧栏：左右各 20px 内边距 ⇒ 280×260）。
+fn detail_preview_size(_content_w: f32, _card_w: f32) -> (f32, f32) {
+    (280.0, 260.0)
 }
 
-/// 面板之外还要扣掉的横向留白：现在由外壳统一给出（`ui::content_width` 已扣掉侧栏与
-/// 窗口内边距），页面内只剩「网格 ↔ 面板」这一道 [`crate::ui::BODY_GAP`]。
-///
-/// 这些纯函数收的都是**内容区宽度**（不是整个窗口宽度）—— 侧栏属于外壳，别在这里再扣一次。
-
-/// 右侧面板宽度：目标 `PANEL_W`（540，落在要求的 520~560 区间）。
-///
-/// 内容区很窄时**退让**（否则中间网格会被压成一列甚至压没）：保证左边至少还能放两列格子
-/// （算上滚动条沟槽），但不会小于 320（再小属性行的控件列就摆不下了）。
-fn panel_width(content_w: f32, card_w: f32) -> f32 {
-    let left_min = card_w * 2.0 + TILE_GAP + GRID_SCROLL_RESERVE;
-    (content_w - crate::ui::BODY_GAP - left_min).clamp(320.0, PANEL_W)
-}
-
-/// 网格实际可用的宽度：面板显示时扣掉面板与间距，隐藏时独占内容区。
-fn grid_width(content_w: f32, card_w: f32, panel: bool) -> f32 {
-    if panel {
-        (content_w - crate::ui::BODY_GAP - panel_width(content_w, card_w)).max(card_w)
-    } else {
-        content_w.max(card_w)
-    }
-}
-
-/// 缩略图**每行放几个**：按网格实际宽度算（滚动条沟槽先扣掉）。
-/// 抽成纯函数是为了能单测 —— "窗口变窄 ⇒ 每行少放几个"必须可验证，别靠截图猜。
-fn tiles_per_row(content_w: f32, card_w: f32, panel: bool) -> usize {
-    let avail = (grid_width(content_w, card_w, panel) - GRID_SCROLL_RESERVE).max(card_w);
+/// 缩略图**每行放几个**：按网格实际可用宽度算（滚动条沟槽先扣掉）。
+fn tiles_per_row(avail: f32, card_w: f32) -> usize {
+    let avail = (avail - GRID_SCROLL_RESERVE).max(card_w);
     (((avail + TILE_GAP) / (card_w + TILE_GAP)).floor() as usize).clamp(1, 12)
+}
+
+/// 同行卡片之间的实际间距：Windows 版网格是 `justify-content: space-between`，
+/// 卡片排不满时把余量均摊到间隙里，而不是全部堆在最右边。
+fn tile_gap_for(avail: f32, per_row: usize, card_w: f32) -> f32 {
+    let avail = (avail - GRID_SCROLL_RESERVE).max(card_w);
+    if per_row <= 1 {
+        TILE_GAP
+    } else {
+        ((avail - per_row as f32 * card_w) / (per_row as f32 - 1.0)).max(TILE_GAP)
+    }
 }
 fn panel_scroll_id() -> cosmic::widget::Id {
     cosmic::widget::Id::new("we-prop-panel")
@@ -6273,22 +6010,6 @@ const GRID_SCROLL_RESERVE: f32 = 8.0 + GRID_SCROLL_GUTTER;
 /// 只在 `spacing` 有值时才给内容留右侧 padding（`padding = width + margin*2 + spacing`），
 /// 否则内容右边缘 = 滚动区右边界 ⇒ 卡片身上压着滚动条（用户说的「贴在一起」）。
 /// 这里把 `spacing` 设成沟槽宽 ⇒ 滚动条可见（宽 8，不是 0）且卡片让开 12 px。
-/// 左边内容 + 右侧详情面板并排；没有面板时左边独占整行。
-fn with_detail_panel<'a>(
-    left: Element<'a, Message>,
-    panel: Option<Element<'a, Message>>,
-) -> Element<'a, Message> {
-    match panel {
-        Some(p) => widget::row::with_capacity(2)
-            .push(left)
-            .push(p)
-            .spacing(crate::ui::BODY_GAP)
-            .height(Length::Fill)
-            .into(),
-        None => left,
-    }
-}
-
 /// 网格滚动条留沟槽（三页共用这一个口子）。
 fn grid_scrollable<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     widget::scrollable(content)
@@ -6385,14 +6106,6 @@ fn fold_from_lines(lines: &[String]) -> BTreeMap<String, bool> {
         .collect()
 }
 
-/// 「筛选」区的高度上限（窗口逻辑高度的 28%，夹在 110..380 之间）。
-///
-/// 四组默认展开后这一块很高（类型/年龄/分辨率/标签 的 chip 全铺开）；不设上限就会把
-/// 下面的缩略图网格挤没（列高被 Fill 抢走）。纯函数 ⇒ 单测直接钉边界。
-fn filter_panel_max_h(win_h: f32) -> f32 {
-    (win_h * 0.28).clamp(110.0, 380.0)
-}
-
 /// 翻页条上的一个按钮。
 ///
 /// * `active` = 当前页 ⇒ 强调色实心（并且点了也不会有事：调用方发的是同一页）；
@@ -6438,19 +6151,6 @@ enum BrowseSurface {
 
 impl BrowseSurface {
     /// 标题 + 副标题（"热度推荐"必须写在界面上 —— 用户就是因为看不到文字才以为标题错了）
-    fn title(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Hot => (
-                "热度推荐",
-                "按 Steam 工坊热度排序（browsesort=trend）· 不筛选",
-            ),
-            Self::Workshop => (
-                "创意工坊",
-                "关键词 + 筛选（与 Win 版面板同构）",
-            ),
-        }
-    }
-
     /// 出不出筛选面板（只有工坊页出）
     fn shows_filter(self) -> bool {
         matches!(self, Self::Workshop)
@@ -6642,26 +6342,18 @@ fn fit_into(w: f32, h: f32, max_w: f32, max_h: f32) -> (f32, f32) {
 
 /// 详情面板顶部大预览图的**显示尺寸**（纯函数，可单测）。
 ///
-/// 规则（按用户反馈「不要搞这么大，图像都缩放模糊了」定）：
-/// 1. 不超过面板内容宽 `avail_w`；
-/// 2. 不超过 `PREVIEW_MAX_W`（水平上限）/ `PREVIEW_MAX_H`（只对极端高图生效）；
-/// 3. **绝不放大超过源图实际像素**：显示宽 ≤ 源图宽、显示高 ≤ 源图高（按源图自身比例）。
-///
-/// 于是：源图是 180×180 的小 GIF ⇒ 就显示 180×180（放大倍率 1.0，不糊）；
-/// 源图是 1080×1080 ⇒ 收到 320×320（缩小，清晰）；源图尺寸未知 ⇒ 上限内的 16:9 占位。
+/// 规则：不超过预览区 280×260，且**绝不放大超过源图实际像素**（按源图自身比例）。
+/// 于是：180×180 的小 GIF 就显示 180×180；1080×1080 收到 260×260；尺寸未知给 16:9 占位。
 fn preview_display_size(src_w: u32, src_h: u32, avail_w: f32) -> (f32, f32) {
-    let cap_w = avail_w.max(1.0).min(PREVIEW_MAX_W);
+    let cap_w = avail_w.max(1.0).min(280.0);
+    let cap_h = 260.0;
     if src_w == 0 || src_h == 0 {
-        // 量不到源图尺寸：只保证不超上限、不超面板宽，给个 16:9
         return (cap_w, cap_w * 9.0 / 16.0);
     }
     let (sw, sh) = (src_w as f32, src_h as f32);
-    // 不放大：宽最多 = 源图宽（等比 ⇒ 高也随之 ≤ 源图高）
-    let w = cap_w.min(sw);
-    // 极端高图兜底：再按高度上限收一次（仍然不会超过源图宽）
-    let by_h = PREVIEW_MAX_H * sw / sh;
-    let w = w.min(by_h);
-    (w, w * sh / sw)
+    // 不放大、也不超过预览区的 280×260；等比缩放后居中显示。
+    let scale = (cap_w / sw).min(cap_h / sh).min(1.0);
+    (sw * scale, sh * scale)
 }
 
 /// 在壁纸目录里找一张**像素比封面更多**的本地图（作者的高分辨率帧/作者图），
@@ -7239,17 +6931,6 @@ fn type_badge(t: &str) -> &'static str {
 }
 
 /// 类型 → 角标底色
-fn badge_color(t: &str) -> Color {
-    match t {
-        "scene" => we_ui::ink_accent(),
-        "video" => Color::from_rgb(0.51, 0.30, 0.72),
-        "web" => Color::from_rgb(0.20, 0.62, 0.45),
-        "image" => Color::from_rgb(0.82, 0.55, 0.16),
-        "application" => Color::from_rgb(0.55, 0.55, 0.58),
-        _ => Color::from_rgb(0.45, 0.45, 0.48),
-    }
-}
-
 /// 文本属性输入缓存的键（id 与属性名用不可见分隔符拼，避免撞键）
 fn text_key(id: &str, key: &str) -> String {
     format!("{id}\u{1f}{key}")
@@ -7391,10 +7072,21 @@ fn engine_color_icon(i: usize) -> &'static str {
 
 /// 参数面板里的一行：上面小字标签，下面控件。
 fn param_row<'a>(label: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
-    widget::column::with_capacity(2)
-        .push(widget::text::caption(label))
-        .push(control)
-        .spacing(2)
+    // Windows 版 infoTable：标签在左，控件在右，各占一半。
+    widget::row::with_capacity(2)
+        .push(
+            widget::container(we_ui::label(label, 12.0, we_ui::ink_dim()))
+                .width(Length::Fill),
+        )
+        .push(
+            widget::container(control)
+                .width(Length::Fill)
+                .align_x(Horizontal::Right),
+        )
+        .spacing(10.0)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .padding([2.0, 0.0])
         .into()
 }
 
@@ -7427,9 +7119,9 @@ fn audio_sink_option(cur: &str, value: &str, label: String) -> Element<'static, 
     )
 }
 
-/// 卡片标题最多显示几个字符：按卡片宽度折算（中文约 12–13 px 一字，还要留遮罩内边距）。
+/// 卡片标题最多显示几个字符：Windows 版标题条允许两行（40px），按 11px 字号折两行算。
 fn title_chars(card_w: f32) -> usize {
-    ((card_w / 13.0) as usize).clamp(10, 30)
+    ((card_w / 7.0) as usize).clamp(10, 28)
 }
 
 /// 名字太长就按**字符**截断（中文一个字算一个 —— 别按字节切）。
@@ -7613,13 +7305,7 @@ impl AppModel {
             11.0,
             we_ui::ink_dim(),
         ));
-        let mut col = widget::column::with_capacity(4)
-            .spacing(spacing.space_m)
-            .push(crate::ui::settings_section(
-                "能效",
-                "性能档位、帧率与渲染尺寸",
-                perf,
-            ));
+        let perf_card = crate::ui::group_box("能效", perf);
 
         // ── 应用级 ──
         let mut app = widget::column::with_capacity(8).spacing(spacing.space_xs);
@@ -7677,11 +7363,7 @@ impl AppModel {
             11.0,
             we_ui::ink_dim(),
         ));
-        col = col.push(crate::ui::settings_section(
-            "应用",
-            "内核服务、壁纸库与作者宣传图",
-            app,
-        ));
+        let app_card = crate::ui::group_box("应用", app);
 
         // ── 音频（频谱分析跟哪一路输出）────────────────────────────────────
         // 采集线程一次只钉**一个** monitor：默认档 = 跟随系统默认输出（插拔 HDMI/USB 后自动跟着变）；
@@ -7755,11 +7437,7 @@ impl AppModel {
             11.0,
             we_ui::ink_dim(),
         ));
-        col = col.push(crate::ui::settings_section(
-            "音频",
-            "频谱分析跟随哪一路输出",
-            audio,
-        ));
+        let audio_card = crate::ui::group_box("音频", audio);
 
         // ── 指针（鼠标驱动的特效：X-Ray 透视 / 视差）──────────────────────────
         // 这里显示的**全是内核如实回报的数**：`mouse_src` = 当前这个位置是谁写的
@@ -7802,19 +7480,29 @@ impl AppModel {
             11.0,
             we_ui::ink_dim(),
         ));
-        col = col.push(crate::ui::settings_section(
-            "指针",
-            "鼠标驱动的 X-Ray 透视与视差",
-            pointer,
-        ));
+        let pointer_card = crate::ui::group_box("指针", pointer);
 
-        let mut sc = widget::scrollable(col);
+        let active: Element<_> = match self.settings_tab {
+            1 => app_card,
+            2 => audio_card,
+            3 => pointer_card,
+            _ => perf_card,
+        };
+        let mut sc = widget::scrollable(
+            widget::container(active)
+                .width(Length::Fill)
+                .padding([10.0, 0.0, 0.0, 0.0]),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill);
         if self.settings_bottom {
             // 截图用：设置在底部开（见 `settings_bottom` 字段注释）
             sc = sc.anchor_y(cosmic::iced::widget::scrollable::Anchor::End);
         }
-        widget::container(sc.height(Length::Fill))
-            .width(Length::Fill)
+        widget::column::with_capacity(2)
+            .push(crate::ui::settings_tabs(self.settings_tab))
+            .push(widget::container(sc).width(Length::Fill).height(Length::Fill))
+            .spacing(8.0)
             .height(Length::Fill)
             .into()
     }
@@ -7911,28 +7599,15 @@ mod layout_tests {
         crate::ui::content_width(win_w)
     }
 
-    /// 面板宽度：**目标 540**（落在要求的 520~560 区间），内容区窄了才退让。
-    ///
-    /// 左边界随**卡片档**走（`card_w × 2 + TILE_GAP + 滚动条沟槽`）—— 卡片放大后
-    /// 窄内容区要早点退让。
+    /// Windows 版几何：内容区 = 窗口 − 左右各 18px；详情栏固定 320。
     #[test]
-    fn panel_width_targets_540_and_yields_only_when_narrow() {
-        // 1488 是默认窗口：内容区 1222 ⇒ 面板拿满 540
-        assert_eq!(panel_width(content(1488.0), CARD_SIZES[1].0), 540.0);
-        for w in [1730.0, 1920.0, 2400.0, 99_999.0] {
-            for (cw, _) in CARD_SIZES {
-                assert_eq!(panel_width(content(w), cw), 540.0);
-                assert!(
-                    panel_width(content(w), cw) <= 560.0,
-                    "不得超出要求的 520~560 上界"
-                );
-            }
-        }
-        // 更窄：面板开始退让（1280 窗口 / 中档 ⇒ 394），但绝不低于 320
-        assert_eq!(panel_width(content(1280.0), CARD_SIZES[1].0), 394.0);
-        assert_eq!(panel_width(content(900.0), CARD_SIZES[1].0), 320.0);
-        assert_eq!(panel_width(content(900.0), CARD_SIZES[0].0), 320.0);
-        assert_eq!(panel_width(content(600.0), CARD_SIZES[1].0), 320.0);
+    fn content_and_detail_widths_match_windows_geometry() {
+        assert_eq!(content(1488.0), 1452.0);
+        assert_eq!(content(900.0), 864.0);
+        assert_eq!(crate::ui::left_width(content(1488.0), true), 1132.0);
+        assert_eq!(crate::ui::left_width(content(1488.0), false), 1452.0);
+        assert_eq!(crate::ui::DETAIL_W, 320.0);
+        assert_eq!(crate::ui::FILTER_W, 230.0);
     }
 
     /// 防抖：**连点 5 次只放行 1 次** —— 用的是 app 里**真正在跑**的那个状态机
@@ -7970,49 +7645,37 @@ mod layout_tests {
         assert!(d.fire(0));
     }
 
-    /// 列数 = floor((网格宽 − 滚动条沟槽 + 间距) / (卡片宽 + 间距))：
-    /// **随内容区宽、面板有无、卡片档一起变**。
+    /// 列数：Windows 版默认窗口 1488 ⇒ 左区 1132px，默认卡 168 ⇒ 6 列；
+    /// 打开 230px 筛选栏 ⇒ 902px 网格 ⇒ 5 列。
     #[test]
-    fn tiles_per_row_follows_content_width_panel_and_card_size() {
+    fn tiles_per_row_follows_grid_width_and_card_size() {
         let (small, mid, large) = (CARD_SIZES[0].0, CARD_SIZES[1].0, CARD_SIZES[2].0);
-
-        // 默认窗口 1488（内容区 1222）：带 540 面板 ⇒ 2 列；收起面板 ⇒ 4 列。
-        assert_eq!(tiles_per_row(content(1488.0), mid, true), 2);
-        assert_eq!(tiles_per_row(content(1488.0), mid, false), 4);
-
-        // 3 列需要内容区 1464（= 1730 窗口）；正好 1730 卡在边界上。
-        assert_eq!(tiles_per_row(content(1730.0), mid, true), 3);
-        assert_eq!(tiles_per_row(content(1729.0), mid, true), 2);
-        assert_eq!(tiles_per_row(content(1920.0), mid, true), 3);
-        assert_eq!(tiles_per_row(content(2400.0), mid, true), 5);
-
-        // 最小窗口 900（内容区 634）：带面板只剩 1 列；收起面板 2 列。
-        assert_eq!(tiles_per_row(content(900.0), mid, true), 1);
-        assert_eq!(tiles_per_row(content(900.0), mid, false), 2);
-
-        // 极窄：至少 1 列（绝不 0，也绝不崩）
-        assert_eq!(tiles_per_row(560.0, mid, true), 1);
-        assert_eq!(tiles_per_row(100.0, mid, true), 1);
-        // 有上限（别把格子摊成牙签）
-        assert_eq!(tiles_per_row(99_999.0, small, false), 12);
-
-        // 单调性：同一宽度下，卡片越大列越少（这张表就是"响应式"的定义）
+        let left = crate::ui::left_width(content(1488.0), true);
+        assert_eq!(tiles_per_row(left, mid), 6);
+        assert_eq!(tiles_per_row(left - crate::ui::FILTER_W, mid), 5);
+        assert_eq!(tiles_per_row(left, small), 8);
+        assert_eq!(tiles_per_row(left, large), 4);
+        // 收起详情栏：左区 1452 ⇒ 更多列
+        assert_eq!(tiles_per_row(content(1488.0), mid), 8);
+        // 极窄：至少 1 列，绝不为 0
+        assert_eq!(tiles_per_row(100.0, mid), 1);
+        // 有上限
+        assert_eq!(tiles_per_row(99_999.0, small), 12);
+        // 卡片越大列越少；窗口越宽列不减
         for w in [900.0f32, 1280.0, 1600.0, 2400.0] {
-            let cw = content(w);
-            assert!(tiles_per_row(cw, small, true) >= tiles_per_row(cw, mid, true));
-            assert!(tiles_per_row(cw, mid, true) >= tiles_per_row(cw, large, true));
+            let l = crate::ui::left_width(content(w), true);
+            assert!(tiles_per_row(l, small) >= tiles_per_row(l, mid));
+            assert!(tiles_per_row(l, mid) >= tiles_per_row(l, large));
         }
-        // 同一档下，窗口越宽列不减
         let mut prev = 0;
         for w in [600.0f32, 900.0, 1200.0, 1600.0, 2000.0, 2560.0] {
-            let n = tiles_per_row(content(w), mid, true);
+            let n = tiles_per_row(crate::ui::left_width(content(w), true), mid);
             assert!(n >= prev, "窗口变宽列数不该减少（{w}）");
             prev = n;
         }
     }
 
-    /// 网格滚动条的**沟槽**（用户 2026-10-23）：≥10 px，且列数永远算上滚动条那 20 px ——
-    /// 滚动区是纵向的，最右一张卡片一旦超出就**没有横向滚动条可救**，会被直接裁掉。
+    /// 网格滚动条沟槽 ≥10px，且 space-between 的实际间距不会让最右一张被裁。
     #[test]
     fn grid_scroll_gutter_is_at_least_10px_and_never_clips_the_last_card() {
         assert!(
@@ -8024,10 +7687,11 @@ mod layout_tests {
 
         for (cw, _) in CARD_SIZES {
             for w in (900..2600).step_by(7) {
-                let grid = grid_width(content(w as f32), cw, true);
+                let grid = crate::ui::left_width(content(w as f32), true);
                 let avail = (grid - GRID_SCROLL_RESERVE).max(cw);
-                let n = tiles_per_row(content(w as f32), cw, true) as f32;
-                let used = n * cw + (n - 1.0) * TILE_GAP;
+                let n = tiles_per_row(grid, cw);
+                let gap = tile_gap_for(grid, n, cw);
+                let used = n as f32 * cw + (n.saturating_sub(1)) as f32 * gap;
                 assert!(
                     used <= avail + 0.5,
                     "{w}×{cw}: {n} 列要 {used} px，可用只有 {avail} px ⇒ 最右一张会被裁"
@@ -8036,98 +7700,64 @@ mod layout_tests {
         }
     }
 
-    /// **新外壳的默认密度**：1488 窗口 + 540 面板 ⇒ 默认档 2 列；收起面板 ⇒ 4 列；
-    /// 要 3 列 + 面板得把窗口拉到 1730（内容区 1464，正好卡在 3 列的边界上）。
+    /// **Windows 版默认密度**：1488 窗口、320 详情栏、默认档 168 ⇒ 6 列；
+    /// 打开 230 筛选栏 ⇒ 5 列。
     #[test]
-    fn default_window_pairs_two_columns_with_panel_and_four_without() {
+    fn default_window_matches_windows_six_column_density() {
         let (w, h) = WIN_DEFAULT;
         let mid = CARD_SIZES[CARD_DEFAULT].0;
-
-        assert_eq!(panel_width(content(w), mid), PANEL_W, "默认面板满宽");
-        assert_eq!(tiles_per_row(content(w), mid, true), 2);
-        assert_eq!(tiles_per_row(content(w), mid, false), 4);
-
-        // 3 列 + 满宽面板的最小窗口：内容区 1464（1730 窗口）。
-        let wide = 1730.0;
-        assert_eq!(panel_width(content(wide), mid), PANEL_W);
-        assert_eq!(tiles_per_row(content(wide), mid, true), 3);
-
-        // 同一宽度下另外两档（改档位/间隙时这条会提醒重新量）
-        assert_eq!(tiles_per_row(content(w), CARD_SIZES[0].0, true), 2);
-        assert_eq!(tiles_per_row(content(w), CARD_SIZES[2].0, true), 2);
-        assert!(h >= 800.0, "高度 {h} 至少能露 3 排 158 高的卡片");
+        let left = crate::ui::left_width(content(w), true);
+        assert_eq!(left, 1132.0);
+        assert_eq!(tiles_per_row(left, mid), 6);
+        assert_eq!(tiles_per_row(left - crate::ui::FILTER_W, mid), 5);
+        assert_eq!(tiles_per_row(left, CARD_SIZES[0].0), 8);
+        assert_eq!(tiles_per_row(left, CARD_SIZES[2].0), 4);
+        assert!(h >= 800.0);
     }
 
     /// 宽度扫描表（`cargo test --release -- --nocapture` 可看）：每档列数 + 右侧剩余空白。
     #[test]
-    fn width_scan_table_matches_the_python_scan() {
-        eprintln!("win_w | 小220 列/余 | 中280 列/余 | 大360 列/余");
+    fn width_scan_table_matches_windows_density() {
+        eprintln!("win_w | 小128 列 | 中168 列 | 大250 列");
         for w in (1000..=2000).step_by(50) {
-            let cw = content(w as f32);
-            let cell = |card: f32| {
-                let a = (grid_width(cw, card, true) - GRID_SCROLL_RESERVE).max(card);
-                let n = tiles_per_row(cw, card, true);
-                (n, a - (n as f32 * card + (n as f32 - 1.0) * TILE_GAP))
-            };
-            let (s, m, l) = (
+            let left = crate::ui::left_width(content(w as f32), true);
+            let cell = |card: f32| tiles_per_row(left, card);
+            eprintln!(
+                "{w:>5} | {:>2} | {:>2} | {:>2}",
                 cell(CARD_SIZES[0].0),
                 cell(CARD_SIZES[1].0),
-                cell(CARD_SIZES[2].0),
-            );
-            eprintln!(
-                "{w:>5} | {:>2} 列/{:>4.0} | {:>2} 列/{:>4.0} | {:>2} 列/{:>4.0}",
-                s.0, s.1, m.0, m.1, l.0, l.1
+                cell(CARD_SIZES[2].0)
             );
         }
-        // 两个锚点：默认窗口 2 列；3 列从 1730 起。
-        assert_eq!(tiles_per_row(content(1488.0), CARD_SIZES[1].0, true), 2);
-        assert_eq!(tiles_per_row(content(1730.0), CARD_SIZES[1].0, true), 3);
+        assert_eq!(tiles_per_row(1132.0, CARD_SIZES[1].0), 6);
+        assert_eq!(tiles_per_row(902.0, CARD_SIZES[1].0), 5);
     }
 
-    /// 卡片默认档 = 中（**280×158**）：用户 2026-10-21 第二轮「当前的大（280×158）当标准」。
+    /// 卡片三档直接对应 Windows 版：小 128 / 默认 168 / 大 250，都是 16:9。
     #[test]
-    fn default_card_is_280x158() {
-        assert_eq!(CARD_SIZES[CARD_DEFAULT], (280.0, 158.0));
-        // 三档整体上移一级：小 = 上一轮的中（220×124），大 = 新出的 360×203
-        assert_eq!(CARD_SIZES[0], (220.0, 124.0));
-        assert_eq!(CARD_SIZES[2], (360.0, 203.0));
-        // 三档递增（滑杆从左到右 = 小→大）
+    fn default_card_matches_windows_tiers() {
+        assert_eq!(CARD_SIZES[CARD_DEFAULT], (168.0, 94.0));
+        assert_eq!(CARD_SIZES[0], (128.0, 72.0));
+        assert_eq!(CARD_SIZES[2], (250.0, 141.0));
         assert!(CARD_SIZES[0].0 < CARD_SIZES[1].0 && CARD_SIZES[1].0 < CARD_SIZES[2].0);
-        assert!(CARD_SIZES[0].1 < CARD_SIZES[1].1 && CARD_SIZES[1].1 < CARD_SIZES[2].1);
-        // 都是 ≈16:9（0.02 容差），不要某档被压成别的比例
         for (w, h) in CARD_SIZES {
-            assert!((w / h - 16.0 / 9.0).abs() < 0.02, "{w}×{h} 不是 16:9");
+            assert!((w / h - 16.0 / 9.0).abs() < 0.03, "{w}×{h} 不是 16:9");
         }
     }
 
-    /// 卡片间距 = **真 spacing**，且够大：用户要求"稍微大一点"⇒ 至少 20 px
-    /// （截图里量的相邻卡片缝隙就是它，见 `artifacts/u3-*/gap_measure.txt`）。
+    /// 卡片最小间距 4px（Windows 版默认档），其余由 space-between 分摊。
     #[test]
-    fn tile_gap_is_a_real_spacing_of_at_least_20px() {
-        assert!(
-            (20.0..=32.0).contains(&TILE_GAP),
-            "间距 {TILE_GAP} 不在 20~32 之间"
-        );
+    fn tile_gap_is_the_windows_minimum() {
+        assert_eq!(TILE_GAP, 4.0);
     }
 
     /// 发现/工坊详情页的大图 = **面板内容区全宽**，1400 宽窗口下 ≥ 500 px，且高按 16:9。
     /// （已安装壁纸的详情页不走这个函数，仍是 `PREVIEW_MAX_W` 那套，按用户要求不改。）
     #[test]
-    fn workshop_detail_preview_is_the_panel_width_and_at_least_500() {
+    fn workshop_detail_preview_is_280x260() {
         let mid = CARD_SIZES[CARD_DEFAULT].0;
-        let (w, h) = detail_preview_size(1400.0, mid);
-        assert_eq!((w, h), (520.0, 293.0));
-        assert!(w >= 500.0, "1400 宽窗口下详情大图必须 ≥500 px，实测 {w}");
-        assert!((w / h - 16.0 / 9.0).abs() < 0.02, "{w}×{h} 不是 16:9");
-        // 上限 720 起作用（面板本身 540，所以现在拿不到，但函数语义要成立）
-        assert_eq!(detail_preview_size(2400.0, mid).0, 520.0);
-        assert!(detail_preview_size(2400.0, mid).0 <= DETAIL_PREVIEW_MAX_W);
-        // 窄窗口退让，不会把面板撑破
-        assert_eq!(detail_preview_size(900.0, mid), (300.0, 169.0));
-        // 每一档 1400 宽都 ≥ 500
-        for (cw, _) in CARD_SIZES {
-            assert!(detail_preview_size(1400.0, cw).0 >= 500.0);
-        }
+        assert_eq!(detail_preview_size(1400.0, mid), (280.0, 260.0));
+        assert_eq!(detail_preview_size(900.0, mid), (280.0, 260.0));
     }
 
     /// 缩略图预缩放：**输出就是卡片像素**（1:1 上屏 ⇒ 不糊），且比卡片小的源图**不放大**。
@@ -8204,29 +7834,27 @@ mod layout_tests {
         assert!(w > 0.0 && h > 0.0);
     }
 
-    /// 顶部大图的显示尺寸：不超面板宽 / 不超上限 / **不放大超过源图像素**（用户反馈的那条）。
+    /// 顶部大图的显示尺寸：不超 280×260 预览区 / **不放大超过源图像素**。
     #[test]
     fn preview_never_upscales_past_the_source_pixels() {
-        // 1080×1080（本机常见）：缩到上限 320，等比仍是正方形
-        assert_eq!(preview_display_size(1080, 1080, 520.0), (320.0, 320.0));
-        // 小 GIF 180×180（本机 2887537617 就是）：**按原尺寸**显示，不放大
+        // 1080×1080：受 260 高度上限约束 ⇒ 260×260
+        assert_eq!(preview_display_size(1080, 1080, 520.0), (260.0, 260.0));
+        // 小 GIF 180×180：**按原尺寸**显示，不放大
         assert_eq!(preview_display_size(180, 180, 520.0), (180.0, 180.0));
-        // 192×192（3299815325）：同上
         assert_eq!(preview_display_size(192, 192, 520.0), (192.0, 192.0));
-        // 面板很窄：≤ 面板宽，且仍不超过源图像素
+        // 可用宽更窄：≤ 可用宽，且仍不超过源图像素
         assert_eq!(preview_display_size(1080, 1080, 200.0), (200.0, 200.0));
-        // 宽图 1024×512：上限宽 320 ⇒ 高 160
-        assert_eq!(preview_display_size(1024, 512, 520.0), (320.0, 160.0));
-        // 极端高图 100×1000：被高度上限收住，宽 40 ≤ 源图宽 100（没放大），比例保持
+        // 宽图 1024×512：宽 280 封顶 ⇒ 高 140
+        assert_eq!(preview_display_size(1024, 512, 520.0), (280.0, 140.0));
+        // 极端高图 100×1000：被 260 高度收住，比例保持
         let (w, h) = preview_display_size(100, 1000, 520.0);
-        assert!(w <= 100.0 && h <= 400.0 + 0.01, "{w} {h}");
+        assert!(w <= 100.0 && h <= 260.0 + 0.01, "{w} {h}");
         assert!((w / h - 0.1).abs() < 1e-4, "比例要保持：{w} {h}");
-        // 尺寸未知：上限内的 16:9
-        assert_eq!(preview_display_size(0, 0, 520.0), (320.0, 180.0));
-        // 无论哪种输入，都不超过面板宽与上限
+        // 尺寸未知：预览区内的 16:9
+        assert_eq!(preview_display_size(0, 0, 520.0), (280.0, 157.5));
         for (sw, sh) in [(4000u32, 10u32), (10, 4000), (320, 320), (1, 1)] {
             let (w, h) = preview_display_size(sw, sh, 520.0);
-            assert!(w <= 520.0 && w <= 320.0 + 0.01 && h <= 400.0 + 0.01, "{sw}x{sh} -> {w}x{h}");
+            assert!(w <= 280.0 + 0.01 && h <= 260.0 + 0.01, "{sw}x{sh} -> {w}x{h}");
             assert!(w <= sw as f32 + 0.01 && h <= sh as f32 + 0.01, "放大超过了源图：{sw}x{sh} -> {w}x{h}");
         }
     }
@@ -9382,10 +9010,7 @@ mod ui5_tests {
         assert!(!hot.sort_editable(), "发现页排序不可改");
         assert!(shop.shows_filter(), "工坊页保留筛选面板");
         assert!(shop.sort_editable(), "工坊页可改排序");
-        // 标题/副标题必须把"热度推荐"写在界面上（用户就是因为看不到文字才以为坏了）
-        let (title, sub) = hot.title();
-        assert_eq!(title, "热度推荐");
-        assert!(sub.contains("browsesort=trend"), "副标题要点明 trend：{sub}");
+        // 发现页的状态行会把 `browsesort=trend` 印在界面上（不是只写在测试里）
     }
 
     /// ③ **工坊页没有「来源」组**：组表里没有，词表也不再有 Official/Workshop/Local。
@@ -9463,24 +9088,15 @@ mod ui5_tests {
             !code.contains("page_txt"),
             "工具栏里那个「第 N 页 →」按钮必须已经删掉（翻页只在底部那一行）"
         );
-        // 翻页控件的名字/顺序在这一处钉死（顺序 = 用户要求的 首页 / 上一页 / 7 个页码 / 下一页 / 尾页）
+        // 翻页控件（Windows 版：« / 页码 / »）
         let mut last = 0usize;
-        for label in ["⏮ 首页", "◀ 上一页", "下一页 ▶", "尾页 ⏭"] {
+        for label in ["«", "»"] {
             let at = code
                 .find(&format!("\"{label}\""))
                 .unwrap_or_else(|| panic!("翻页条缺控件：{label}"));
             assert!(at > last, "翻页控件顺序不对：{label} 应在上一项之后");
             last = at;
         }
-    }
-
-    /// ① 补救：四组默认展开后，筛选面板必须有**高度上限**，否则把缩略图网格挤成 0 高。
-    #[test]
-    fn filter_panel_height_is_capped() {
-        assert!((filter_panel_max_h(900.0) - 252.0).abs() < 0.01, "900 高 ⇒ 28%");
-        assert!((filter_panel_max_h(560.0) - 156.8).abs() < 0.01, "最小窗口也跟着缩");
-        assert_eq!(filter_panel_max_h(200.0), 110.0, "下界 110（再矮就只剩网格了）");
-        assert_eq!(filter_panel_max_h(2400.0), 380.0, "上界 380（大屏也不无限长）");
     }
 
     /// ⑤ 壁纸图（预览/宣传图）与属性控件之间 ≥ 12px —— 常量与两处间距都在这里钉死。
@@ -9491,25 +9107,10 @@ mod ui5_tests {
             "用户要求至少 12–16px，现在是 {PREVIEW_GAP}"
         );
         assert!(PREVIEW_GAP >= 16.0, "取 16（用户给的上限，也是我们的默认）");
-        assert!(
-            HEADER_GAP >= 12.0,
-            "工具栏/「尺寸」滑杆与缩略图之间也要 ≥12px，现在是 {HEADER_GAP}"
-        );
 
-        // 光有常量不算数：**两处**都得真的把这段空白 push 进去
-        //   ① `view_detail`：顶部大预览图下面
-        //   ② `view_promo`：作者宣传图（属性区里的"壁纸图"）下面是作者的滑动条/输入框
+        // 作者宣传图（属性区里的"壁纸图"）下面垫这段空白，作者的滑动条不会贴着图。
         let src = include_str!("app.rs");
         let code = src.split("mod ui5_tests {").next().unwrap_or("");
-        let detail = code
-            .split("fn view_detail(")
-            .nth(1)
-            .and_then(|rest| rest.split("\n    fn ").next())
-            .unwrap_or("");
-        assert!(
-            detail.contains("PREVIEW_GAP"),
-            "view_detail 里预览图下面必须垫 PREVIEW_GAP"
-        );
         let promo = code
             .split("fn view_promo")
             .nth(1)

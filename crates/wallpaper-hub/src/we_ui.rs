@@ -220,11 +220,6 @@ fn primary_layer(t: &CTheme) -> &cosmic::cosmic_theme::Container {
     t.cosmic().primary(t.transparent)
 }
 
-/// 次级容器层（右侧详情面板）
-fn secondary_layer(t: &CTheme) -> &cosmic::cosmic_theme::Container {
-    t.cosmic().secondary(t.transparent)
-}
-
 /// 正文色（当前容器层的 on 色）
 pub fn ink_text() -> Color {
     bg_layer(&cur()).on.into()
@@ -299,21 +294,6 @@ pub fn window_style(t: &CTheme) -> ContStyle {
 /// 卡片（主容器）—— 主题的 primary 半透明档
 pub fn card_style(t: &CTheme) -> ContStyle {
     let c = primary_layer(t);
-    ContStyle {
-        background: Some(Background::Color(c.base.into())),
-        border: Border {
-            color: c.component.border.into(),
-            width: 1.0,
-            radius: radius_s(t).into(),
-        },
-        text_color: Some(c.on.into()),
-        ..ContStyle::default()
-    }
-}
-
-/// 面板（次级容器，比卡片低一档）—— 主题的 secondary 半透明档
-pub fn panel_style(t: &CTheme) -> ContStyle {
-    let c = secondary_layer(t);
     ContStyle {
         background: Some(Background::Color(c.base.into())),
         border: Border {
