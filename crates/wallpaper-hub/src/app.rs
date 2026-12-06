@@ -3626,7 +3626,7 @@ impl AppModel {
             let per_row = tiles_per_row(grid_w, self.card_w());
             let row_gap = tile_gap_for(grid_w, per_row, self.card_w());
             let playing = self.playing_id();
-            let mut rows = widget::column::with_capacity(list.len() / per_row + 1).spacing(TILE_GAP);
+            let mut rows = widget::column::with_capacity(list.len() / per_row + 1).spacing(ROW_GAP);
             let mut chunk: Vec<Element<'_, Message>> = Vec::with_capacity(per_row);
             for &entry in &list {
                 chunk.push(
@@ -3944,7 +3944,7 @@ impl AppModel {
             let per_row = tiles_per_row(grid_w, self.card_w());
             let row_gap = tile_gap_for(grid_w, per_row, self.card_w());
             let mut rows =
-                widget::column::with_capacity(self.discover_items.len() / per_row + 1).spacing(TILE_GAP);
+                widget::column::with_capacity(self.discover_items.len() / per_row + 1).spacing(ROW_GAP);
             let mut chunk: Vec<Element<'_, Message>> = Vec::with_capacity(per_row);
             for item in &self.discover_items {
                 chunk.push(self.workshop_tile(item, local_ids.contains(item.id.as_str())));
@@ -5901,8 +5901,10 @@ fn promo_stream(
 const CARD_SIZES: [(f32, f32); 3] = [(176.0, 99.0), (240.0, 135.0), (320.0, 180.0)];
 /// 默认档 = 中（240×135）。
 const CARD_DEFAULT: usize = 1;
-/// 格子之间的最小间距（Windows 版默认卡片 margin 4px；多余宽度由 space-between 分摊）。
+/// 格子之间的最小横向间距（Windows 版默认卡片 margin 4px；多余宽度由 space-between 分摊）。
 const TILE_GAP: f32 = 4.0;
+/// 上下两排缩略图之间的间距（用户要求比 Windows 版宽松，避免行与行挤在一起）。
+const ROW_GAP: f32 = 16.0;
 
 /// **属性控件与壁纸图之间的最小垂直间距**（用户 2026-10-22：「滑动条与壁纸之间加间距，
 /// 至少 12–16px，不要贴在一起」）。
@@ -7744,10 +7746,12 @@ mod layout_tests {
         }
     }
 
-    /// 卡片最小间距 4px（Windows 版默认档），其余由 space-between 分摊。
+    /// 卡片最小横向间距 4px（Windows 版默认档），其余由 space-between 分摊；
+    /// 纵向行距单独放大，避免上下两排挤在一起。
     #[test]
-    fn tile_gap_is_the_windows_minimum() {
+    fn tile_gap_and_row_gap_are_sane() {
         assert_eq!(TILE_GAP, 4.0);
+        assert!(ROW_GAP >= 12.0, "行距 {ROW_GAP} 太小");
     }
 
     /// 发现/工坊详情页的大图 = **面板内容区全宽**，1400 宽窗口下 ≥ 500 px，且高按 16:9。
