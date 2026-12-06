@@ -54,6 +54,19 @@
   **vec3**（数字 = 三分量同值），输出支持 opacity/size/color（渲染期）与
   velocity/speed/rotation/angularspeed/position（模拟期），并带 blend 窗口。变换函数
   支持 none/sine/square/saw/triangle/simplexnoise/fbmnoise。
+* **事件子粒子层**（`children[].type = eventspawn / eventfollow / eventdeath`）：
+  子层不再被跳过。`eventspawn`/`eventdeath` 在父粒子出生/死亡位置按子预设的
+  `instantaneous` 一次性爆发；`eventfollow` 为每个父粒子维护发射累加器、按子预设
+  `rate` 在父粒子当前位置持续发射（firefliestrail 等）。子层容量按
+  `子预设 maxcount × 实例上限` 在**建层前**放大，避免批缓冲截断。
+* **`inheritinitialvaluefromevent`（初始化器）**：子粒子出生时从触发事件的父粒子
+  拷贝属性。Windows 构造函数缺省 `input="setcolor"`（`FUN_1401bc980`），词汇表 =
+  输出糖表（set/multiply color/opacity/coloropacity、set/add velocity、set/multiply
+  size、set/add rotation、set/add angularvelocity）。
+* **`inheritvaluefromevent`（算子）**：每帧按父粒子当前快照重写子粒子属性
+  （缺省 `input="setcoloropacity"`，`FUN_1401c0080`；父粒子已死 ⇒ 保持最后一次的值），
+  支持 blend 窗口。官方 `inheritinitialvaluefromevent` / `inheritvaluefromevent`
+  预览场景均能渲出“子粒子继承父色”的效果。
 
 ### Fixed — Windows 2.8.42 参数读取对照（2026-12-05）
 

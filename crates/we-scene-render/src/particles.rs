@@ -691,6 +691,10 @@ pub struct Emitter {
     /// 官方 `lightning/previewthunderbolt` 就靠这一条：32 颗粒子一条闪电。
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub maxtoemitperperiod: f32,
+    /// `instantaneous`：**一次性突发**的粒子数（事件子层的 eventspawn/eventdeath
+    /// 和 inherit 预览都用它：`instantaneous: 5` + `rate: 0` ⇒ 每个事件喷 5 颗）。
+    #[serde(default, deserialize_with = "de_f32_lenient")]
+    pub instantaneous: f32,
     pub sign: String,
     /// 音频响应（OWE `ParticleAudioResponse`，`ParticleRuntime.cppm:40-46` + 用在
     /// `ParticleEmitter.cpp:181/240`）：`audioprocessingmode != 0` ⇒ 开；发射率 ×
@@ -1117,6 +1121,67 @@ pub struct RopeCfg {
     pub subdivision: i32,
 }
 
+/// 事件子层的三种触发方式（`children[].type`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    /// `eventspawn`：父粒子出生时创建子发射器实例（用完即独立）。
+    Spawn,
+    /// `eventfollow`：实例跟随父粒子，持续按子预设的 rate 发射。
+    Follow,
+    /// `eventdeath`：父粒子死亡时在死亡位置创建实例。
+    Death,
+}
+
+/// 一个父粒子的**事件快照**（`inheritinitialvaluefromevent` / `inheritvaluefromevent`
+/// 读取的字段；OWE `ParticleInstance` 的 GetEventParentParticle 对应物）。
+/// `alpha` 是本层 alpha 的近似（真实 alpha 由 alphafade 等渲染期算子决定）。
+#[derive(Debug, Clone, Copy)]
+pub struct EventSnap {
+    pub id: u64,
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+    pub color: [f32; 3],
+    pub size: f32,
+    pub alpha: f32,
+    pub rot: [f32; 3],
+    pub light: [f32; 3],
+    pub ang_vel: [f32; 3],
+}
+
+/// `inheritinitialvaluefromevent` / `inheritvaluefromevent` 的编译结果。
+#[derive(Debug, Clone, Copy)]
+struct InheritCfg {
+    /// 0 set、1 multiply、2 add（Windows 的输出糖表：set*/multiply*/add*）。
+    op: u8,
+    /// 0 color、1 color+opacity、2 opacity、3 velocity、4 size、5 rotation、
+    /// 6 angularvelocity。
+    target: u8,
+    blend: Option<Blend>,
+}
+
+impl InheritCfg {
+    /// Windows 的输出糖表（`0x140484d90` 的 14 项，`FUN_1402611f0`）。
+    fn from_input(input: &str) -> Option<(u8, u8)> {
+        Some(match input.trim().to_ascii_lowercase().as_str() {
+            "setcolor" => (0, 0),
+            "multiplycolor" => (1, 0),
+            "setopacity" => (0, 2),
+            "multiplyopacity" => (1, 2),
+            "setcoloropacity" => (0, 1),
+            "multiplycoloropacity" => (1, 1),
+            "setvelocity" => (0, 3),
+            "addvelocity" => (2, 3),
+            "setsize" => (0, 4),
+            "multiplysize" => (1, 4),
+            "setrotation" => (0, 5),
+            "addrotation" => (2, 5),
+            "setangularvelocity" => (0, 6),
+            "addangularvelocity" => (2, 6),
+            _ => return None,
+        })
+    }
+}
+
 /// 预设的 `children[]` 条目（WE 的**子粒子系统**）。
 ///
 /// `type` 缺省 = `static`：在**父对象原点**建一个子实例、按子预设自己的 `rate` 持续发射
@@ -1140,6 +1205,16 @@ impl ParticleChild {
     /// 本实现只支持 `static`（缺省也算 static）；`event*` 型返回 false。
     pub fn is_static(&self) -> bool {
         matches!(self.r#type.as_str(), "" | "static")
+    }
+
+    /// `eventspawn` / `eventfollow` / `eventdeath`（其它值 = `None`）。
+    pub fn event_kind(&self) -> Option<EventKind> {
+        match self.r#type.as_str() {
+            "eventspawn" => Some(EventKind::Spawn),
+            "eventfollow" => Some(EventKind::Follow),
+            "eventdeath" => Some(EventKind::Death),
+            _ => None,
+        }
     }
 }
 
@@ -2437,6 +2512,9 @@ pub struct Particle {
     pub seq: u64,
     /// 全局唯一 id（历史表键）。`retain` 会压缩数组，不能用下标当历史键。
     pub id: u64,
+    /// 事件子层的来源父粒子 id（0 = 不是事件子粒子）。`inheritvaluefromevent` /
+    /// `inheritinitialvaluefromevent` 靠它找到父粒子的当前/出生快照。
+    pub event_parent: u64,
 }
 
 /// 单颗 `ropetrail` 粒子的位置历史（OWE `TrailHistoryAttribute`，`ParticleRuntime.cpp:245-289`）。
@@ -2695,6 +2773,27 @@ pub struct ParticleSystem {
     /// 出生序号 / 唯一 id 的计数器（只增不减）。
     next_seq: u64,
     next_id: u64,
+    // ── 事件子层（`children[].type = eventspawn/eventfollow/eventdeath`）──────────
+    /// `None` = 普通层；`Some` = 本层由父粒子事件驱动。
+    event_kind: Option<EventKind>,
+    /// 子发射器**实例数上限**（`children[].maxcount`；缺省按父层容量兜底）。
+    event_instances: u32,
+    /// 本帧父粒子快照（lib.rs 在 update 前喂入；子层数组排在父层之前 ⇒ 滞后一帧）。
+    event_snaps: Vec<EventSnap>,
+    /// 上一帧的父粒子快照（用来检测出生/死亡事件）。
+    event_prev: Vec<EventSnap>,
+    /// `eventfollow` 的每父粒子发射累加器（键 = 父 id）。
+    event_emit_acc: std::collections::HashMap<u64, f32>,
+    /// 首次喂入快照时不要把全部现存父粒子当"刚出生"重复爆发（warmup 后）。
+    event_seen_first: bool,
+    /// 当前正在为哪个父粒子生成子粒子（`spawn` 读它来放事件载荷）。
+    spawn_event: Option<EventSnap>,
+    /// 事件子层的发射中心覆盖（父粒子位置）。
+    spawn_base: Option<[f32; 3]>,
+    /// `inheritinitialvaluefromevent` 的 (op, target) 列表。
+    inherit_init: Vec<(u8, u8)>,
+    /// `inheritvaluefromevent` 算子。
+    inherit_ops: Vec<InheritCfg>,
     /// `turbulentvelocityrandom` 的**噪声场采样点**（OWE `TurbulentVelocityRandomProgram::position`，
     /// 是程序级成员、跨 spawn 累积）：每抽一次初速就沿噪声方向推 `0.005 × timescale`，
     /// 于是相邻粒子拿到**逐渐变化**的方向（形成连贯的上升气流），而不是逐粒子独立随机。
@@ -2756,6 +2855,8 @@ impl ParticleSystem {
         let mut mapseq: Option<MapSeqCfg> = None;
         let mut mapseq_between: Option<MapSeqBetweenCfg> = None;
         let mut remap_ops: Vec<RemapValueCfg> = Vec::new();
+        let mut inherit_init: Vec<(u8, u8)> = Vec::new();
+        let mut inherit_ops: Vec<InheritCfg> = Vec::new();
         let mut init_audio = AudioCfg::default();
         let mut turb_audio = AudioCfg::default();
         // 本次：各算子的 blend-in/out（见 [`Blend`]）
@@ -2969,6 +3070,19 @@ impl ParticleSystem {
                 "remapvalue" if new_ops_on() => {
                     remap_ops.push(RemapValueCfg::from_op(op));
                 }
+                // `inheritvaluefromevent`：Windows 构造函数缺省 input 是
+                // `"setcoloropacity"`（`FUN_1401c0080`）；每帧按 blend 窗口把父粒子
+                // 的当前属性写进子粒子。
+                "inheritvaluefromevent" if new_ops_on() => {
+                    let inp = op.input.as_deref().unwrap_or("setcoloropacity");
+                    if let Some((o, t)) = InheritCfg::from_input(inp) {
+                        inherit_ops.push(InheritCfg {
+                            op: o,
+                            target: t,
+                            blend: Blend::from_op(op),
+                        });
+                    }
+                }
                 // `maintaindistancebetweencontrolpoints`：把沿 CP0→CP1 的投影夹在
                 // 线段内，垂直偏移保持不变（wallpaper-scene-renderer 同款）。
                 "maintaindistancebetweencontrolpoints" if new_ops_on() => {
@@ -3107,6 +3221,14 @@ impl ParticleSystem {
                     speed_min: vec3_of(&ini.speedmin, [0.0, 0.0, 0.0]),
                     speed_max: vec3_of(&ini.speedmax, [0.0, 0.0, 0.0]),
                 });
+            }
+            // `inheritinitialvaluefromevent`：Windows 构造函数的缺省 input 是
+            // `"setcolor"`（`FUN_1401bc980`），词汇表来自输出糖表。
+            if ini.name == "inheritinitialvaluefromevent" && new_ops_on() {
+                let inp = ini.input.as_deref().unwrap_or("setcolor");
+                if let Some(v) = InheritCfg::from_input(inp) {
+                    inherit_init.push(v);
+                }
             }
             // `turbulentvelocityrandom` 的音频响应（本机 `2481886649` 的 ember/torch）：
             // 依据强度**中**——字段名与 emitter 的 `audioprocessing*` 同族，公式借用
@@ -3307,6 +3429,16 @@ impl ParticleSystem {
             trail_time_offset: 0.0,
             next_seq: 0,
             next_id: 0,
+            event_kind: None,
+            event_instances: 1,
+            event_snaps: Vec::new(),
+            event_prev: Vec::new(),
+            event_emit_acc: std::collections::HashMap::new(),
+            event_seen_first: false,
+            spawn_event: None,
+            spawn_base: None,
+            inherit_init,
+            inherit_ops,
             tvr_pos: [0.0, 0.0, 0.0],
             emit_audio,
             init_audio,
@@ -3664,6 +3796,39 @@ impl ParticleSystem {
         (self.preset.maxcount * self.count_mul).clamp(1.0, 4096.0) as usize
     }
 
+    /// 把本层设为事件子层（`children[].type` + 实例数上限）。容量由调用方在
+    /// **建层之前**把 `preset.maxcount × 实例数` 预乘好（批缓冲要用同一个数）。
+    pub fn set_event_kind(&mut self, kind: EventKind, instances: u32) {
+        self.event_kind = Some(kind);
+        self.event_instances = instances.max(1);
+    }
+
+    /// lib.rs 每帧喂入父粒子快照（子层数组排在父层之前 ⇒ 用的是上一帧的父状态）。
+    pub fn set_event_parents(&mut self, snaps: &[EventSnap]) {
+        self.event_snaps.clear();
+        self.event_snaps.extend_from_slice(snaps);
+    }
+
+    /// 生成本层**当前**粒子的事件快照（父层被事件子层读取）。`alpha` 是本层 alpha
+    /// 的近似（真实 alpha 在渲染期由 alphafade/remap 等决定）。
+    pub fn event_snapshot(&self) -> Vec<EventSnap> {
+        let alpha = self.alpha;
+        self.particles
+            .iter()
+            .map(|p| EventSnap {
+                id: p.id,
+                pos: p.pos,
+                vel: p.vel,
+                color: p.color,
+                size: p.size,
+                alpha: (p.alpha0 * alpha).clamp(0.0, 1.0),
+                rot: p.rot,
+                light: p.color,
+                ang_vel: p.ang_vel,
+            })
+            .collect()
+    }
+
     /// 顶点批要预留的**粒子当量**：`ropetrail` 每颗粒子最多出 `segments` 个绳段
     /// （OWE `SceneParticleObjectParser.cpp:550-558`：`capacity = mesh_capacity × trail_length`）。
     /// 其它渲染器 = [`Self::capacity`]。总量封顶 65536 个粒子当量（约 26 MB 顶点缓冲）。
@@ -3980,12 +4145,17 @@ impl ParticleSystem {
         // 音频响应（OWE 把它乘在发射率上；`AudioResponseScale` 在**没有音频**时返回 1.0
         // ⇒ 本机默认一个粒子都不会多也不会少）。
         if let Some(em) = self.preset.emitter.first().cloned() {
-            let rate = (em.rate * self.rate_mul * self.emit_audio.scale(&self.audio)).max(0.0);
-            self.spawn_acc += rate * dt;
-            while self.spawn_acc >= 1.0 && self.particles.len() < maxcount {
-                self.spawn_acc -= 1.0;
-                let p = self.spawn(&em);
-                self.particles.push(p);
+            if self.event_kind.is_some() {
+                // 事件子层：粒子由父粒子出生/死亡/跟随事件驱动（见 `event_emit`）。
+                self.event_emit(&em, dt);
+            } else {
+                let rate = (em.rate * self.rate_mul * self.emit_audio.scale(&self.audio)).max(0.0);
+                self.spawn_acc += rate * dt;
+                while self.spawn_acc >= 1.0 && self.particles.len() < maxcount {
+                    self.spawn_acc -= 1.0;
+                    let p = self.spawn(&em);
+                    self.particles.push(p);
+                }
             }
         }
 
@@ -4017,6 +4187,11 @@ impl ParticleSystem {
             (self.remap_ops.clone(), self.cp.clone())
         };
         let (remap_origin, remap_time, remap_alpha) = (self.origin, self.time, self.alpha);
+        let (inherit_ops, inherit_snaps) = if self.inherit_ops.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            (self.inherit_ops.clone(), self.event_snaps.clone())
+        };
         // `vortex` 的音频模式 >0 且**没有音频** ⇒ 整条算子跳过（linux-WE `CParticle.cpp:1324-1327`）。
         let vortex = self
             .vortex
@@ -4494,6 +4669,13 @@ impl ParticleSystem {
                 remap_alpha,
                 p,
             );
+            // `inheritvaluefromevent`：按父粒子当前快照写入（父已死 ⇒ 保持不变）。
+            Self::inherit_from_events(
+                &inherit_ops,
+                &inherit_snaps,
+                p,
+                p.age / p.life.max(1e-6),
+            );
             let _ = life_mul;
         }
         self.particles.retain(|p| p.age < p.life);
@@ -4942,6 +5124,8 @@ impl ParticleSystem {
         ];
         // 对象自带 `angles` 时，发射点偏移必须跟着旋转（`emit_xform`，列主序 M[r][c]）。
         // 没给 `emit_xform` ⇒ 旧行为（只乘 scale、不旋转）。
+        // 事件子层：`spawn_base` = 父粒子位置（实例原点），局部偏移叠在它上面。
+        let base = self.spawn_base.unwrap_or(self.origin);
         let mut pos = match self.emit_xform {
             Some(m3) => {
                 let vx = m3[0] * local[0] + m3[1] * local[1] + m3[2] * local[2];
@@ -4949,15 +5133,15 @@ impl ParticleSystem {
                 let vz = m3[6] * local[0] + m3[7] * local[1] + m3[8] * local[2];
                 // origin 已经是"取消那次 y 镜像"后的值 ⇒ 偏移的 y 也反号（同一套约定）
                 [
-                    self.origin[0] + vx,
-                    self.origin[1] - vy,
-                    self.origin[2] + vz,
+                    base[0] + vx,
+                    base[1] - vy,
+                    base[2] + vz,
                 ]
             }
             None => [
-                self.origin[0] + local[0] * self.emit_scale[0],
-                self.origin[1] + local[1] * self.emit_scale[1],
-                self.origin[2] + local[2],
+                base[0] + local[0] * self.emit_scale[0],
+                base[1] + local[1] * self.emit_scale[1],
+                base[2] + local[2],
             ],
         };
         // `mapsequencearoundcontrolpoint`（初始化器）：把粒子沿控制点周围的环按序号摆位，
@@ -5190,6 +5374,139 @@ impl ParticleSystem {
             size_phase,
             seq,
             id,
+            event_parent: 0,
+        }
+    }
+
+    /// 事件子层的一帧发射：检测父粒子出生/死亡 + `eventfollow` 的持续发射。
+    ///
+    /// 语义依据官方 `particleelementpreviews`：
+    /// * `eventspawn` / `eventdeath` 子预设是 `instantaneous: N` + `rate: 0`
+    ///   ⇒ 每个事件在父粒子位置一次性喷 N 颗；
+    /// * `eventfollow`（firefliestrail 等）是 `rate: R` ⇒ 每个父粒子一个发射器实例，
+    ///   跟随父粒子、按 R 持续发射（本实现直接在父粒子当前位置生成，粒子出生后独立）。
+    fn event_emit(&mut self, em: &Emitter, dt: f32) {
+        let kind = match self.event_kind {
+            Some(k) => k,
+            None => return,
+        };
+        let burst = em.instantaneous.max(0.0).round() as usize;
+        let rate = (em.rate * self.rate_mul * self.emit_audio.scale(&self.audio)).max(0.0);
+        let snaps = self.event_snaps.clone();
+        let prev = self.event_prev.clone();
+        let prev_ids: std::collections::HashSet<u64> = prev.iter().map(|s| s.id).collect();
+        let cur_ids: std::collections::HashSet<u64> = snaps.iter().map(|s| s.id).collect();
+        let first = !self.event_seen_first;
+        self.event_seen_first = true;
+
+        // 出生事件（eventspawn / eventfollow）。第一次喂快照时把所有现存父粒子
+        // 视作已出生 —— 父层在子层 warmup 期间不喂快照，这里补一次爆发。
+        if kind != EventKind::Death {
+            for s in &snaps {
+                if first || !prev_ids.contains(&s.id) {
+                    for _ in 0..burst {
+                        if !self.emit_event_child(em, *s) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // 死亡事件：上一帧有、这一帧没有的父粒子。
+        if !first && kind == EventKind::Death {
+            for s in &prev {
+                if !cur_ids.contains(&s.id) {
+                    for _ in 0..burst {
+                        if !self.emit_event_child(em, *s) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // `eventfollow` 的持续发射：逐父粒子累加。
+        if kind == EventKind::Follow && rate > 0.0 {
+            let mut counts: Vec<(EventSnap, usize)> = Vec::new();
+            for s in &snaps {
+                let acc = self.event_emit_acc.entry(s.id).or_insert(0.0);
+                *acc += rate * dt;
+                let n = acc.floor() as usize;
+                if n > 0 {
+                    *acc -= n as f32;
+                    counts.push((*s, n));
+                }
+            }
+            self.event_emit_acc.retain(|id, _| cur_ids.contains(id));
+            for (s, n) in counts {
+                for _ in 0..n {
+                    if !self.emit_event_child(em, s) {
+                        break;
+                    }
+                }
+            }
+        }
+        self.event_prev = snaps;
+    }
+
+    /// 在父粒子快照位置生成一颗事件子粒子（带 inheritinitialvaluefromevent 初始值）。
+    fn emit_event_child(&mut self, em: &Emitter, snap: EventSnap) -> bool {
+        if self.particles.len() >= self.capacity() {
+            return false;
+        }
+        self.spawn_event = Some(snap);
+        self.spawn_base = Some(snap.pos);
+        let mut p = self.spawn(em);
+        self.spawn_base = None;
+        self.spawn_event = None;
+        p.event_parent = snap.id;
+        let list = self.inherit_init.clone();
+        for (op, target) in list {
+            Self::inherit_apply(&mut p, &snap, op, target, 1.0);
+        }
+        self.particles.push(p);
+        true
+    }
+
+    /// 把父粒子的一个属性写进子粒子（`inheritinitialvaluefromevent` /
+    /// `inheritvaluefromevent` 共用；`blend` = 0 不变、1 完全写入）。
+    fn inherit_apply(p: &mut Particle, ev: &EventSnap, op: u8, target: u8, blend: f32) {
+        if blend <= 0.0 {
+            return;
+        }
+        let write_color = |p: &mut Particle| {
+            p.color = remap_apply_vec(op, p.color, ev.color, 0, blend);
+        };
+        match target {
+            0 => write_color(p),
+            1 => {
+                write_color(p);
+                p.alpha0 = remap_apply(op, p.alpha0, ev.alpha, blend);
+            }
+            2 => p.alpha0 = remap_apply(op, p.alpha0, ev.alpha, blend),
+            3 => p.vel = remap_apply_vec(op, p.vel, ev.vel, 0, blend),
+            4 => p.size = remap_apply(op, p.size, ev.size, blend),
+            5 => p.rot = remap_apply_vec(op, p.rot, ev.rot, 0, blend),
+            6 => p.ang_vel = remap_apply_vec(op, p.ang_vel, ev.ang_vel, 0, blend),
+            _ => {}
+        }
+    }
+
+    /// `inheritvaluefromevent` 的每帧部分：按父粒子 id 找当前快照并写入（父已死 ⇒ 不变）。
+    fn inherit_from_events(
+        ops: &[InheritCfg],
+        snaps: &[EventSnap],
+        p: &mut Particle,
+        t01: f32,
+    ) {
+        if ops.is_empty() || p.event_parent == 0 {
+            return;
+        }
+        let Some(ev) = snaps.iter().find(|s| s.id == p.event_parent) else {
+            return;
+        };
+        for cfg in ops {
+            let blend = cfg.blend.map(|b| b.weight(t01)).unwrap_or(1.0);
+            Self::inherit_apply(p, ev, cfg.op, cfg.target, blend);
         }
     }
 
@@ -8551,6 +8868,7 @@ mod tests {
             size_phase: 0.0,
             seq,
             id: seq,
+            event_parent: 0,
         }
     }
 
@@ -8884,6 +9202,158 @@ mod tests {
         // 颜色在顶点 [13..16]；原色 (1,0.8,0.6) ⇒ t=0.5, xs=1, mapped=outmax=0 ⇒ r=0。
         assert!(out2[0][13].abs() < 1e-4, "红通道应被 remap 成 0，实际 {}", out2[0][13]);
         assert!((out2[0][14] - 0.8).abs() < 1e-4, "绿通道不受 outputcomponent=x 影响");
+    }
+
+    // ── 事件子层 + inherit*fromevent ──
+
+    fn event_child_preset(extra_init: &str, extra_op: &str, rate: f32, instant: f32) -> ParticlePreset {
+        serde_json::from_str(&format!(
+            r#"{{
+            "emitter":[{{"name":"sphererandom","directions":"1 1 0","distancemin":0,"distancemax":1,
+                         "rate":{rate},"instantaneous":{instant}}}],
+            "initializer":[{extra_init}
+                {{"name":"lifetimerandom","min":9,"max":9}},{{"name":"sizerandom","min":10,"max":10}}],
+            "operator":[{extra_op}{{"name":"movement"}}],
+            "renderer":[{{"name":"sprite"}}],
+            "maxcount":8
+        }}"#
+        ))
+        .unwrap()
+    }
+
+    fn snap(id: u64, pos: [f32; 3], color: [f32; 3], alpha: f32) -> EventSnap {
+        EventSnap {
+            id,
+            pos,
+            vel: [0.0; 3],
+            color,
+            size: 10.0,
+            alpha,
+            rot: [0.0; 3],
+            light: color,
+            ang_vel: [0.0; 3],
+        }
+    }
+
+    /// `eventspawn`：父粒子出生 ⇒ 在父位置爆发 `instantaneous` 颗，并记录父 id。
+    #[test]
+    fn eventspawn_bursts_at_the_parent_and_sets_the_parent_id() {
+        let mut ps = ParticleSystem::new(
+            event_child_preset("", "", 0.0, 3.0),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.set_event_kind(EventKind::Spawn, 8);
+        ps.set_event_parents(&[snap(7, [100.0, 50.0, 0.0], [1.0, 0.5, 0.25], 0.5)]);
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), 3, "eventspawn 应喷 3 颗");
+        for p in &ps.particles {
+            assert_eq!(p.event_parent, 7);
+            assert!((p.pos[0] - 100.0).abs() < 5.0, "出生点应在父位置附近");
+            assert!((p.pos[1] - 50.0).abs() < 5.0);
+        }
+        // 下一帧同一个父粒子不再重复爆发。
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), 3);
+    }
+
+    /// `eventdeath`：父粒子消失的那一帧，在它最后的位置爆发。
+    #[test]
+    fn eventdeath_bursts_at_the_last_parent_position() {
+        let mut ps = ParticleSystem::new(
+            event_child_preset("", "", 0.0, 2.0),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.set_event_kind(EventKind::Death, 8);
+        ps.set_event_parents(&[snap(3, [10.0, 20.0, 0.0], [1.0, 1.0, 1.0], 1.0)]);
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), 0, "eventdeath 不在出生时喷");
+        ps.set_event_parents(&[]);
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), 2, "死亡时应喷 2 颗");
+        assert!(ps.particles.iter().all(|p| p.event_parent == 3));
+        assert!((ps.particles[0].pos[0] - 10.0).abs() < 5.0);
+        assert!((ps.particles[0].pos[1] - 20.0).abs() < 5.0);
+    }
+
+    /// `eventfollow`：每个父粒子按 rate 持续发射（跟随位置 = 父粒子当前位置）。
+    #[test]
+    fn eventfollow_emits_continuously_per_parent() {
+        let mut ps = ParticleSystem::new(
+            event_child_preset("", "", 30.0, 0.0),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.set_event_kind(EventKind::Follow, 8);
+        ps.set_event_parents(&[snap(1, [5.0, 5.0, 0.0], [1.0, 1.0, 1.0], 1.0)]);
+        // 1/30 s × 30/s = 1 颗（第一步的首次快照不爆发，只走 rate）。
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), 1);
+        assert_eq!(ps.particles[0].event_parent, 1);
+        assert!((ps.particles[0].pos[0] - 5.0).abs() < 3.0);
+        // 没有父粒子时不再发射。
+        ps.set_event_parents(&[]);
+        let before = ps.particles.len();
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), before, "父死光后不再发射");
+    }
+
+    /// `inheritinitialvaluefromevent`（缺省 `setcolor`）：子粒子出生时拷贝父色。
+    #[test]
+    fn inheritinitialvalue_copies_the_parent_color_at_spawn() {
+        let mut ps = ParticleSystem::new(
+            event_child_preset(r#"{"name":"inheritinitialvaluefromevent"},"#, "", 0.0, 1.0),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.set_event_kind(EventKind::Spawn, 8);
+        ps.set_event_parents(&[snap(9, [0.0; 3], [0.2, 0.4, 0.6], 0.5)]);
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), 1);
+        let p = &ps.particles[0];
+        assert!((p.color[0] - 0.2).abs() < 1e-4);
+        assert!((p.color[1] - 0.4).abs() < 1e-4);
+        assert!((p.color[2] - 0.6).abs() < 1e-4);
+        // 顶点色同样应是父色（没有 colorchange 覆盖）。
+        let mut out = Vec::new();
+        ps.build(&mut out);
+        assert!((out[0][13] - 0.2).abs() < 1e-4, "顶点红 {}", out[0][13]);
+    }
+
+    /// `inheritvaluefromevent`（缺省 `setcoloropacity`）：每帧把父粒子的颜色/alpha
+    /// 写进子粒子（父死 ⇒ 保持最后一次的值）。
+    #[test]
+    fn inheritvalue_tracks_the_parent_color_and_opacity() {
+        let mut ps = ParticleSystem::new(
+            event_child_preset("", r#"{"name":"inheritvaluefromevent"},"#, 0.0, 0.0),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.set_event_kind(EventKind::Spawn, 8);
+        let mut p = mk_remap_particle(0.0, 10.0);
+        p.id = 42;
+        p.event_parent = 5;
+        ps.particles.push(p);
+        ps.set_event_parents(&[snap(5, [0.0; 3], [0.9, 0.3, 0.1], 0.25)]);
+        ps.update(1.0 / 30.0);
+        let p = &ps.particles[0];
+        assert!((p.color[0] - 0.9).abs() < 1e-4, "颜色应跟随父粒子");
+        assert!((p.alpha0 - 0.25).abs() < 1e-4, "alpha 应跟随父粒子");
+        // 父粒子死亡 ⇒ 保持最后值。
+        ps.set_event_parents(&[]);
+        ps.update(1.0 / 30.0);
+        assert!((ps.particles[0].color[0] - 0.9).abs() < 1e-4);
     }
 
 }

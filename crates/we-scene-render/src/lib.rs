@@ -3007,6 +3007,12 @@ struct ParticleInstance {
     /// `Some(i)` ⇒ **父层有存活粒子时**才出顶点（"父粒子存活期间挂子层"）；父层一颗都没有
     /// （还没到 `starttime` / 被 rate 0 掐掉）时子层不画。`None` = 普通对象层。
     gate_parent: Option<usize>,
+    /// 事件子层类型（`children[].type` = eventspawn/eventfollow/eventdeath）。
+    event_kind: Option<particles::EventKind>,
+    /// 事件子层的父层**名字**（建完后统一解析成下标：插入子层会让父下标漂移）。
+    event_parent_name: Option<String>,
+    /// 解析后的父层下标（每帧喂 `event_snapshot` 用；`None` = 父层没建出来）。
+    event_parent_idx: Option<usize>,
 }
 
 /// 一盏**场景灯**（`objects[]` 里带 `"light"` 的那个对象）—— 渲染侧需要的全部输入。
@@ -11293,6 +11299,9 @@ void main() {
                 // 没有位置信息（不该发生）⇒ `usize::MAX` = 画在全部趟之后（旧行为）。
                 insert_before: insert_at,
                 gate_parent: None,
+                event_kind: None,
+                event_parent_name: None,
+                event_parent_idx: None,
             });
 
             // ── `children[]`：static 子粒子 ────────────────────────────────────
@@ -11319,10 +11328,11 @@ void main() {
                 if !children_on {
                     break;
                 }
-                if !ch.is_static() {
+                let ev_kind = ch.event_kind();
+                if !ch.is_static() && ev_kind.is_none() {
                     if pdbg {
                         eprintln!(
-                            "[粒子子层] {} -> {}：type={} 未实现（只做 static）",
+                            "[粒子子层] {} -> {}：type={} 未实现（只做 static/event*）",
                             obj.name, ch.name, ch.r#type
                         );
                     }
@@ -11334,12 +11344,25 @@ void main() {
                     }
                     continue;
                 };
-                let Ok(cpreset) = we_scene::json::from_slice::<particles::ParticlePreset>(cb) else {
+                let Ok(mut cpreset) = we_scene::json::from_slice::<particles::ParticlePreset>(cb) else {
                     if pdbg {
                         eprintln!("[粒子子层] {} -> {}：子预设解析失败", obj.name, ch.name);
                     }
                     continue;
                 };
+                // 事件子层：每父一个实例 ⇒ **建层之前**把预设 maxcount 乘上实例上限，
+                // 让模拟容量与 GL 批缓冲用同一个数（否则批只按单实例的 maxcount 建，
+                // 实际顶点会超过批容量被截断，实测 Sona 的萤火拖尾 684 > 120）。
+                let ev_instances = ev_kind.map(|_| {
+                    if ch.maxcount > 0.0 {
+                        ch.maxcount as u32
+                    } else {
+                        64
+                    }
+                });
+                if let Some(n) = ev_instances {
+                    cpreset.maxcount = (cpreset.maxcount * n as f32).min(20000.0);
+                }
                 // 子层没有自己的 `instanceoverride`（它不在 scene.json 的对象表里）——
                 // 它**继承父对象的那一份**：OWE `SceneParticleObjectParser.cpp:608-614`
                 // 构造子层时传 `instance_override = Some(override_state.clone())`。
@@ -11372,6 +11395,10 @@ void main() {
                         // ★ 插在父层**之前**（同一 `insert_before` 边界内，列表次序 = 绘制次序）。
                         //   `gate_parent` 指向插完之后父层的新下标 `child_slot + 1`。
                         let gate = child_slot + 1;
+                        let mut csys = csys;
+                        if let Some(kind) = ev_kind {
+                            csys.set_event_kind(kind, ev_instances.unwrap_or(1).max(1));
+                        }
                         self.particle_systems.insert(
                             child_slot,
                             ParticleInstance {
@@ -11383,7 +11410,11 @@ void main() {
                                 follow: None,
                                 rate_script: None,
                                 insert_before: insert_at,
-                                gate_parent: Some(gate),
+                                // 事件子层的存活粒子要在父粒子死亡后继续画 ⇒ 不门控。
+                                gate_parent: if ev_kind.is_some() { None } else { Some(gate) },
+                                event_kind: ev_kind,
+                                event_parent_name: ev_kind.map(|_| obj.name.clone()),
+                                event_parent_idx: None,
                             },
                         );
                         child_slot += 1;
@@ -11643,6 +11674,22 @@ void main() {
                         // present 是省电档唯一通往屏幕的趟，必须保留。
                         self.fx_off_keep.insert(self.passes.len() - 1);
                     }
+                }
+            }
+        }
+        // 事件子层的父层下标：子层插在父层前面会让下标漂移 ⇒ 建完后按**名字**
+        // 统一解析（父层实例名 = `scene.json` 对象名）。
+        {
+            let names: std::collections::HashMap<String, usize> = self
+                .particle_systems
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.event_kind.is_none())
+                .map(|(i, x)| (x.name.clone(), i))
+                .collect();
+            for inst in self.particle_systems.iter_mut() {
+                if let Some(n) = inst.event_parent_name.as_deref() {
+                    inst.event_parent_idx = names.get(n).copied();
                 }
             }
         }
@@ -14356,7 +14403,34 @@ void main() {
             .iter()
             .map(|i| i.sys.count())
             .collect();
+        // 事件子层：先把所有父层的粒子快照取出来（只对真有事件子层的父层做拷贝）。
+        // 子层排在父层之前 ⇒ 这里拿到的是上一帧的父状态（滞后一帧，视觉可忽略）。
+        let event_parent_ids: std::collections::HashSet<usize> = self
+            .particle_systems
+            .iter()
+            .filter_map(|i| i.event_parent_idx)
+            .collect();
+        let event_snaps: Vec<Vec<particles::EventSnap>> = if event_parent_ids.is_empty() {
+            Vec::new()
+        } else {
+            self.particle_systems
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    if event_parent_ids.contains(&i) {
+                        s.sys.event_snapshot()
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect()
+        };
         for inst in self.particle_systems.iter_mut() {
+            if let Some(pi) = inst.event_parent_idx {
+                if let Some(snaps) = event_snaps.get(pi) {
+                    inst.sys.set_event_parents(snaps);
+                }
+            }
             // 场景属性脚本驱动的发射率（`WE_SCRIPT_AUDIO=1`；默认关时 `rate_script` 为 None
             // ⇒ 一行都不执行）。脚本读的是**本帧**的 16 段频谱（`audio::spectrum`，与
             // `sys.update` 内部取的是同一只钟/同一份快照）。
