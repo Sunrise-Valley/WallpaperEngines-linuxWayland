@@ -47,6 +47,23 @@ fn main() -> cosmic::iced::Result {
                 };
                 std::process::exit(code);
             }
+            // 诊断：按 app_id 最小化/还原任意 toplevel（截图壁纸时把其它窗口挪开）。
+            "--minimize-app" | "--unminimize-app" => {
+                let on = first == "--minimize-app";
+                let app_id = std::env::args().nth(2).unwrap_or_default();
+                if app_id.is_empty() {
+                    eprintln!("用法：wallpaper-hub --minimize-app <app_id>");
+                    std::process::exit(2);
+                }
+                let code = match win_activate::set_minimized(&app_id, on) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("[window] {} 失败：{e}", if on { "最小化" } else { "还原" });
+                        1
+                    }
+                };
+                std::process::exit(code);
+            }
             // 诊断：列出合成器里所有 toplevel（app_id / 标题 / 状态）。
             // 验收"关窗口是否真的从任务栏消失、再开是否重建同一个 app_id"用它。
             "--toplevels" => {

@@ -11,6 +11,7 @@
 pub mod library;
 pub mod local;
 pub mod native;
+pub mod steam;
 pub mod workshop;
 
 /// 遗留下来的**数据模型**（由 `proto/control.proto` 生成）。

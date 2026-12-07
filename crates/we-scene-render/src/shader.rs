@@ -153,6 +153,14 @@ pub const PRELUDE: &str = r#"
 #define frac(x) fract(x)
 #define fmod(x, y) mod(x, y)
 #define atan2(y, x) atan(y, x)
+// HLSL 的导数函数名；WE 的 shader 直接写 `ddx/ddy`（rounded_mask 就是这么用的）。
+// 桌面 GLSL 1.20 的等价物是 `dFdx/dFdy`（片元阶段可用）。加 guard，别覆盖作者自己的定义。
+#ifndef ddx
+#define ddx dFdx
+#endif
+#ifndef ddy
+#define ddy dFdy
+#endif
 #define sincos(x, s, c) { s = sin(x); c = cos(x); }
 vec4 texSample2D(sampler2D s, vec2 uv) { return texture2D(s, uv); }
 vec4 texSample2DLod(sampler2D s, vec2 uv, float lod) { return texture2D(s, uv); } // 真正的 LOD 采样以后再加
@@ -443,8 +451,27 @@ pub fn combo_defaults(bodies: &[&str]) -> Vec<String> {
     out
 }
 
-/// 抓 C 标识符（跳过 `defined` 与数字）
+/// 抓 C 标识符（跳过 `defined` 与数字）。
+///
+/// 必须先**去掉注释**：`#if TEX //if there's a texture` 这种行尾注释会被逐字符扫描，
+/// 把 `if/there/s/a/texture` 当成 combo 宏补成 `#define if 0` —— `if` 是关键字，
+/// 整个 shader 从第一个 `if (...) {` 起语法错（实测 `clipping_mask` 因此整趟失败，
+/// 画面留下未裁剪的蓝色矩形）。注释不是表达式的一部分。
 fn collect_idents(expr: &str, out: &mut Vec<String>) {
+    let mut cleaned = String::with_capacity(expr.len());
+    let mut rest = expr;
+    while let Some(start) = rest.find("/*") {
+        cleaned.push_str(&rest[..start]);
+        match rest[start + 2..].find("*/") {
+            Some(end) => rest = &rest[start + 2 + end + 2..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    cleaned.push_str(rest);
+    let expr = cleaned.split("//").next().unwrap_or("");
     let mut cur = String::new();
     let flush = |cur: &mut String, out: &mut Vec<String>| {
         if !cur.is_empty() {
@@ -1984,6 +2011,18 @@ varying vec2 v_TexCoord;
             !got.contains(&"VERSION".to_string()),
             "#ifndef 提到的必须保持未定义：{got:?}"
         );
+    }
+
+    /// 行尾注释里的英文单词不能被当成 combo：`#define if 0` 会把所有 `if` 语句
+    /// 变成 `0 (...)`（实测 clipping_mask 编译失败）。
+    #[test]
+    fn combo_defaults_ignore_trailing_comments() {
+        let body = "#if TEX //if there's a texture\nx\n#endif\n";
+        let got = combo_defaults(&[body]);
+        assert_eq!(got, vec!["TEX".to_string()], "{got:?}");
+        let body = "#if MASK /* and or not */\nx\n#endif\n";
+        let got = combo_defaults(&[body]);
+        assert_eq!(got, vec!["MASK".to_string()], "{got:?}");
     }
 
     #[test]

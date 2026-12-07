@@ -1247,6 +1247,41 @@ impl PuppetPose {
     pub fn bones(&self) -> usize {
         self.parents.len()
     }
+
+    /// 某根骨的父骨（`None` = 根）。
+    pub fn parent_of(&self, bone: usize) -> Option<usize> {
+        self.parents
+            .get(bone)
+            .copied()
+            .filter(|p| *p >= 0)
+            .map(|p| p as usize)
+    }
+
+    /// **诊断用静态骨骼标定**：把某根骨（及其子树）在父空间里平移、绕自身
+    /// 原点旋转。只用于对照 preview 校准头部姿态；默认不调用。
+    pub fn calibrate_bone(&mut self, bone: usize, dx: f32, dy: f32, rot_deg: f32) {
+        if bone >= self.base_mat.len() {
+            return;
+        }
+        let r = rot_deg.to_radians();
+        let (s, c) = r.sin_cos();
+        let trans = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, dx, dy, 0.0, 1.0,
+        ];
+        let rot = [
+            c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        self.base_mat[bone] = mat4_mul_col(&trans, &self.base_mat[bone]);
+        self.base_mat[bone] = mat4_mul_col(&self.base_mat[bone], &rot);
+        if bone < self.base_pos.len() {
+            self.base_pos[bone][0] += dx;
+            self.base_pos[bone][1] += dy;
+        }
+        if bone < self.base_quat.len() {
+            let qz = [0.0, 0.0, (r * 0.5).sin(), (r * 0.5).cos()];
+            self.base_quat[bone] = quat_mul(self.base_quat[bone], qz);
+        }
+    }
     pub fn layer_ids(&self) -> Vec<(i64, bool, f32)> {
         self.layers
             .iter()
@@ -1524,6 +1559,14 @@ impl PuppetPose {
                     quat = quat_nlerp_shortest(quat, s.quat, b);
                     euler = None;
                     touched = true;
+                }
+            }
+            if touched && std::env::var_os("WE_CLAMP_NEG_SCALE").is_some() {
+                // 诊断：负缩放按 0 处理（躲开“负缩放把眼睑镜像到脸颊”的 ghost）。
+                for v in scl.iter_mut() {
+                    if *v < 0.0 {
+                        *v = 0.0;
+                    }
                 }
             }
             local.push(if !touched {

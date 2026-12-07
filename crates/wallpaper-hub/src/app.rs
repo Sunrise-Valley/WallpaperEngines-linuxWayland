@@ -16,7 +16,7 @@ use crate::tray;
 use crate::we_ui;
 use crate::win_activate;
 use crate::wallpaper_prefs;
-use crate::wp::{library, local, native, proto, workshop};
+use crate::wp::{library, local, native, proto, steam, workshop};
 use cctk::sctk::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use cosmic::app::context_drawer;
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
@@ -242,12 +242,22 @@ pub struct AppModel {
     clip_out: Option<String>,
     /// 右侧详情面板是否显示（顶栏「显示」按钮）
     show_panel: bool,
-    /// 已安装/创意工坊页左侧筛选栏是否展开（Windows 版 230px 竖向筛选栏）
+    /// 已安装/创意工坊页左侧筛选栏是否展开（280px 竖向筛选栏；比 Windows 的 230px 宽）
     browse_filter_open: bool,
     /// 迷你模式：只显示右侧属性面板（窗口位置不动）。
     mini: bool,
     /// 迷你模式下那个 layer-shell 面板的 surface id（销毁时用）。
     mini_layer: Option<window::Id>,
+    /// 当前 Steam 工坊下载任务（同一时刻只允许一个）。
+    download: Option<DownloadState>,
+    /// 下载/登录相关的一句提示（失败详情走 `error`）。
+    steam_note: Option<String>,
+    /// 已保存 refresh token 的 Steam 账号名（只用于界面状态）。
+    steam_account: Option<String>,
+    /// 正在等待手机确认的二维码登录。
+    steam_login: Option<SteamLoginState>,
+    /// 登录完成后要自动开始下载的工坊 id。
+    pending_download: Option<String>,
     /// 设置页当前分类（0 性能 / 1 通用 / 2 音频 / 3 指针）
     settings_tab: usize,
     /// 只给截图用：属性面板开在**底部**（`--panel-bottom`）—— 本机没有输入模拟工具，
@@ -299,6 +309,29 @@ struct PromoImg {
     handle: widget::image::Handle,
     w: u32,
     h: u32,
+}
+
+/// 界面里的二维码登录状态。
+struct SteamLoginState {
+    url: String,
+    qr: Option<cosmic::widget::qr_code::Data>,
+    status: String,
+}
+
+/// 界面里的 Steam 工坊下载进度。后台线程只发事件，真正的状态都在这里。
+#[derive(Debug, Clone)]
+struct DownloadState {
+    id: String,
+    title: String,
+    phase: steam::Phase,
+    bytes: u64,
+    total: u64,
+}
+
+impl DownloadState {
+    fn percent(&self) -> Option<f32> {
+        (self.total > 0).then(|| (self.bytes as f32 / self.total as f32 * 100.0).clamp(0.0, 100.0))
+    }
 }
 
 /// 脚本化拖动（`--drag-time-scale from:to[:steps]` / `--drag-volume from:to[:steps]`）。
@@ -403,8 +436,17 @@ pub enum Message {
     DiscoverFilterReset,
     /// 防抖定时器到点：`gen` 与当前代数一致才真的去搜（否则说明用户又点了一下，作废）
     DiscoverFilterDebounce(u64),
-    /// 选中一条**没有下载到本地**的工坊条目：右侧面板显示工坊信息 + 工坊页链接（**不跳网页**）
+    /// 选中一条**没有下载到本地**的工坊条目：右侧面板显示工坊信息、下载入口和工坊页链接
+    /// （详情在本程序内，**不跳网页**）
     SelectWorkshop(String),
+    /// 下载一条工坊壁纸（未登录时先弹二维码）
+    SteamDownload(String),
+    /// 启动 Steam 手机 App 扫码登录
+    SteamLogin,
+    /// 退出 Steam 登录（删除本地 refresh token）
+    SteamLogout,
+    /// Steam 后台线程事件（二维码 / 登录 / 进度 / 完成 / 失败）
+    SteamEvent(steam::Event),
     /// 宣传图：后台下好一张（壁纸 id + 清单下标 + 原始字节）
     PromoImage(String, usize, Vec<u8>),
     /// 宣传图：这条壁纸的远程图批结束
@@ -576,6 +618,10 @@ fn msg_name(m: &Message) -> &'static str {
         Message::ColorDragEnd => "ColorDragEnd",
         Message::ToggleBrowseFilter => "ToggleBrowseFilter",
         Message::ToggleMini => "ToggleMini",
+        Message::SteamDownload(_) => "SteamDownload",
+        Message::SteamEvent(_) => "SteamEvent",
+        Message::SteamLogin => "SteamLogin",
+        Message::SteamLogout => "SteamLogout",
         Message::SettingsTab(..) => "SettingsTab",
         Message::GoPage(_) => "GoPage",
         Message::SetPromo(_) => "SetPromo",
@@ -998,7 +1044,19 @@ impl cosmic::Application for AppModel {
             browse_filter_open: false,
             mini: false,
             mini_layer: None,
-            settings_tab: 0,
+            download: None,
+            steam_note: None,
+            steam_account: steam::saved_account(),
+            steam_login: None,
+            pending_download: None,
+            // --settings-tab <0..3>：只给截图/验收用（0 性能 / 1 通用 / 2 音频 / 3 指针）
+            settings_tab: args
+                .iter()
+                .position(|a| *a == "--settings-tab")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(3),
             panel_bottom: args.contains(&"--panel-bottom"),
             settings_bottom: args.contains(&"--settings-bottom"),
             // --panel-scroll <像素>：截图时把面板滚到想看的那一段
@@ -1238,6 +1296,19 @@ impl cosmic::Application for AppModel {
         let boot = app.update(Message::KernelBoot);
         command = Task::batch(vec![command, boot]);
 
+        // --steam-login：截图/验收用，等订阅就绪后走和按钮相同的扫码登录。
+        if args.contains(&"--steam-login") {
+            command = Task::batch(vec![
+                command,
+                Task::perform(
+                    async {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                    },
+                    |_| cosmic::Action::App(Message::SteamLogin),
+                ),
+            ]);
+        }
+
         // --mini：等窗口起来后走和按钮完全相同的 ToggleMini（创建 layer 面板 + 最小化主窗）。
         if mini_arg {
             command = Task::batch(vec![
@@ -1420,6 +1491,8 @@ impl cosmic::Application for AppModel {
                 Message::UpdateConfig(update.config)
             }),
             native::subscription(),
+            // Steam 扫码登录/下载事件 → UI
+            steam::subscription(),
             // 窗口尺寸：方块缩略图按它自动决定每行放几个。
             // 带上 id：只有主窗口的 resize 能改布局（layer 面板不算）。
             cosmic::iced::window::resize_events()
@@ -2416,22 +2489,128 @@ impl cosmic::Application for AppModel {
                 return self.update(Message::DiscoverRunSearch);
             }
 
-            // ── 创意工坊：浏览 / 搜索 / 详情（**不跳网页**、零登录）──
+            // ── 创意工坊：浏览 / 搜索 / 详情 / 扫码下载 ──
             //
-            // 浏览与搜索走公开页面（`workshop` 模块，不需要任何身份）；登录 / 订阅 / 下载
-            // 这一整套入口已按用户要求删除 —— 要动手请用详情面板的 [工坊页]（明写是浏览器）。
+            // 浏览与搜索走公开接口（`workshop` 模块，不需要任何身份）。下载只支持
+            // 下载直接用 Steam 客户端协议：手机 App 扫码登录（账号拥有 WE），
+            // 不接触密码；下载先隔离、校验通过后才进壁纸库。
             Message::SelectWorkshop(id) => {
                 if self.wallpapers.iter().any(|w| w.id == id) {
                     // 已经下载到本地 ⇒ 走本地详情（有完整属性面板）
                     self.select(id);
                 } else if self.discover_items.iter().any(|i| i.id == id) {
-                    // 还没下载 ⇒ 仍然在**本程序内**看详情（右侧面板显示工坊信息 + 工坊页链接）
+                    // 还没下载 ⇒ 仍然在**本程序内**看详情（右侧面板显示工坊信息 + 下载入口）
                     self.selected = Some(id);
                     self.open_color = None;
                 } else {
                     eprintln!("[工坊] 列表里没有 {id}");
                 }
             }
+
+            // ── Steam 工坊下载（手机 App 扫码登录；不经过密码/终端）────────────
+            Message::SteamDownload(id) => {
+                if self.steam_login.is_some() {
+                    self.steam_note = Some("正在等待扫码登录，完成后再点下载".into());
+                    return Task::none();
+                }
+                if !steam::has_token() {
+                    // 没登录：把这条记为待下载，先走扫码；登录完成自动继续。
+                    self.pending_download = Some(id);
+                    if let Err(e) = self.steam_begin_login() {
+                        self.pending_download = None;
+                        self.error = Some(e);
+                    }
+                    return Task::none();
+                }
+                if let Err(e) = self.steam_begin_download(id) {
+                    self.error = Some(e);
+                }
+            }
+            Message::SteamLogin => {
+                self.pending_download = None;
+                if let Err(e) = self.steam_begin_login() {
+                    self.error = Some(e);
+                }
+            }
+            Message::SteamLogout => {
+                self.pending_download = None;
+                self.steam_login = None;
+                match steam::logout() {
+                    Ok(()) => {
+                        self.steam_account = None;
+                        self.steam_note = Some("已退出 Steam 登录（本地 token 已删除）".into());
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            Message::SteamEvent(ev) => match ev {
+                steam::Event::Qr { url } => {
+                    if let Some(login) = self.steam_login.as_mut() {
+                        login.qr = cosmic::widget::qr_code::Data::new(&url).ok();
+                        login.url = url;
+                        login.status = "用 Steam 手机 App 扫描二维码".into();
+                    }
+                }
+                steam::Event::LoginStatus { line } => {
+                    if let Some(login) = self.steam_login.as_mut() {
+                        login.status = line;
+                    }
+                }
+                steam::Event::LoginDone { account } => {
+                    eprintln!("[steam] 扫码登录成功：{account}");
+                    self.steam_account = Some(account.clone());
+                    self.steam_login = None;
+                    self.steam_note = Some(format!("Steam 登录成功：{account}"));
+                    self.error = None;
+                    if let Some(id) = self.pending_download.take()
+                        && let Err(e) = self.steam_begin_download(id)
+                    {
+                        self.error = Some(e);
+                    }
+                }
+                steam::Event::LoginFailed { error } => {
+                    eprintln!("[steam] 扫码登录失败：{error}");
+                    self.steam_login = None;
+                    self.pending_download = None;
+                    self.error = Some(format!("Steam 扫码登录失败：{error}"));
+                }
+                steam::Event::Phase { id, phase } => {
+                    if let Some(d) = self.download.as_mut()
+                        && d.id == id
+                    {
+                        d.phase = phase;
+                    }
+                }
+                steam::Event::Progress { id, bytes, total } => {
+                    if let Some(d) = self.download.as_mut()
+                        && d.id == id
+                    {
+                        d.bytes = bytes;
+                        if total > 0 {
+                            d.total = total;
+                        }
+                    }
+                }
+                steam::Event::Done { id, dir } => {
+                    if self.download.as_ref().is_some_and(|d| d.id == id) {
+                        self.download = None;
+                    }
+                    self.steam_note = Some(format!("已下载并导入：{}", dir.display()));
+                    self.error = None;
+                    // 和「刷新」走同一条扫描路径；目标目录已经在用户库根里。
+                    self.refresh_wallpapers();
+                    if self.wallpapers.iter().any(|w| w.id == id) {
+                        return self.update(Message::Select(id));
+                    }
+                }
+                steam::Event::Failed { id, error } => {
+                    eprintln!("[steam] 下载 {id} 失败：{error}");
+                    if self.download.as_ref().is_some_and(|d| d.id == id) {
+                        self.download = None;
+                    }
+                    self.error = Some(format!("下载 {id} 失败：{error}"));
+                }
+            },
 
             // ── 详情面板·作者宣传图（后台逐张下，和发现页缩略图同一种套路）──
             Message::PromoImage(id, i, bytes) => {
@@ -3262,6 +3441,55 @@ impl AppModel {
         self.refresh_wallpapers();
     }
 
+    /// 开始扫码登录：二维码由后台线程通过 [`Message::SteamEvent`] 送回。
+    fn steam_begin_login(&mut self) -> Result<(), String> {
+        steam::start_login()?;
+        self.error = None;
+        self.steam_login = Some(SteamLoginState {
+            url: String::new(),
+            qr: None,
+            status: "正在连接 Steam，生成二维码…".into(),
+        });
+        Ok(())
+    }
+
+    /// 已登录时开始下载；二维码/登录态检查在 `steam` 模块里也会再做一遍。
+    fn steam_begin_download(&mut self, id: String) -> Result<(), String> {
+        let Some(item) = self.discover_items.iter().find(|i| i.id == id).cloned() else {
+            return Err(format!("工坊列表里没有 {id}，先重新搜索一下"));
+        };
+        if item
+            .tags
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case("application") || t.eq_ignore_ascii_case("web"))
+        {
+            return Err(format!(
+                "{} 是 application/web 类型：这类壁纸会携带可执行代码，本内核不支持也不下载。",
+                item.title
+            ));
+        }
+        if !steam::has_token() {
+            return Err("还没登录 Steam：先扫码登录一次".into());
+        }
+        let Some(target_root) = library::user_roots(&self.config.library_dirs)
+            .into_iter()
+            .next()
+        else {
+            return Err("没有可用的壁纸库根目录".into());
+        };
+        steam::start_download(id.clone(), target_root)?;
+        self.error = None;
+        self.steam_note = Some(format!("开始下载：{}", item.title));
+        self.download = Some(DownloadState {
+            id,
+            title: item.title,
+            phase: steam::Phase::Starting,
+            bytes: 0,
+            total: item.size_bytes,
+        });
+        Ok(())
+    }
+
     fn refresh_wallpapers(&mut self) {
         // 列表**永远**来自本地扫描：磁盘上 project.json + scene.pkg 就够（自研内核走这条路），
         // 不用问任何人要。扫描根目录 = 用户自定义目录（默认 `~/Templates`）+ 可选的 Steam
@@ -3684,10 +3912,36 @@ impl AppModel {
     }
 
     /// 当前选中的是一条**还没下载到本地**的工坊条目时，拿它在发现页结果里的那一份
-    /// （右侧面板据此显示工坊信息 + 工坊页链接，**不跳网页**）。
+    /// （右侧面板据此显示工坊信息、扫码下载入口和工坊页链接，**不跳网页**）。
     fn selected_workshop(&self) -> Option<&workshop::Item> {
         let id = self.selected.as_deref()?;
         self.discover_items.iter().find(|i| i.id == id)
+    }
+
+    /// 二维码登录块（设置页和工坊详情共用）。
+    fn view_steam_qr(&self) -> Element<'_, Message> {
+        let Some(login) = &self.steam_login else {
+            return widget::container("").into();
+        };
+        let spacing = cosmic::theme::spacing();
+        let mut col = widget::column::with_capacity(4)
+            .spacing(spacing.space_xs)
+            .align_x(Alignment::Center)
+            .width(Length::Fill);
+        if let Some(qr) = &login.qr {
+            // QR 组件自带白底黑码，直接放进容器即可。
+            col = col.push(
+                widget::container(cosmic::widget::qr_code::QRCode::new(qr).total_size(230.0))
+                    .padding(8),
+            );
+        } else {
+            col = col.push(we_ui::label("正在生成二维码…", 12.0, we_ui::ink_dim()));
+        }
+        if !login.url.is_empty() {
+            col = col.push(we_ui::label(login.url.clone(), 9.0, we_ui::ink_dim()));
+        }
+        col = col.push(we_ui::label(login.status.clone(), 11.0, we_ui::ink_text()));
+        col.into()
     }
 
     /// 搜索 + 类型/标签筛选 + 排序之后的列表。
@@ -3777,7 +4031,7 @@ impl AppModel {
         let paused = self.native.as_ref().is_some_and(|n| n.user_paused);
         let source = crate::ui::source_bar(Page::Wallpapers, paused);
 
-        // 类型 / 标签筛选：**下拉选择**；Windows 版把它们放在左侧 230px 筛选栏里。
+        // 类型 / 标签筛选：**下拉选择**；它们放在左侧 280px 筛选栏里。
         let type_opts: Vec<String> = std::iter::once("全部".to_string())
             .chain(self.known_types.iter().cloned())
             .collect();
@@ -3879,7 +4133,7 @@ impl AppModel {
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center);
 
-        // 左侧筛选栏（230px，Windows 版 `.browseWallpaperFilter`）。
+        // 左侧筛选栏（280px；比 Windows 的 230px 宽，避免长标签挤行）。
         let filter_pane: Option<Element<_>> = self.browse_filter_open.then(|| {
             let inner = widget::scrollable(
                 widget::column::with_capacity(3)
@@ -4037,7 +4291,7 @@ impl AppModel {
     }
 
     /// 两页共用的浏览视图（Windows 版结构）：
-    /// 来源标签 → 搜索行 →［230px 筛选栏 + 网格］→ 居中翻页。
+    /// 来源标签 → 搜索行 →［280px 筛选栏 + 网格］→ 居中翻页。
     fn view_browse<'a>(
         &'a self,
         surface: BrowseSurface,
@@ -4190,7 +4444,7 @@ impl AppModel {
 
         let pagebar = self.view_page_bar(self.discover_page, self.browse_pages_total());
 
-        // 左侧筛选栏（仅工坊页；Windows 版 230px）
+        // 左侧筛选栏（仅工坊页；280px，长标签需要更多宽度）
         let filter_pane: Option<Element<_>> = filter_open.then(|| {
             widget::container(
                 widget::scrollable(self.view_workshop_filter())
@@ -4321,8 +4575,10 @@ impl AppModel {
         let next_ok = total.map_or(true, |t| cur < t.max(1));
 
         // Windows 版翻页：居中、只有 « / 页码 / »，当前页强调色。
+        // 用户 2026-12-07：翻页按键太小 ⇒ 字号 11→13、内边距 [2,7]→[5,11]、
+        // 按钮间距 2→6，整条翻页条上下留白 4→8（只放大控件，不改分页逻辑）。
         let mut row = widget::row::with_capacity(PAGE_NUMBERS as usize + 2)
-            .spacing(2.0)
+            .spacing(6.0)
             .align_y(Alignment::Center);
         row = row.push(page_button("«", prev_ok, false, Message::PageGo(cur.saturating_sub(1))));
         for p in page_window(cur, pages) {
@@ -4334,13 +4590,13 @@ impl AppModel {
                 Some(t) => format!("第 {cur} / {} 页", t.max(1)),
                 None => format!("第 {cur} 页"),
             },
-            10.5,
+            12.0,
             we_ui::ink_dim(),
         ));
 
         widget::container(row)
             .width(Length::Fill)
-            .padding([4.0, 0.0])
+            .padding([8.0, 0.0])
             .align_x(Horizontal::Center)
             .into()
     }
@@ -4511,30 +4767,31 @@ impl AppModel {
                 Message::DiscoverFilterAllNone(group.key.to_string(), section.to_string(), false),
             ));
         }
-        if !group.note.is_empty() {
-            head = head.push(we_ui::label(group.note, 10.0, we_ui::ink_dim()));
-        }
 
         let mut col = widget::column::with_capacity(2)
             .push(head)
-            .spacing(2.0);
+            .spacing(3.0);
+        // 组说明单独一行放在组头下面：挂在组头行里会被挤成两三行，把标题挤歪。
+        if open && !group.note.is_empty() {
+            col = col.push(
+                widget::container(we_ui::label(group.note, 10.0, we_ui::ink_dim()))
+                    .padding([0.0, 0.0, 0.0, 18.0])
+                    .width(Length::Fill),
+            );
+        }
         if !open {
             return col.into();
         }
 
-        // 每个小节的 chip 按窗口宽度分块（不用 flex_row：它会把格子纵向拉满）
-        let per_row = (((self.content_w() - 140.0) / 132.0).floor() as usize).clamp(2, 9);
         for section in group.sections {
-            // 小标题行：有标题、或本节自带"所有/无"（且不是组头那一对）时才印
+            // 小节 = 标题行（可选）+ 自动换行的 chip 区，整体缩进到组头文字下面。
+            let mut block = widget::column::with_capacity(2).spacing(2.0);
             if !section.title.is_empty() || (section.all_none && !group.all_none) {
                 let mut line = widget::row::with_capacity(3)
                     .spacing(6.0)
                     .align_y(Alignment::Center);
                 if !section.title.is_empty() {
-                    line = line.push(
-                        widget::container(we_ui::label(section.title, 10.0, we_ui::ink_dim()))
-                            .width(Length::Fixed(84.0)),
-                    );
+                    line = line.push(we_ui::label(section.title, 10.0, we_ui::ink_dim()));
                 }
                 if section.all_none && !group.all_none {
                     line = line.push(self.all_none_button(
@@ -4554,26 +4811,28 @@ impl AppModel {
                         ),
                     ));
                 }
-                col = col.push(line);
+                block = block.push(line);
             }
-            let mut chunk: Vec<Element<'_, Message>> = Vec::with_capacity(per_row);
-            let mut rows =
-                widget::column::with_capacity(section.opts.len() / per_row + 1).spacing(4.0);
-            for opt in section.opts {
-                let on = self.discover_filter.checked(group.key, opt.tag);
-                chunk.push(self.filter_chip(group, opt, on));
-                if chunk.len() == per_row {
-                    rows =
-                        rows.push(widget::row::with_children(std::mem::take(&mut chunk)).spacing(4.0));
-                }
-            }
-            if !chunk.is_empty() {
-                rows = rows.push(widget::row::with_children(chunk).spacing(4.0));
-            }
-            // 缩进一格，让"子组"在视觉上归到组头下面
+            // chip 用 FlexRow **按可用宽度自动换行**：以前按窗口宽度算每行个数
+            // （`content_w()` 是整页宽，不是筛选栏宽）⇒ 一行塞进 6~9 个，
+            // 文字被裁掉/挤成多行，横向竖向全乱。FlexRow 的宽度来自父容器，
+            // `align_items(Start)` 让每个 chip 保持自身高度（不纵向拉满）。
+            let chips: Vec<Element<'_, Message>> = section
+                .opts
+                .iter()
+                .map(|opt| {
+                    let on = self.discover_filter.checked(group.key, opt.tag);
+                    self.filter_chip(group, opt, on)
+                })
+                .collect();
+            let rows = widget::flex_row(chips)
+                .spacing(4)
+                .align_items(Alignment::Start)
+                .width(Length::Fill);
+            block = block.push(rows);
             col = col.push(
-                widget::container(rows)
-                    .padding([0.0, 12.0])
+                widget::container(block)
+                    .padding([0.0, 0.0, 0.0, 18.0])
                     .width(Length::Fill),
             );
         }
@@ -4624,7 +4883,8 @@ impl AppModel {
 
     /// 工坊条目：16:9 格子（发现页用，和已安装页同一种格子）
     ///
-    /// `downloaded` = 本地已有这条（标题带 ✓）。没有订阅角标 —— 登录/订阅整套 UI 已删除。
+    /// `downloaded` = 本地已有这条（标题带 ✓）。列表行不放下载/登录入口 ——
+    /// 下载在详情面板里（手机 App 扫码，见 `wp::steam`）。
     fn workshop_tile<'a>(
         &'a self,
         item: &'a workshop::Item,
@@ -4723,7 +4983,7 @@ impl AppModel {
             item.id
         );
 
-        // 只留 [工坊页]（明说是浏览器）—— 登录/订阅入口已整体删除。
+        // 列表行只留 [工坊页]（明说是浏览器）；下载入口在详情面板（手机 App 扫码）。
         let actions = widget::row::with_capacity(2)
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center)
@@ -5027,7 +5287,8 @@ fn color_bounds(i: usize) -> (f32, f32) {
 
 impl AppModel {
     /// 右侧面板的「工坊条目」一节：**还没下载到本地**的条目也能在程序里看，
-    /// 只读：浏览 / 详情 / 工坊页链接复制。**没有任何登录、订阅、下载入口**（用户要求删干净）。
+    /// 浏览 / 详情 / 工坊页链接：元数据全部来自公开接口，不需要登录。
+    /// 下载在详情面板里走 Steam 手机 App 扫码（需要拥有 WE 的账号，见 `wp::steam`）。
     ///
     fn view_workshop_detail(&self, item: &workshop::Item) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
@@ -5104,7 +5365,59 @@ impl AppModel {
                 .align_x(Horizontal::Center),
         );
         col = col.push(widget::container(chips).width(Length::Fill).align_x(Horizontal::Center));
-        // 只留「工坊页」这一个出口：明写是浏览器（不在应用内假装订阅/下载）。
+
+        // 下载：手机 App 扫码登录 Steam（不输入密码、不启动 Steam 客户端）。
+        // `application` / `web` 类型连下载都不发起 —— 自研内核不支持，而且这类内容
+        // 正是恶意样本的高发区。
+        let awaiting_here =
+            self.steam_login.is_some() && self.pending_download.as_deref() == Some(id.as_str());
+        if awaiting_here {
+            col = col.push(we_ui::label(
+                "用 Steam 手机 App 扫码，确认后自动开始下载",
+                11.0,
+                we_ui::ink_text(),
+            ));
+            col = col.push(self.view_steam_qr());
+        }
+        if let Some(d) = self.download.as_ref().filter(|d| d.id == id) {
+            let mut line = format!(
+                "{} · {} · {:.1} / {:.1} MB",
+                d.title,
+                d.phase.label(),
+                d.bytes as f64 / (1024.0 * 1024.0),
+                d.total as f64 / (1024.0 * 1024.0)
+            );
+            if let Some(pct) = d.percent() {
+                line.push_str(&format!("（{pct:.0}%）"));
+            }
+            col = col.push(we_ui::label(line, 12.0, we_ui::ink_text()));
+            if let Some(pct) = d.percent() {
+                col = col.push(cosmic::iced::widget::progress_bar(0.0..=100.0, pct));
+            }
+        } else if let Some(other) = &self.download {
+            col = col.push(we_ui::label(
+                format!("已有下载任务：{}（{}）", other.title, other.phase.label()),
+                11.0,
+                we_ui::ink_dim(),
+            ));
+        } else if awaiting_here {
+            col = col.push(we_ui::label(
+                "等待手机确认…（二维码过期后重新点下载）",
+                11.0,
+                we_ui::ink_dim(),
+            ));
+        } else {
+            col = col.push(we_ui::wide_button(
+                if self.steam_account.is_some() {
+                    "下载到壁纸库"
+                } else {
+                    "下载到壁纸库（扫码登录）"
+                },
+                "folder-download-symbolic",
+                we_ui::filled_class(),
+                Message::SteamDownload(id.clone()),
+            ));
+        }
         col = col.push(we_ui::wide_button(
             "在创意工坊打开",
             "web-browser-symbolic",
@@ -5112,7 +5425,9 @@ impl AppModel {
             Message::LaunchUrl(workshop_url(&id)),
         ));
         col = col.push(we_ui::label(
-            "想看更多/订阅/下载 ⇒ 点 [工坊页] 在浏览器或 Steam 客户端里操作；本程序只做浏览与属性调节。",
+            "下载需要拥有 Wallpaper Engine 的 Steam 账号：点下载后用 Steam 手机 App \
+             （Steam Guard → 扫描二维码）确认，不输入密码、不启动 Steam 客户端。\
+             只导入 scene / video / image，application / web 会被拒绝。",
             11.0,
             we_ui::ink_dim(),
         ));
@@ -6006,6 +6321,21 @@ impl AppModel {
                 self.wallpapers.len()
             )),
         }
+        // 登录/下载都是长任务：不管用户当前在哪个页面，状态条都显示状态。
+        if let Some(login) = &self.steam_login {
+            bits.push(format!("Steam 扫码登录：{}", login.status));
+        }
+        if let Some(d) = &self.download {
+            let mut s = format!("下载：{} · {}", d.title, d.phase.label());
+            if let Some(pct) = d.percent() {
+                s.push_str(&format!(
+                    " {pct:.0}%（{:.1}/{:.1} MB）",
+                    d.bytes as f64 / (1024.0 * 1024.0),
+                    d.total as f64 / (1024.0 * 1024.0)
+                ));
+            }
+            bits.push(s);
+        }
         // 角落只放**资源占用** + 真出了错才多一句。动作提示（"已生效 …"）不往这儿塞：
         // 它不会自己消失，会把角落长期占满。
         match self.native.as_ref() {
@@ -6419,21 +6749,21 @@ fn page_button(
 ) -> Element<'static, Message> {
     let label = label.into();
     if active {
-        return widget::button::custom(widget::text(label).size(11))
+        return widget::button::custom(widget::text(label).size(13))
             .class(we_ui::filled_class())
-            .padding([2, 7])
+            .padding([5, 11])
             .on_press_down(msg)
             .into();
     }
     if !enabled {
         // 置灰 = **没有胶囊底 + 暗字**：按下去什么都不发生，视觉上和可点的药丸按钮分得开
-        return widget::container(we_ui::label(label, 11.0, we_ui::ink_dim()))
-            .padding([2, 7])
+        return widget::container(we_ui::label(label, 13.0, we_ui::ink_dim()))
+            .padding([5, 11])
             .into();
     }
-    widget::button::custom(widget::text(label).size(11))
+    widget::button::custom(widget::text(label).size(13))
         .class(we_ui::gray_class())
-        .padding([2, 7])
+        .padding([5, 11])
         .on_press_down(msg)
         .into()
 }
@@ -7665,6 +7995,84 @@ impl AppModel {
         ));
         let app_card = crate::ui::group_box("应用", app);
 
+        // ── 工坊下载（Steam 手机 App 扫码）─────────────────────────────────
+        // 不输入密码、不依赖 Steam 客户端；登录后仅在本机保存 refresh token（0600）。
+        let mut dl = widget::column::with_capacity(8).spacing(spacing.space_xs);
+        let account_text = if self.steam_login.is_some() {
+            "等待手机扫码确认…".to_string()
+        } else {
+            self.steam_account
+                .clone()
+                .unwrap_or_else(|| "未登录（下载时会弹出二维码）".into())
+        };
+        dl = dl.push(param_row(
+            "Steam 账号",
+            we_ui::label(
+                account_text,
+                12.0,
+                if self.steam_account.is_some() {
+                    we_ui::ink_text()
+                } else {
+                    we_ui::ink_dim()
+                },
+            ),
+        ));
+        let mut actions = widget::row::with_capacity(2)
+            .spacing(spacing.space_xs)
+            .align_y(Alignment::Center);
+        if self.steam_login.is_none() {
+            actions = actions.push(we_ui::icon_button(
+                if self.steam_account.is_some() {
+                    "重新扫码登录"
+                } else {
+                    "扫码登录"
+                },
+                "system-users-symbolic",
+                we_ui::gray_class(),
+                Message::SteamLogin,
+            ));
+        }
+        if self.steam_account.is_some() {
+            actions = actions.push(we_ui::icon_button(
+                "退出登录",
+                "system-log-out-symbolic",
+                we_ui::gray_class(),
+                Message::SteamLogout,
+            ));
+        }
+        if self.steam_login.is_none() || self.steam_account.is_some() {
+            dl = dl.push(param_row("登录", actions.into()));
+        }
+        if self.steam_login.is_some() {
+            dl = dl.push(self.view_steam_qr());
+        }
+        dl = dl.push(we_ui::label(
+            "用 Steam 手机 App → Steam Guard → 扫描二维码确认。不需要输入密码，\
+             也不启动/绑定 Steam 客户端；登录后只在本机保存 refresh token（权限 0600）。\
+             只有拥有 Wallpaper Engine 的账号能下载。",
+            11.0,
+            we_ui::ink_dim(),
+        ));
+        if let Some(d) = &self.download {
+            let pct = d.percent().map(|p| format!("（{p:.0}%）")).unwrap_or_default();
+            dl = dl.push(we_ui::label(
+                format!(
+                    "{}：{} · {:.1} / {:.1} MB{}",
+                    d.title,
+                    d.phase.label(),
+                    d.bytes as f64 / (1024.0 * 1024.0),
+                    d.total as f64 / (1024.0 * 1024.0),
+                    pct
+                ),
+                11.0,
+                we_ui::ink_text(),
+            ));
+        }
+        if let Some(note) = &self.steam_note {
+            dl = dl.push(we_ui::label(note.clone(), 11.0, we_ui::ink_dim()));
+        }
+        let dl_card = crate::ui::group_box("工坊下载", dl);
+
         // ── 音频（频谱分析跟哪一路输出）────────────────────────────────────
         // 采集线程一次只钉**一个** monitor：默认档 = 跟随系统默认输出（插拔 HDMI/USB 后自动跟着变）；
         // 声音只放到非默认那一路时，在这里指定它（否则分析听不到声音、粒子音频响应不动）。
@@ -7783,7 +8191,11 @@ impl AppModel {
         let pointer_card = crate::ui::group_box("指针", pointer);
 
         let active: Element<_> = match self.settings_tab {
-            1 => app_card,
+            1 => widget::column::with_capacity(2)
+                .push(app_card)
+                .push(dl_card)
+                .spacing(8.0)
+                .into(),
             2 => audio_card,
             3 => pointer_card,
             _ => perf_card,
@@ -7907,7 +8319,7 @@ mod layout_tests {
         assert_eq!(crate::ui::left_width(content(1488.0), true), 1132.0);
         assert_eq!(crate::ui::left_width(content(1488.0), false), 1452.0);
         assert_eq!(crate::ui::DETAIL_W, 320.0);
-        assert_eq!(crate::ui::FILTER_W, 230.0);
+        assert_eq!(crate::ui::FILTER_W, 280.0);
     }
 
     /// 防抖：**连点 5 次只放行 1 次** —— 用的是 app 里**真正在跑**的那个状态机
@@ -7946,7 +8358,7 @@ mod layout_tests {
     }
 
     /// 列数：默认窗口 1488 ⇒ 左区 1132px，默认卡 240 ⇒ 4 列；
-    /// 打开 230px 筛选栏 ⇒ 902px 网格 ⇒ 3 列。
+    /// 打开 280px 筛选栏 ⇒ 852px 网格 ⇒ 3 列。
     #[test]
     fn tiles_per_row_follows_grid_width_and_card_size() {
         let (small, mid, large) = (CARD_SIZES[0].0, CARD_SIZES[1].0, CARD_SIZES[2].0);
@@ -8001,7 +8413,7 @@ mod layout_tests {
     }
 
     /// **放大后的默认密度**：1488 窗口、320 详情栏、默认档 240 ⇒ 4 列；
-    /// 打开 230 筛选栏 ⇒ 3 列。
+    /// 打开 280 筛选栏 ⇒ 3 列。
     #[test]
     fn default_window_matches_enlarged_density() {
         let (w, h) = WIN_DEFAULT;

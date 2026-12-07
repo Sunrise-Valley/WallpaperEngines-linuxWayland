@@ -26,8 +26,9 @@ pub const CONTENT_PAD_TOP: f32 = 8.0;
 pub const CONTENT_PAD_BOTTOM: f32 = 8.0;
 /// 右侧详情栏固定宽度（Windows 版 min/max-width: 320px）。
 pub const DETAIL_W: f32 = 320.0;
-/// 左侧筛选栏展开宽度（Windows 版 230px，内容 220px + 1px 分隔）。
-pub const FILTER_W: f32 = 230.0;
+/// 左侧筛选栏展开宽度：Windows 版是 230px，但中文/长标签（`Dual 7680 x 2160`、
+/// `Portrait 1440 x 2560`）在那里会挤成两三行；这里加宽到 280px，并让 chip 自动换行。
+pub const FILTER_W: f32 = 280.0;
 /// 来源标签行高。
 pub const SOURCE_ROW_H: f32 = 36.0;
 /// 底部操作条高度。

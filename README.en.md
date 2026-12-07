@@ -14,12 +14,13 @@ call into Valve's code at runtime. The scene format is defined by the wallpaper 
 themselves and cross-checked against public reimplementations; the renderer is written
 from scratch in Rust on top of `glow` + EGL/GLES.
 
-**The engine does not depend on the Steam client.** It does not log in, does not
-subscribe, does not download anything, and does not need Steam installed at all. It reads
-scene wallpapers from plain directories on your disk — see
+**The engine does not depend on the Steam client.** Steam does not need to be installed;
+optional workshop downloads speak the Steam client protocol directly and sign in with a
+Steam Mobile App QR code (an account that owns WE is required). By default it reads scene
+wallpapers from plain directories on your disk — see
 [Where wallpapers come from](#where-wallpapers-come-from).
 
-**Version:** 0.4.4 · **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed, and the
+**Version:** 0.4.5 · **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed, and the
 `libc6` caveat for the prebuilt package.
 
 ---
@@ -64,8 +65,30 @@ The kernel accepts either an absolute path in `apply` or just a wallpaper id; fo
 it looks through the same roots, so a wallpaper that moved from the Steam directory to
 `~/Templates` keeps working.
 
-Directories are opened **read-only**. Nothing is written into a Steam library, and no
-Steam account, token or SteamID is ever read or stored.
+Directories are opened **read-only**. Nothing is written into a Steam library. The app
+never reads or stores a Steam password, Steam Guard code or SteamID; optional QR login
+stores only a **refresh token** in
+`~/.local/share/wallpaper-hub/steam_token.json` (mode 0600).
+
+### Workshop downloads (optional, QR login)
+
+The built-in *Download to library* button uses the Steam client protocol with a
+**Steam Mobile App QR login**. It does not ask for a password and does not install or
+bind a Steam client:
+
+1. Use a Steam account that **owns Wallpaper Engine**, with the Steam Mobile App signed
+   in to it.
+2. In a workshop item's detail panel, click *Download to library*. A QR code appears in
+   the app; scan it with Steam Mobile → **Steam Guard → Scan QR Code** and approve.
+3. Only a **refresh token** is stored locally
+   (`~/.local/share/wallpaper-hub/steam_token.json`, mode 0600). Passwords and Steam
+   Guard codes never reach this app.
+4. Content lands in the `~/.cache/wallpaper-hub/steam` quarantine first and is moved
+   into `~/Templates/<id>/` only after structural validation (an existing id is never
+   overwritten).
+
+The import gate accepts only `scene` / `video` / `image`. `application` / `web`
+wallpapers, executables, scripts, archives and symlinks are rejected.
 
 
 ## What it does
@@ -243,7 +266,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 > git clone https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
 > cd WallpaperEngines-linuxWayland
 > packaging/build-deb.sh          # needs a Rust toolchain + the dev headers in docs/BUILDING.md
-> sudo apt install ./dist/wallpaper-hub_0.4.4_amd64.deb
+> sudo apt install ./dist/wallpaper-hub_0.4.5_amd64.deb
 > ```
 >
 > Read `libc6` of your own system with `ldd --version | head -1`; if it is below 2.43 the
@@ -254,7 +277,7 @@ install it.
 
 ```sh
 # 1. get the package (release asset, or build it yourself: see below)
-sudo apt install ./dist/wallpaper-hub_0.4.4_amd64.deb   # file lives in dist/ in this repo
+sudo apt install ./dist/wallpaper-hub_0.4.5_amd64.deb   # file lives in dist/ in this repo
 
 # 2. start it for the current user; the units are user units, no root involved
 systemctl --user daemon-reload
@@ -358,10 +381,12 @@ sudo apt remove wallpaper-hub
 * **Rendering cost grows with the scene.** A full-screen scene with many effect passes is
   GPU-heavy; the adaptive frame-rate logic exists for that reason.
 * **Wayland only** (COSMIC is the tested compositor); X11 is not implemented.
-* **No Steam integration, and none needed.** The UI scans local library directories
+* **No Steam client dependency.** The UI scans local library directories
   (`~/Templates` by default) and, if it happens to exist, the Steam workshop content
-  directory. It never logs in, subscribes, downloads, or modifies a Steam library, and a
-  machine without the Steam client is a fully supported setup.
+  directory. Optional workshop downloads use the Steam client protocol with a Mobile App
+  QR login (an account that owns WE), never the Steam client; a machine without Steam
+  remains fully supported when you do not download. Downloads get structural validation
+  (type, executables, scripts, symlinks); antivirus-engine integration is still planned.
 
 ## Environment variables
 
@@ -405,10 +430,11 @@ effect only when passed explicitly.
   no `.tex`, no ripped shaders, no workshop files, no screenshots of other people's
   wallpapers.
 * **You bring the wallpapers.** The engine plays scene directories that already exist on
-  your disk — it does not obtain, download or bundle them, and it never talks to Steam.
-  Which directories those are is up to you (see
-  [Where wallpapers come from](#where-wallpapers-come-from)); Steam is one optional source
-  among several, not a requirement.
+  your disk and does not fetch wallpapers by default. The optional download is explicitly
+  user-initiated and only fetches workshop content your Steam account is entitled to;
+  this repository does not bundle or redistribute it. Which directories you use is up to
+  you (see [Where wallpapers come from](#where-wallpapers-come-from)); Steam is one
+  optional source among several, not a requirement.
 * **No Wallpaper Engine code is used or included.** The format knowledge here was
   derived from the data files and from public reimplementation projects; no Valve or
   Wallpaper Engine binaries, shaders or source are redistributed. Wallpaper Engine is a

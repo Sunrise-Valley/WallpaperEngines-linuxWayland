@@ -13,10 +13,11 @@ GL/EGL 渲染器把画面画到 `wlr-layer-shell` 背景层上，并提供一个
 代码。场景格式由壁纸包自身的结构定义，并与公开的重实现交叉验证；渲染器是在 Rust 里
 从零写的，底层是 `glow` + EGL/GLES。
 
-**引擎不依赖 Steam 客户端。** 它不登录、不订阅、不下载，甚至完全不需要装 Steam。它只读
-磁盘上普通的目录里的场景壁纸 —— 见[壁纸从哪来](#壁纸从哪来)。
+**引擎不依赖 Steam 客户端。** 它不需要装 Steam；可选的工坊下载直接走 Steam 客户端
+协议，用 Steam 手机 App 扫码登录（需要拥有 WE 的账号）。默认只读磁盘上普通目录里的
+场景壁纸 —— 见[壁纸从哪来](#壁纸从哪来)。
 
-**版本：** 0.4.4 · **Changelog：** [CHANGELOG.md](CHANGELOG.md) —— 改了什么，以及预编译
+**版本：** 0.4.5 · **Changelog：** [CHANGELOG.md](CHANGELOG.md) —— 改了什么，以及预编译
 包的 `libc6` 注意事项。
 
 ---
@@ -58,8 +59,26 @@ GL/EGL 渲染器把画面画到 `wlr-layer-shell` 背景层上，并提供一个
 内核的 `apply` 既接受绝对路径，也接受只给壁纸 id；给 id 时它会在同一批根目录里查找，
 所以一条壁纸从 Steam 目录挪到 `~/Templates` 之后照样能用。
 
-目录一律**只读**打开。不会往 Steam 库目录里写任何东西，也不会读取或保存 Steam 账号、
-token 或 SteamID。
+目录一律**只读**打开，不会往 Steam 库目录里写任何东西。本程序不读取或保存 Steam 密码、
+Steam Guard 或 SteamID；可选的扫码登录只把 **refresh token** 存在本机
+`~/.local/share/wallpaper-hub/steam_token.json`（权限 0600）。
+
+### 从创意工坊下载（可选，手机 App 扫码）
+
+内置的「下载到壁纸库」使用 Steam 客户端协议 + **Steam 手机 App 扫码登录**，不需要
+输入密码，也不启动或绑定 Steam 客户端：
+
+1. 准备一个**拥有 Wallpaper Engine** 的 Steam 账号，以及已登录该账号的 Steam 手机 App。
+2. 在创意工坊详情面板点「下载到壁纸库」；应用内会显示二维码。用手机 Steam App →
+   **Steam Guard → 扫描二维码**，确认登录。
+3. 登录成功后只在本机保存 **refresh token**
+   （`~/.local/share/wallpaper-hub/steam_token.json`，权限 0600）；密码和 Steam Guard
+   从不经过本程序。
+4. 下载先进入 `~/.cache/wallpaper-hub/steam` 隔离目录，结构校验通过后才移进
+   `~/Templates/<id>/`（已有同 id 目录时绝不覆盖）。
+
+导入闸门只接受 `scene` / `video` / `image`；`application` / `web` 类型、可执行文件、
+脚本、压缩包和符号链接会被拒绝。
 
 ## 它能做什么
 
@@ -219,7 +238,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 > git clone https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
 > cd WallpaperEngines-linuxWayland
 > packaging/build-deb.sh          # 需要 Rust 工具链 + docs/BUILDING.md 里的开发头文件
-> sudo apt install ./dist/wallpaper-hub_0.4.4_amd64.deb
+> sudo apt install ./dist/wallpaper-hub_0.4.5_amd64.deb
 > ```
 >
 > 用 `ldd --version | head -1` 看你自己的 `libc6`；低于 2.43 的话，预编译文件不是给你的。
@@ -228,7 +247,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 
 ```sh
 # 1. 拿到包（release 附件，或自己构建：见下）
-sudo apt install ./dist/wallpaper-hub_0.4.4_amd64.deb   # 文件在本仓库 dist/ 里
+sudo apt install ./dist/wallpaper-hub_0.4.5_amd64.deb   # 文件在本仓库 dist/ 里
 
 # 2. 给当前用户启动；unit 都是 user unit，不需要 root
 systemctl --user daemon-reload
@@ -320,9 +339,10 @@ sudo apt remove wallpaper-hub
 * **渲染开销随场景增长。** 满屏、特效趟数多的场景很吃 GPU；自适应帧率逻辑就是为此存在
   的。
 * **仅 Wayland**（COSMIC 是测过的合成器）；X11 没有实现。
-* **没有 Steam 集成，也不需要。** 界面扫描本地壁纸库目录（默认 `~/Templates`），以及
-  Steam 创意工坊内容目录 —— 仅当它恰好存在。它从不登录、订阅、下载或修改 Steam 库，
-  在没有装 Steam 客户端的机器上属于完全受支持的用法。
+* **不依赖 Steam 客户端。** 界面扫描本地壁纸库目录（默认 `~/Templates`），以及
+  Steam 创意工坊内容目录 —— 仅当它恰好存在。可选下载直接使用 Steam 客户端协议 +
+  手机 App 扫码，不启动也不绑定 Steam 客户端；不下载时，没有 Steam 的机器是完全受支持
+  的用法。下载只做结构校验（类型/可执行文件/脚本/符号链接）；查毒引擎集成仍在计划中。
 
 ## 环境变量
 
@@ -362,9 +382,10 @@ sudo apt remove wallpaper-hub
 
 * **本仓库不含任何 Steam 内容，也不含任何壁纸资源。** 没有 `scene.pkg`、没有 `.tex`、
   没有扒出来的 shader、没有工坊文件、没有别人壁纸的截图。
-* **壁纸是你自己带来的。** 引擎只播放你磁盘上已经存在的场景目录 —— 它不获取、不下载、
-  不打包分发它们，也从不与 Steam 通信。具体是哪些目录由你决定（见[壁纸从哪来](#壁纸从哪来)）；
-  Steam 只是若干可选来源之一，不是必需的。
+* **壁纸是你自己带来的。** 引擎只播放你磁盘上已经存在的场景目录，默认不联网获取壁纸。
+  可选下载由你主动触发，只获取你的 Steam 账号**有权访问**的工坊内容；本仓库不打包、
+  不分发这些内容。具体用哪些目录由你决定（见[壁纸从哪来](#壁纸从哪来)）；
+  Steam 只是可选来源之一，不是必需的。
 * **没有使用也没有包含 Wallpaper Engine 的代码。** 这里的格式知识来自数据文件和公开的
   重实现项目；没有分发 Valve 或 Wallpaper Engine 的任何二进制、shader 或源码。
   Wallpaper Engine 是其各自所有者的商标；本项目与 Valve 或 Wallpaper Engine 作者无关，
@@ -381,4 +402,4 @@ sudo apt remove wallpaper-hub
 
 ---
 
-英文版：[**README.en.md（English）**](README.en.md) · 版本 0.4.4 · [CHANGELOG.md](CHANGELOG.md)
+英文版：[**README.en.md（English）**](README.en.md) · 版本 0.4.5 · [CHANGELOG.md](CHANGELOG.md)

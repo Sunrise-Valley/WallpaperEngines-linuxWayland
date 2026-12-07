@@ -1500,6 +1500,36 @@ fn anim_layer_kept(l: &we_scene::scene::AnimationLayer) -> bool {
 
 /// 一个对象的 `animationlayers` → puppet 姿态层（与 `build` 里建网格时**同一套过滤/取值**；
 /// 挂接锚点要用它才能跟着父 puppet 的动画走）。
+/// 诊断/标定：把有「眼睛」挂接子层的身体头部骨骼按 `WE_HEAD_OFFSET=dx,dy`
+/// 与 `WE_HEAD_ROT=deg` 做静态平移/旋转。头部骨骼 = 眼睛挂接骨的父骨。
+/// 只影响身体网格与它自己的眼睛/头发挂接锚点（一起动），不改其他骨骼。
+fn calibrate_face_pose(pose: &mut mdl::PuppetPose, body_mdl: &[u8]) {
+    let offset: [f32; 2] = std::env::var("WE_HEAD_OFFSET")
+        .ok()
+        .and_then(|s| {
+            let mut it = s.split(',');
+            Some([it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?])
+        })
+        .unwrap_or([0.0, 0.0]);
+    let rot: f32 = std::env::var("WE_HEAD_ROT")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0.0);
+    if offset[0] == 0.0 && offset[1] == 0.0 && rot == 0.0 {
+        return;
+    }
+    let Ok(atts) = mdl::parse_attachments(body_mdl) else {
+        return;
+    };
+    let Some(eye) = atts.iter().find(|a| a.name.contains("眼睛")) else {
+        return;
+    };
+    let Some(head) = pose.parent_of(eye.bone_index as usize) else {
+        return;
+    };
+    pose.calibrate_bone(head, offset[0], offset[1], rot);
+}
+
 fn pose_layers_of(
     obj: &we_scene::scene::Object,
     anim_start: &std::collections::HashMap<(i64, i64), (f32, f32)>,
@@ -2591,6 +2621,30 @@ fn wave_amp_rewrite(fs: &str, mode: u8) -> (String, usize) {
         } else {
             out.push_str(body);
             out.push_str(eol);
+        }
+    }
+    (out, hits)
+}
+
+/// 把 shader 里对 `g_Time` 的**使用**冻结成 0（`uniform float g_Time;` 声明保留）。
+///
+/// 只用于**静态脸**模式下的眼睛层：`effects/iris` 的顶点 shader 用
+/// `time = g_Time*0.6 + phase` 驱动虹膜纹理的采样偏移（`sin(time)*0.5` 加每秒
+/// 跳一次的 `motion2/motion4`），在屏上就是虹膜亮纹**左右游移**——用户报的
+/// 「脸部左右波动」有一部分就是它；`waterripple` 的行波同理。冻结后虹膜停在
+/// 相位 0 的静态偏移（图案本身保留，作者的 `iris_mask`/贴图一个字节不动）。
+/// `WE_FACE_FX_STILL=0` 回官方 `live` 做 A/B。
+fn freeze_g_time(src: &str) -> (String, usize) {
+    let mut out = String::with_capacity(src.len());
+    let mut hits = 0usize;
+    for line in src.split_inclusive('\n') {
+        // 声明行/宏定义行不能替换（否则 `uniform float 0.0;` 直接编译失败）。
+        let decl = line.trim_start().starts_with("uniform") || line.contains("#define g_Time");
+        if !decl && line.contains("g_Time") {
+            hits += line.matches("g_Time").count();
+            out.push_str(&line.replace("g_Time", "0.0"));
+        } else {
+            out.push_str(line);
         }
     }
     (out, hits)
@@ -4211,6 +4265,22 @@ impl SceneRenderer {
             }
         }
         let (cx0, cy0, cx1, cy1) = fit_rect(scene_w, scene_h, w as f32, h as f32, fit_mode);
+        // y 翻转放到**投影**上（配合默认的 `WE_CHAIN_MODE=owe` 原始 y-up 场景坐标；
+        // 对应 OWE 的 Vulkan y 向下视口）。旧的 fold/old 路径需要 `WE_PROJ_FLIP=0`。
+        let owe_chain = std::env::var("WE_CHAIN_MODE")
+            .map(|v| {
+                let v = v.trim();
+                v.is_empty() || v.eq_ignore_ascii_case("owe")
+            })
+            .unwrap_or(true);
+        let proj_flip = std::env::var("WE_PROJ_FLIP")
+            .map(|v| v.trim() != "0")
+            .unwrap_or(owe_chain);
+        let (cy0, cy1) = if proj_flip {
+            (scene_h - cy1, scene_h - cy0)
+        } else {
+            (cy0, cy1)
+        };
         if std::env::var_os("WE_DEBUG_PROJ").is_some() {
             eprintln!(
                 "[投影] 目标 {w}x{h}（比 {:.4}）  场景 {scene_w}x{scene_h}（比 {:.4}）  取景={fit_mode:?}  ⇒ 可见区 x[{cx0},{cx1}] y[{cy0},{cy1}] = {:.0}x{:.0}",
@@ -4221,20 +4291,14 @@ impl SceneRenderer {
             );
         }
         let gl = gl?;
-        // ⚠ WE 的场景坐标是 **y 向下**（原点左上、y 越大越靠下），而 GL 的 NDC 是 y 向上。
-        // ⚠ **这里不能翻 Y**（历史教训：以前为压住"上下颠倒"的症状，把 (bottom, top) 反着传，
-        // 结果变成"投影翻一次 + 输出路径再翻一次"⇒ 不同壁纸表现不一致）。
-        // 权威依据（三方一致）：
-        // ① WE 原版 shader：全程不翻 V；唯一的 `-y` 在 `#ifdef HLSL` 的**屏幕坐标**上
-        // （`~/Downloads/wallpaper_engine/assets/shaders/genericimage3.vert`）；
-        // 原版特效 shader 更直接写了：`pointer.y = 1.0 - pointer.y; // Flip pointer screen
-        // space Y to match texture space Y` ⇒ 屏幕空间与纹理空间 Y 相反，翻转只发生在
-        // "进纹理空间"那一次；
-        // ② Linux 移植项目（`linux-wallpaperengine`）`Camera.cpp:49`：
-        // `glm::ortho(-w/2, w/2, -h/2, h/2, …)` —— 普通正交，一次不翻；
-        // 那"一次翻转"落在**最终合成的 UV 端点**上（`WallpaperState.cpp` 的 `resetUVs`：
-        // `vstart/vend` 按输出目标（默认帧缓冲 vs FBO）取 0/1 还是 1/0）。
-        // ⇒ 结论：**投影保持普通（+y = 屏幕上方），翻转只在输出边界发生一次**。
+        // **坐标约定（2026-12-07 结构性修正）**：
+        // * 默认 `WE_CHAIN_MODE=owe` 用 **OWE/Windows 的原始 scene-graph**：对象 origin
+        //   是 y-up 像素坐标，父世界 × 对象 TRS，不折叠、不逐层镜像。y 翻转在这里
+        //   （投影）做一次，等价于 OWE 的 Vulkan y-down 视口。
+        // * 旧的 fold/old 路径仍用 y-down 场景坐标 + 逐层/根镜像，必须显式
+        //   `WE_CHAIN_MODE=fold`（或 `old`）且 `WE_PROJ_FLIP=0` 做 A/B。
+        // linux-wallpaperengine 的 `glm::ortho` 不翻、翻转落在最终 UV 端点，是第三种
+        // 口径；我们默认选 OWE 的原始节点约定，避免"场景镜像 + 锚点半尺度"的混用。
         let proj = Mat4::ortho(cx0, cx1, cy0, cy1, -1000.0, 1000.0);
         let white = gl.make_white_texture()?;
         // ── 相机视差（`general.cameraparallax*`）────────────────────────────────
@@ -5413,7 +5477,10 @@ void main() {
             // 实现上 `ref` 模式与旧模式在**无父链（chain 长度 1）时逐位等价**（所以 A 与
             // Ice Princess 的居中单层不受影响）；差别只在"翻几次"。
             // 开关：`WE_CHAIN_MODE=old` 回旧行为做 A/B。
-            let chain_mode = std::env::var("WE_CHAIN_MODE").unwrap_or_default();
+            // 默认走 **OWE/Windows 的原始 scene-graph**（父世界 × 对象 TRS，无折叠/
+            // 无逐层 y 镜像）；`WE_CHAIN_MODE=fold|old` 仍可回旧的兼容路径做 A/B。
+            let chain_mode = std::env::var("WE_CHAIN_MODE")
+                .unwrap_or_else(|_| "owe".to_string());
             // `root_is_container`（无 image/particle/font/sound/shape 的分组锚点，如 202/943）
             // 现在**只**供 `WE_CHAIN_MODE=old` 的逐层镜像口径使用；默认路径不再按拓扑选路。
             let root_is_container = chain.last().map(|r| {
@@ -5439,6 +5506,33 @@ void main() {
             // 显式 A/B 旋钮仍保留：`WE_CHAIN_MODE=old`（逐层矩阵 + 逐层镜像）、
             // `WE_Y_MIRROR=fold`（对折叠后的**和**翻一次）。`legacy_anchor`/`WE_LANDING=legacy`
             // 也仍走旧路。
+            // 实验：OWE/Windows 的**原始 scene-graph** 约定（不做逐层/根镜像、不折叠
+            // 特殊处理）——父世界矩阵 × 对象 TRS。配合 `WE_PROJ_FLIP=1` 把 y 翻转
+            // 放到投影上，才能和 OWE 的 Vulkan y 向下视口等价。
+            if chain_mode == "owe" {
+                let p3 = |s: &str| we_scene::scene::parse_vec3(s).unwrap_or([0.0, 0.0, 0.0]);
+                let mut m = Mat4::identity();
+                let mut sc_chain = [1.0f32, 1.0, 1.0];
+                for o in chain.iter().rev() {
+                    let t = p3(&o.origin);
+                    let s = we_scene::scene::parse_vec3(&o.scale).unwrap_or([1.0, 1.0, 1.0]);
+                    let a = p3(&o.angles);
+                    sc_chain = [sc_chain[0] * s[0], sc_chain[1] * s[1], sc_chain[2] * s[2]];
+                    m = m.mul(
+                        &Mat4::translate(t)
+                            .mul(&Mat4::rotate_z(a[2]))
+                            .mul(&Mat4::rotate_y(a[1]))
+                            .mul(&Mat4::rotate_x(a[0]))
+                            .mul(&Mat4::scale(s[0], s[1], s[2])),
+                    );
+                }
+                return WorldInfo {
+                    m,
+                    raw_origin: [m.m[12], m.m[13], m.m[14]],
+                    mirrored_here: false,
+                    scale: sc_chain,
+                };
+            }
             if chain_mode != "old" && chain.len() > 1 && !legacy_anchor && !legacy_landing {
                 let p3 = |s: &str| we_scene::scene::parse_vec3(s).unwrap_or([0.0, 0.0, 0.0]);
                 let root = *chain.last().unwrap();
@@ -5578,8 +5672,249 @@ void main() {
         // （见 `ParticleInstance::insert_before`）。`obj_boundary[k]` = 排在对象 k 前面的对象
         // 一共 push 了多少趟；粒子对象自己也在 `objects` 里，所以查它那一格就是它的插入点。
         let mut obj_boundary: Vec<usize> = vec![0; scene.objects.len()];
+        // 每个 puppet 层实际生效的 y 落点修正。挂在 puppet 父层下的子网格（眼睛/头发/
+        // 链条…）必须继承父层的同一个 Δy，否则会与身体上下分离。
+        let mut mesh_yfix_by_id: std::collections::HashMap<i64, f32> =
+            std::collections::HashMap::new();
+        // 诊断 A/B：`WE_NO_FX_IDS=36,168` 临时去掉这些对象的特效链（其余照常），
+        // 用来判断"脸波动/双层脸"是哪一层的特效造成的。
+        let no_fx_ids: Vec<i64> = std::env::var("WE_NO_FX_IDS")
+            .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        // 诊断 A/B：按特效文件名片段去掉某一类特效（如 `WE_NO_FX_NAME=iris`）。
+        let no_fx_name: Option<String> = std::env::var("WE_NO_FX_NAME").ok();
+        // 诊断 A/B：给指定对象层加一个场景空间平移（`WE_OBJ_OFFSET_IDS=36` +
+        // `WE_OBJ_OFFSET=dx,dy`），只动这一层，不动挂接子层。
+        let obj_offset: [f32; 2] = std::env::var("WE_OBJ_OFFSET")
+            .ok()
+            .and_then(|s| {
+                let mut it = s.split(',');
+                Some([it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?])
+            })
+            .unwrap_or([0.0, 0.0]);
+        let obj_offset_ids: Vec<i64> = std::env::var("WE_OBJ_OFFSET_IDS")
+            .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        // 诊断 A/B：按对象 id 跳过 y 落点修正（`WE_YFIX_SKIP_IDS=826`）。
+        let yfix_skip_ids: Vec<i64> = std::env::var("WE_YFIX_SKIP_IDS")
+            .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        // 诊断 A/B：按对象 id 跳过 rect-chain / 图层空间（`WE_RECT_SKIP_IDS=826`）。
+        let rect_skip_ids: Vec<i64> = std::env::var("WE_RECT_SKIP_IDS")
+            .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        // 诊断 A/B：反转指定网格对象的三角形绘制顺序（`WE_REVERSE_TRIS_IDS=168`）。
+        // 眼睛模型的虹膜三角形在索引缓冲里平均位置 2079，白色眼睑/眼白平均 5623
+        // ⇒ 按原顺序眼睑会盖住虹膜。反转后虹膜最后画，用来验证遮挡关系。
+        let reverse_tris_ids: Vec<i64> = std::env::var("WE_REVERSE_TRIS_IDS")
+            .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        // 脸/眼睛同步（默认开）：有「眼睛」挂接子层的 puppet 父层**冻结骨骼动画**。
+        // 3842265910 的身体动画 2448/2518 让脸皮单独变形，而眼睛是独立 puppet
+        // （动画 327）只挂到头骨 ⇒ 两者不同步，波动时露出底层脸轮廓。冻结父层动画
+        // 后脸皮和眼睛都按静止姿态，眼睛不再相对脸漂移；水波/发丝 shader 仍动。
+        // `WE_STATIC_FACE=0` 回旧行为做 A/B。
+        let static_face_parents: std::collections::HashSet<i64> =
+            if std::env::var("WE_STATIC_FACE").ok().as_deref() == Some("0") {
+                std::collections::HashSet::new()
+            } else {
+                scene
+                    .objects
+                    .iter()
+                    .filter_map(|o| {
+                        let stem = o
+                            .image
+                            .as_deref()
+                            .map(|p| p.rsplit('/').next().unwrap_or(p))
+                            .unwrap_or("");
+                        if stem.trim_end_matches(".json").contains("眼睛") {
+                            o.parent
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            };
+        // 静态脸 ⇒ 头部相关层的**时间特效**冻在 g_Time=0：
+        // * 眼睛层：`effects/iris` 的虹膜游移、`waterripple` 的行波。3842265910
+        //   的虹膜 shader 用 `sin(g_Time*0.6)*0.5 + 每秒跳变` 采样 ⇒ 瞳孔亮纹在
+        //   眼里左右漂；实测关掉眼睛全部特效后，虹膜区 2.6s 时差 mean 1.78 →
+        //   0.002（逐像素静止）。
+        // * 冻结的身体层自身：它的水波/摆动特效在**角色轮廓外**的水面上产生位移，
+        //   沿脸/颈边缘形成一条会左右滑动的亮边（实测关掉身体特效后，脸区 t=0 vs 4s
+        //   时差 mean 3.35 → 1.71，差图正好是脸/颈轮廓那一圈；脸皮内部始终为 0）。
+        //   冻结后轮廓稳定；远处背景/镜子的水波（其它层）仍然播放。
+        // 只冻 `g_Time`，不改采样/遮罩/贴图。`WE_FACE_FX_STILL=0` 回 `live` 做 A/B。
+        let face_freeze_objs: std::collections::HashSet<i64> = if static_face_parents.is_empty()
+            || !env_flag("WE_FACE_FX_STILL", true)
+        {
+            std::collections::HashSet::new()
+        } else {
+            let mut s: std::collections::HashSet<i64> =
+                static_face_parents.iter().copied().collect();
+            s.extend(scene.objects.iter().filter_map(|o| {
+                let pid = o.parent?;
+                if !static_face_parents.contains(&pid) {
+                    return None;
+                }
+                let stem = o
+                    .image
+                    .as_deref()
+                    .map(|p| p.rsplit('/').next().unwrap_or(p))
+                    .unwrap_or("");
+                stem.trim_end_matches(".json")
+                    .contains("眼睛")
+                    .then_some(o.id)
+            }));
+            s
+        };
+        // 静态脸 ⇒ **脸前的平图像头发**（刘海/侧发）水波位移归零（amp0）。
+        // 这些子层没有 puppet（`puppet_diag` 无匹配对象）⇒ `wave_nphase_mode`
+        // 对平图像层取官方 `live`，水波把整束发丝左右推 4–8 px、扫过眼睛和脸。
+        // 实测（3842265910，t=0 vs 4s）：只关这 6 层的水波，脸区（眼/鼻/嘴/耳）
+        // 时差 mean 7.9 → 2.7；再关眼睛特效 → 1.8 ⇒ 脸的几何本来就是静止的
+        // （耳/镜框 12 帧整数搜索 0,0），剩下的“波动”就是这两类 shader 时间项。
+        // 判据：父层 ∈ static_face_parents、图像名含 `头发`/不含 `后`、高度 ≤ 父层
+        // 0.6 倍（本场景 159 头发3 = 0.553 命中；147 长整发 = 1.26、150 后发 = 0.45
+        // 但含 `后` ⇒ 都不动，长发/场景水波保留）。`WE_FACE_HAIR_STILL=0` 做 A/B。
+        let face_hair_still_ids: std::collections::HashSet<i64> = if static_face_parents.is_empty()
+            || !env_flag("WE_FACE_HAIR_STILL", true)
+        {
+            std::collections::HashSet::new()
+        } else {
+            scene
+                .objects
+                .iter()
+                .filter_map(|o| {
+                    let pid = o.parent?;
+                    if !static_face_parents.contains(&pid) {
+                        return None;
+                    }
+                    let stem = o
+                        .image
+                        .as_deref()
+                        .map(|p| p.rsplit('/').next().unwrap_or(p))
+                        .unwrap_or("");
+                    let stem = stem.trim_end_matches(".json");
+                    if !stem.contains("头发") || stem.contains("后") {
+                        return None;
+                    }
+                    let parent_h = by_id
+                        .get(&pid)
+                        .and_then(|p| we_scene::scene::parse_vec2(&p.size))
+                        .map(|v| v[1])
+                        .unwrap_or(0.0);
+                    let h = we_scene::scene::parse_vec2(&o.size)
+                        .map(|v| v[1])
+                        .unwrap_or(0.0);
+                    (h > 0.0 && (parent_h <= 0.0 || h <= parent_h * 0.6)).then_some(o.id)
+                })
+                .collect()
+        };
+        // 诊断 A/B：把指定对象提到最前（画在人物后面）。用来验证"长发层该不该在
+        // 身体前面"，不改默认顺序。
+        let mut obj_order: Vec<usize> = (0..scene.objects.len()).collect();
+        if let Ok(s) = std::env::var("WE_BEHIND_IDS") {
+            let ids: Vec<i64> = s
+                .split(',')
+                .filter_map(|x| x.trim().parse().ok())
+                .collect();
+            if !ids.is_empty() {
+                obj_order.sort_by_key(|&i| (!ids.contains(&scene.objects[i].id), i));
+            }
+        }
+        // 诊断 A/B：`WE_ORDER_MOVE=<id>:<before_id>` 把某个对象挪到另一个对象前面，
+        // 用来验证眼睛/刘海的 z 序。
+        if let Ok(s) = std::env::var("WE_ORDER_MOVE") {
+            let mut it = s.split(':');
+            let id: Option<i64> = it.next().and_then(|x| x.trim().parse().ok());
+            let before: Option<i64> = it.next().and_then(|x| x.trim().parse().ok());
+            if let (Some(id), Some(before)) = (id, before) {
+                if let Some(from) = obj_order.iter().position(|&i| scene.objects[i].id == id) {
+                    let idx = obj_order.remove(from);
+                    if let Some(to) = obj_order.iter().position(|&i| scene.objects[i].id == before) {
+                        obj_order.insert(to, idx);
+                    } else {
+                        obj_order.insert(from, idx);
+                    }
+                }
+            }
+        }
+        // 眼睛/刘海 z 序：同一 puppet 父层下，眼睛子层应画在**前排刘海之前**、
+        // 后排头发之后（正常观感 = 头发盖住眼睛）。场景 JSON 的声明顺序不一定
+        // 等于这个深度顺序（3842265910 把眼睛声明在刘海之后 ⇒ 眼睛/眼白会盖在
+        // 刘海上）。这里只做一步：把"眼睛"子层挪到第一个"前排头发"兄弟之前。
+        // 判据：图像名含 `眼睛`；前排头发 = 图像名含 `头发`、不含 `后`、且高度
+        // 不超过父层一半（长整发/后发留在眼睛后面）。`WE_EYE_ORDER=0` 关掉做 A/B。
+        if std::env::var("WE_EYE_ORDER").ok().as_deref() != Some("0") {
+            let stem = |o: &we_scene::scene::Object| -> String {
+                o.image
+                    .as_deref()
+                    .map(|p| p.rsplit('/').next().unwrap_or(p))
+                    .unwrap_or("")
+                    .trim_end_matches(".json")
+                    .to_string()
+            };
+            let mut moves: Vec<(i64, i64)> = Vec::new();
+            for obj in &scene.objects {
+                if !stem(obj).contains("眼睛") {
+                    continue;
+                }
+                let Some(pid) = obj.parent else { continue };
+                let Some(pobj) = by_id.get(&pid) else { continue };
+                let parent_h = we_scene::scene::parse_vec2(&pobj.size).unwrap_or([0.0, 0.0])[1];
+                let Some(eye_pos) = obj_order
+                    .iter()
+                    .position(|&i| scene.objects[i].id == obj.id)
+                else {
+                    continue;
+                };
+                let first_front = obj_order.iter().position(|&i| {
+                    let s = &scene.objects[i];
+                    if s.parent != Some(pid) {
+                        return false;
+                    }
+                    let ss = stem(s);
+                    let sh = we_scene::scene::parse_vec2(&s.size).unwrap_or([0.0, 0.0])[1];
+                    ss.contains("头发")
+                        && !ss.contains("后")
+                        && (parent_h <= 0.0 || sh <= parent_h * 0.5)
+                });
+                if let Some(front_pos) = first_front {
+                    if front_pos < eye_pos {
+                        moves.push((obj.id, scene.objects[obj_order[front_pos]].id));
+                    }
+                }
+            }
+            for (eye_id, front_id) in moves {
+                let eye_pos = obj_order
+                    .iter()
+                    .position(|&i| scene.objects[i].id == eye_id);
+                let front_pos = obj_order
+                    .iter()
+                    .position(|&i| scene.objects[i].id == front_id);
+                if let (Some(eye_pos), Some(front_pos)) = (eye_pos, front_pos) {
+                    if front_pos < eye_pos {
+                        let eye = obj_order.remove(eye_pos);
+                        obj_order.insert(front_pos, eye);
+                    }
+                }
+            }
+        }
 
-        for (idx, obj) in scene.objects.iter().enumerate() {
+        for idx in obj_order {
+            let obj_owned = (no_fx_ids.contains(&scene.objects[idx].id)
+                || no_fx_name.is_some())
+            .then(|| {
+                let mut o = scene.objects[idx].clone();
+                if no_fx_ids.contains(&o.id) {
+                    o.effects.clear();
+                } else if let Some(n) = &no_fx_name {
+                    o.effects.retain(|e| !e.file.contains(n.as_str()));
+                }
+                o
+            });
+            let obj = obj_owned.as_ref().unwrap_or(&scene.objects[idx]);
             // 记边界必须在**任何 `continue` 之前**（跳过的对象不产生趟，边界自然沿用上一个值）。
             if idx < obj_boundary.len() {
                 obj_boundary[idx] = self.passes.len();
@@ -5863,7 +6198,9 @@ void main() {
                             // `WE_ANIM_POSE=0` 退回"只用 MDLS 参考姿态"的老行为做 A/B；
                             // `WE_MESH_ANIM=0` 只关"随时间动"（保持 t=0 静态姿态）。
                             let layers: Vec<mdl::PoseLayer> =
-                                if std::env::var("WE_ANIM_POSE").ok().as_deref() == Some("0") {
+                                if static_face_parents.contains(&obj.id)
+                                    || std::env::var("WE_ANIM_POSE").ok().as_deref() == Some("0")
+                                {
                                     Vec::new()
                                 } else {
                                     obj.animation_layers
@@ -5889,7 +6226,161 @@ void main() {
                                         .collect()
                                 };
                             match mdl::parse_with_layers(&bytes, &layers, 0.0) {
-                                Ok(m) => {
+                                Ok(mut m) => {
+                                    // 眼睛网格：虹膜三角形在索引缓冲里平均位置 ~2079，
+                                    // 白色眼睑/眼白 ~5623；按原顺序眼睑会盖住虹膜。
+                                    // 眼睛材质是 translucent + depthtest disabled，
+                                    // 最终可见顺序就是绘制顺序 ⇒ 对眼睛网格反转三角形，
+                                    // 让虹膜最后画（3842265910 实测瞳孔/虹膜出现）。
+                                    // `WE_EYE_TRI_ORDER=0` 可关；`WE_REVERSE_TRIS_IDS`
+                                    // 仍可点名其他对象做 A/B。
+                                    let image_stem = obj
+                                        .image
+                                        .as_deref()
+                                        .map(|p| p.rsplit('/').next().unwrap_or(p))
+                                        .unwrap_or("");
+                                    let eye_tris = image_stem
+                                        .trim_end_matches(".json")
+                                        .contains("眼睛")
+                                        && std::env::var("WE_EYE_TRI_ORDER").ok().as_deref()
+                                            != Some("0");
+                                    if eye_tris {
+                                        // 眼睛 mesh 的**三角形按贴图颜色分三层**：
+                                        //   0 = 白/巩膜（含闭眼眼睑）→ 先画；
+                                        //   1 = 蓝虹膜/瞳孔 → 中画；
+                                        //   2 = 深色睫毛/眉毛 → 最后画。
+                                        // translucent + depthtest disabled ⇒ 绘制顺序
+                                        // 就是可见顺序。这样虹膜不会被半透明巩膜
+                                        // 盖成一层“膜”，睫毛/眉毛仍压在最上面。
+                                        let tex_name = model_json
+                                            .as_ref()
+                                            .and_then(|v| {
+                                                v.get("material").and_then(|x| x.as_str())
+                                            })
+                                            .and_then(|mat| read_json(mat))
+                                            .and_then(|b| {
+                                                we_scene::json::from_slice::<serde_json::Value>(
+                                                    &b,
+                                                )
+                                                .ok()
+                                            })
+                                            .and_then(|mj| {
+                                                mj.get("passes")?
+                                                    .get(0)?
+                                                    .get("textures")?
+                                                    .get(0)?
+                                                    .as_str()
+                                                    .map(str::to_string)
+                                            });
+                                        let tex_rgba = tex_name.as_deref().and_then(|name| {
+                                            let bytes = read_json(&format!(
+                                                "materials/{name}.tex"
+                                            ))
+                                            .or_else(|| {
+                                                pkg.find_suffix(&format!("{name}.tex"))
+                                                    .and_then(|e| pkg.slice(pkg_bytes, e))
+                                                    .map(|b| b.to_vec())
+                                            })?;
+                                            match we_scene::tex::decode(&bytes).ok()? {
+                                                we_scene::tex::Decoded::Rgba(p) => {
+                                                    Some((p.width, p.height, p.rgba))
+                                                }
+                                                we_scene::tex::Decoded::Container(_, data) => {
+                                                    let img = image::load_from_memory(&data).ok()?;
+                                                    Some((img.width(), img.height(), img.to_rgba8().into_raw()))
+                                                }
+                                            }
+                                        });
+                                        if let Some((tw, th, rgba)) = tex_rgba {
+                                            let sample = |uv: [f32; 2]| -> (u8, u8, u8, u8) {
+                                                let u = uv[0].rem_euclid(1.0);
+                                                let v = uv[1].rem_euclid(1.0);
+                                                let x = (u * (tw as f32 - 1.0)).round() as u32;
+                                                for flip in [false, true] {
+                                                    let yv = if flip { 1.0 - v } else { v };
+                                                    let y = ((yv * (th as f32 - 1.0)).round()
+                                                        as u32)
+                                                        .min(th - 1);
+                                                    let idx = ((y * tw + x) * 4) as usize;
+                                                    if idx + 3 < rgba.len()
+                                                        && rgba[idx + 3] > 0
+                                                    {
+                                                        return (
+                                                            rgba[idx],
+                                                            rgba[idx + 1],
+                                                            rgba[idx + 2],
+                                                            rgba[idx + 3],
+                                                        );
+                                                    }
+                                                }
+                                                (0, 0, 0, 0)
+                                            };
+                                            let class = |i: usize| -> u8 {
+                                                let uv = m.uvs.get(i).copied().unwrap_or([0.0; 2]);
+                                                let (r, g, b, a) = sample(uv);
+                                                if a == 0 {
+                                                    return 0;
+                                                }
+                                                // 虹膜（含深蓝瞳孔）：放宽到 b>40，
+                                                // 否则 `(37,37,51)` 的瞳孔会掉进“深色”类。
+                                                let iris = b > 40
+                                                    && b as i32 > r as i32 + 10
+                                                    && b as i32 > g as i32 + 5;
+                                                // 睫毛/眉毛：按**亮度**判，而不是 RGB 和 <240。
+                                                // 眼睛贴图里大量睫毛笔画是半透明深灰
+                                                // （实测 `(127,115,123)`、`(80,73,79)`），
+                                                // 旧的 `sum<240` 漏掉它们 ⇒ 睫毛被当成眼白
+                                                // 排在虹膜之前，虹膜压住睫毛（用户报的
+                                                // “瞳孔和眼眶图层不对”）。lum<150 覆盖
+                                                // 到这些抗锯齿笔画，且不会把浅灰眼睑
+                                                // （`179,171,181`，lum≈174）算进去。
+                                                let lum = 0.299 * r as f32
+                                                    + 0.587 * g as f32
+                                                    + 0.114 * b as f32;
+                                                if iris {
+                                                    1
+                                                } else if lum < 150.0 {
+                                                    2
+                                                } else {
+                                                    0
+                                                }
+                                            };
+                                            let mut tris: Vec<(u8, [u16; 3])> = m
+                                                .indices
+                                                .chunks_exact(3)
+                                                .map(|t| {
+                                                    let tri = [t[0], t[1], t[2]];
+                                                    let rank = tri
+                                                        .iter()
+                                                        .map(|&i| class(i as usize))
+                                                        .max()
+                                                        .unwrap_or(0);
+                                                    (rank, tri)
+                                                })
+                                                .collect();
+                                            tris.sort_by_key(|(k, _)| *k);
+                                            m.indices =
+                                                tris.into_iter().flat_map(|(_, t)| t).collect();
+                                        } else {
+                                            // 贴图读不到时退回“翻转顺序”（至少能露出虹膜）。
+                                            let mut idx = Vec::with_capacity(m.indices.len());
+                                            for tri in m.indices.chunks_exact(3).rev() {
+                                                idx.extend_from_slice(tri);
+                                            }
+                                            m.indices = idx;
+                                        }
+                                    } else if reverse_tris_ids.contains(&obj.id) {
+                                        let mut idx = Vec::with_capacity(m.indices.len());
+                                        for tri in m.indices.chunks_exact(3).rev() {
+                                            idx.extend_from_slice(tri);
+                                        }
+                                        m.indices = idx;
+                                    }
+                                    if static_face_parents.contains(&obj.id) {
+                                        if let Some(pose) = m.pose.as_mut() {
+                                            calibrate_face_pose(pose, &bytes);
+                                        }
+                                    }
                                     if dbg {
                                         let bmin = m.blend.iter().min().copied().unwrap_or(0);
                                         let bmax = m.blend.iter().max().copied().unwrap_or(0);
@@ -6664,8 +7155,16 @@ void main() {
                             we_scene::json::from_slice(&read_bytes(image)?).ok()?;
                         let ppath = mj.get("puppet").and_then(|p| p.as_str())?;
                         let bytes = read_bytes(ppath)?;
-                        let mesh = mdl::parse_with_layers(&bytes, &pose_layers_of(pobj, &anim_start), 0.0).ok()?;
-                        let pose = mesh.pose?;
+                        let p_layers = if static_face_parents.contains(&pobj.id) {
+                            Vec::new()
+                        } else {
+                            pose_layers_of(pobj, &anim_start)
+                        };
+                        let mesh = mdl::parse_with_layers(&bytes, &p_layers, 0.0).ok()?;
+                        let mut pose = mesh.pose?;
+                        if static_face_parents.contains(&pobj.id) {
+                            calibrate_face_pose(&mut pose, &bytes);
+                        }
                         let atts = mdl::parse_attachments(&bytes).ok()?;
                         if atts.is_empty() {
                             return None;
@@ -6681,9 +7180,43 @@ void main() {
                             if let Some(am) = pose.attachment_transform(a, 0.0) {
                                 if let Some(pobj) = by_id.get(&pid).copied() {
                                     let wp = world_of(pobj, false).m;
+                                    // 挂接锚点分两种空间：
+                                    // · puppet 网格子层（眼睛/链条/后发…）：顶点在装配空间，
+                                    //   必须吃**绝对锚点** `W_parent·anchor(0)·local_raw`
+                                    //   （OWE 口径；3571777169 的链条靠它接回袖口）。
+                                    // · 平面图片子层（头发/刘海/头花/腮红…）：场景 origin
+                                    //   与 puppet 模型空间的锚点差一个**半尺度**。实测：
+                                    //   ×1 = 发片/头花太低、刘海飞到头顶；×0 = 刘海压脸；
+                                    //   ×0.5 同时把发片、头花、刘海放回作者位置。
+                                    //   `WE_ATTACH_PLANE_SCALE` 可 A/B；
+                                    //   `WE_ATTACH_REST0=0/1` 强制全绝对 / 全 rest0。
+                                    let child_is_mesh = puppet_mesh_h.is_some();
+                                    let world_before = mvp_world;
                                     let w = wp
                                         .mul(&Mat4 { m: am })
                                         .mul(&local_raw_of(obj));
+                                    // OWE 原始 scene-graph 下，场景 origin 与 puppet
+                                    // 锚点空间一致 ⇒ 平面子层也用 **×1**（不再有
+                                    // 0.4/0.5 的半尺度经验系数）。旧的 fold/old 路径
+                                    // 可显式 `WE_ATTACH_PLANE_SCALE=0.4` 做 A/B。
+                                    let plane_scale = std::env::var("WE_ATTACH_PLANE_SCALE")
+                                        .ok()
+                                        .and_then(|s| s.trim().parse::<f32>().ok())
+                                        .unwrap_or(1.0);
+                                    let placed = match std::env::var("WE_ATTACH_REST0")
+                                        .ok()
+                                        .as_deref()
+                                    {
+                                        Some("0") => w,
+                                        Some("1") => world_before,
+                                        _ if child_is_mesh => w,
+                                        _ => Mat4::translate([
+                                            (w.m[12] - world_before.m[12]) * plane_scale,
+                                            (w.m[13] - world_before.m[13]) * plane_scale,
+                                            0.0,
+                                        ])
+                                        .mul(&world_before),
+                                    };
                                     if dbg {
                                         eprintln!(
                                             "[挂接] {} id={} attachment={:?} 父={} 骨={} 锚点T=({:.2},{:.2}) \
@@ -6712,7 +7245,7 @@ void main() {
                                                     pose: pose.clone(),
                                                     att: a.clone(),
                                                     a0_inv,
-                                                    m0: w,
+                                                    m0: placed,
                                                 });
                                             }
                                             None => eprintln!(
@@ -6721,9 +7254,10 @@ void main() {
                                             ),
                                         }
                                     }
-                                    mvp_world = w;
-                                    world_info.m = w;
-                                    world_info.raw_origin = [w.m[12], w.m[13], w.m[14]];
+                                    mvp_world = placed;
+                                    world_info.m = placed;
+                                    world_info.raw_origin =
+                                        [placed.m[12], placed.m[13], placed.m[14]];
                                     attach_ride_parent = Some(wp);
                                 }
                             }
@@ -6757,6 +7291,7 @@ void main() {
             // ⚠ 默认**关**：它会改变 A/B 与六张护栏分数（那些场景里各有 19~20 个这类
             // 对象），按本次的硬要求（B 逐字节不变）不能动默认路径。
             let rect_chain_on = crate::flag_default_on("WE_RECT_CHAIN")
+                && !rect_skip_ids.contains(&obj.id)
                 && puppet_mesh_h.is_none()
                 && !is_shape
                 && obj.kind() != we_scene::scene::ObjectKind::Text;
@@ -6809,19 +7344,49 @@ void main() {
                 // 的 Δy = −6 单位，就是这类）。判据用画布高做尺度，不看场景/对象名。
                 && (scene_h - 2.0 * world_info.m.m[13]).abs() >= scene_h * 0.01;
             let layer_has_chain = yfix_applies_for_layer(!obj.effects.is_empty(), plain_place);
+            // 子网格（眼睛/头发/腮红…）挂在 **puppet 身体**下时，父层会吃下面的 y 落点
+            // 修正（`Δy = scene_h − 2·world_y`）。子层必须继承**同一个 Δy**，否则整组会
+            // 上下分开（实测 3842265910：身体下移、眼睛留在上面 ⇒ 脸和眼睛分离；
+            // 3571777169：锁链按自己的 y 再镜像一次会断成几截）。
+            // 但 **容器父层**（3704273480 的 `parent=202`）不走网格路径 —— 它的落点本来
+            // 就是对的，不能跟着修正；判据只看祖先链上有没有已生效的网格 Δy，不看名字。
+            let mut parent_yfix: Option<f32> = None;
+            let mut pid = obj.parent;
+            for _ in 0..32 {
+                let Some(id) = pid else { break };
+                if let Some(v) = mesh_yfix_by_id.get(&id) {
+                    parent_yfix = Some(*v);
+                    break;
+                }
+                pid = by_id.get(&id).and_then(|p| p.parent);
+            }
+            let parent_is_puppet = parent_yfix.is_some()
+                && std::env::var("WE_MESH_YFIX_PARENT").ok().as_deref() != Some("0");
             let mesh_ws_here = puppet_on_h
                 && puppet_mesh_h.is_some()
                 && std::env::var("WE_MESH_LAYER").ok().as_deref() != Some("0")
-                // ⚠ 只对有父链**无**的对象做修正：实测 3704273480 的人物 `身体---拆分`
-                // （`parent=202` 容器、resolved world y≈2394）旧路径落点本来就是对的，
-                // 再镜像一次会把它推到画布外（人物整块消失）⇒ 有父链的对象保持旧行为。
-                && obj.parent.is_none()
+                // 有父链**无**的对象保持旧行为；挂在 puppet 祖先下的子网格继承 Δy。
+                && (obj.parent.is_none() || parent_is_puppet)
                 && layer_has_chain;
             // 非网格的“对象矩形链”对象走的是**同一条图层空间路**（同样的 y 落点偏差）
             // ⇒ 用同一个补偿公式（`Δy = scene_h − 2·world_y`，数据来自世界矩阵平移列）。
             // 同样只对**有链**的层成立（见上面 `layer_has_chain` 的实测）。
-            let yfix_here =
-                mesh_ws_here || (rect_chain_on && obj.parent.is_none() && layer_has_chain);
+            // 默认 OWE 原始 scene-graph 不做 y 落点镜像修正；旧的 fold/old 路径
+            // 仍默认开启。`WE_MESH_YFIX=0/1` 可显式覆盖。
+            let owe_chain = std::env::var("WE_CHAIN_MODE")
+                .map(|v| {
+                    let v = v.trim();
+                    v.is_empty() || v.eq_ignore_ascii_case("owe")
+                })
+                .unwrap_or(true);
+            let yfix_enabled = match std::env::var("WE_MESH_YFIX").ok().as_deref() {
+                Some("0") => false,
+                Some("1") => true,
+                _ => !owe_chain,
+            };
+            let yfix_here = yfix_enabled
+                && !yfix_skip_ids.contains(&obj.id)
+                && (mesh_ws_here || (rect_chain_on && obj.parent.is_none() && layer_has_chain));
             // 对齐偏移**先**算出来（纯计算，数值与原来一致）：下面那条
             // "修正后的落点还在不在画布内" 的判据要用它。
             let align_scale = if legacy_landing {
@@ -6840,12 +7405,17 @@ void main() {
             let yfix_dy: f32 = if yfix_here
                 && std::env::var("WE_MESH_YFIX").ok().as_deref() != Some("0")
             {
-                let ty = mvp_world.m[13];
-                let mul: f32 = std::env::var("WE_MESH_YFIX_MUL")
-                    .ok()
-                    .and_then(|s| s.trim().parse().ok())
-                    .unwrap_or(1.0);
-                mul * (scene_h - 2.0 * ty)
+                // 挂在 puppet 父层下的子网格：继承父层**最终**生效的 Δy（不是按自己的
+                // 世界 y 再镜像一次）。按自己的 y 算会把子层相对父层的偏移也镜像掉
+                // （实测 3571777169 的锁链断成几截；继承父层则整组平移，链条保持相连）。
+                parent_yfix.unwrap_or_else(|| {
+                    let ty = mvp_world.m[13];
+                    let mul: f32 = std::env::var("WE_MESH_YFIX_MUL")
+                        .ok()
+                        .and_then(|s| s.trim().parse().ok())
+                        .unwrap_or(1.0);
+                    mul * (scene_h - 2.0 * ty)
+                })
             } else {
                 0.0
             };
@@ -6921,8 +7491,17 @@ void main() {
                     yfix_dy
                 }
             };
+            // 记录**最终**修正值，供挂在当前 puppet 下的子网格继承。
+            if puppet_on_h && puppet_mesh_h.is_some() {
+                mesh_yfix_by_id.insert(obj.id, yfix_dy);
+            }
             let mvp_world = if yfix_dy != 0.0 {
                 Mat4::translate([0.0, yfix_dy, 0.0]).mul(&mvp_world)
+            } else {
+                mvp_world
+            };
+            let mvp_world = if obj_offset_ids.contains(&obj.id) {
+                Mat4::translate([obj_offset[0], obj_offset[1], 0.0]).mul(&mvp_world)
             } else {
                 mvp_world
             };
@@ -8976,13 +9555,31 @@ void main() {
                         );
                     }
                     let (vs, mut fs) = shader::compose_stages_with(&v_raw, &f_raw, &combos);
+                    // 静态脸：眼睛层的**时间特效**冻在 g_Time=0。`effects/iris` 的游移
+                    // 在**顶点** shader（`v_TexCoordIris`），waterripple 在顶点/片元都有 ⇒
+                    // 两段一起改，但只改 `g_Time` 的使用行（声明行保留）。见
+                    // [`freeze_g_time`] / `face_freeze_objs`。
+                    let mut vs = vs;
+                    if face_freeze_objs.contains(&obj.id) {
+                        let (nv, hv) = freeze_g_time(&vs);
+                        let (nf, hf) = freeze_g_time(&fs);
+                        if hv + hf > 0 {
+                            vs = nv;
+                            fs = nf;
+                            if dbg {
+                                eprintln!(
+                                    "[图层]     眼睛时间特效冻结 g_Time=0（{} 处）",
+                                    hv + hf
+                                );
+                            }
+                        }
+                    }
                     // ── `WE_LINK_RT_CONTENT`：链接 RT 当 blend 输入时的**内容缩放**（消费侧）──
                     // 推导见 [`link_rt_content_scale`]：屏上"屏幕像素/遮罩纹素" = `blendscale·obj.scale_y·k`。
                     // 要让遮罩里的**世界内容**与场景 1:1，就得把采样跨度放大 `1/f`（`f` = 推导值）。
                     // 只改 **Texture1（blend 的遮罩槽）** 的 uv，并绕 `uv=0.5` 缩放 ⇒ `blendoffset`
                     // 定出的取景中心**不动**（RT 侧缩放做不到这一点：实测会把内容搬出字窗）。
                     // `WE_LINK_RT_CONTENT=0/1/off` ⇒ 一字节不改（护栏基线）。
-                    let mut vs = vs;
                     {
                         let slot1 = ov
                             .and_then(|o| o.textures.get(1))
@@ -9492,7 +10089,14 @@ void main() {
                     // `wave_nphase_mode` 的完整证据；平铺图像层保持官方 `live`。
                     // 只改那两行 `distance`，遮罩采样/空间项/内容采样一个字节不动。
                     {
-                        let wmode = wave_nphase_mode(puppet_on_h);
+                        // 静态脸下的脸前平图像头发（见 `face_hair_still_ids`）：把位移项
+                        // 归零（amp0）——只 hold 时间项会留下满幅静态空间位移（发丝被永久
+                        // 推成波浪形），作者的颜色/遮罩仍照原样采样，只是不再扫过脸。
+                        let wmode = if face_hair_still_ids.contains(&obj.id) {
+                            3
+                        } else {
+                            wave_nphase_mode(puppet_on_h)
+                        };
                         if wmode != 0 {
                             let (nf, hits) = wave_nphase_rewrite(&fs, wmode);
                             if hits > 0 {
@@ -18182,6 +18786,24 @@ mod texture_tests {
         let other = "void main() {\n\tgl_FragColor = vec4(g_Time, 0.0, 0.0, 1.0);\n}\n";
         let (o, h) = wave_nphase_rewrite(other, 1);
         assert_eq!((o.as_str(), h), (other, 0));
+    }
+
+    #[test]
+    fn freeze_g_time_keeps_uniform_declaration() {
+        let src = "uniform float g_Time;\nvoid main() {\n\tfloat time = (g_Time * g_Speed) + g_PhaseOffset;\n}\n";
+        let (out, hits) = freeze_g_time(src);
+        assert_eq!(hits, 1);
+        assert!(out.contains("uniform float g_Time;"), "声明行必须保留");
+        assert!(out.contains("float time = (0.0 * g_Speed) + g_PhaseOffset;"));
+        // 没有 g_Time 的源码逐字节不变
+        let none = "void main() {}\n";
+        assert_eq!(freeze_g_time(none), (none.to_string(), 0));
+        // 宏定义行也不能被替换
+        let def = "#define g_Time 1.0\nfloat x = g_Time;\n";
+        let (o, h) = freeze_g_time(def);
+        assert_eq!(h, 1);
+        assert!(o.contains("#define g_Time 1.0"));
+        assert!(o.contains("float x = 0.0;"));
     }
 
     #[test]

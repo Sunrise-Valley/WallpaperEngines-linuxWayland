@@ -4,6 +4,109 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+## [0.4.5] - 2026-12-07
+
+### Added — 创意工坊下载（二维码登录，2026-12-06）
+
+* 创意工坊详情面板新增「下载到壁纸库」：直接使用 Steam 客户端协议，**不安装/不绑定
+  Steam 客户端**，也不需要输入密码。
+* 登录方式是应用内二维码：Steam 手机 App → Steam Guard → 扫描二维码确认；登录后
+  只在本机保存 refresh token（`~/.local/share/wallpaper-hub/steam_token.json`，0600）。
+* 下载先落在 `~/.cache/wallpaper-hub/steam` 隔离目录；通过校验后才移入
+  `~/Templates/<id>/`，已有同 id 目录不覆盖。
+* 导入闸门只接受 `scene` / `video` / `image`；拒绝 `application` / `web`、可执行文件、
+  脚本、压缩包、符号链接和异常路径。
+* 新增 `--settings-tab <0..3>` 截图/验收参数；`--steam-login` 可直接打开扫码界面。
+
+### Changed — 底部翻页按钮放大（2026-12-07）
+
+* 翻页条字号 11 → 13、按钮内边距 `[2,7]` → `[5,11]`、按钮间距 2 → 6、整条上下
+  留白 4 → 8；页码/上一页/下一页更易点中，分页逻辑不变。
+
+### Fixed — 创意工坊筛选栏排版（2026-12-07）
+
+* 筛选栏宽度从 230px 加宽到 280px；chip 改为按可用宽度自动换行，长标签
+  （`1920 x 1080 - 全高清`、`双显示器（标准）` 等）不再被裁掉或挤成多行。
+* 组说明移到组头下方单独一行，小节标题与 chip 统一缩进，横向/纵向间距一致。
+
+### Changed — 场景图统一到 OWE/Windows 原始约定（2026-12-07）
+
+* 结构性问题：渲染器把 OWE 的 **raw y-up 场景坐标**与逐层/根 y 镜像、父子
+  折叠、锚点半尺度混用；知郁的脸/头花/刘海/披肩发只能靠 0.4 系数、头部骨骼
+  标定和按 id 的 rect-chain 例外来凑。
+* 现在默认 `WE_CHAIN_MODE=owe`：对象 origin 按 OWE 原始 y-up 像素坐标，
+  `world = 父世界 × 对象 TRS`（不折叠、不逐层镜像）；y 翻转放到投影
+  （`WE_PROJ_FLIP`，默认开）；挂接平面子层与锚点用 ×1；y 落点修正默认关。
+* 结果：知郁的 face、头花、刘海、披肩发、耳朵与 preview 对齐，不再需要按
+  壁纸 id 的头部标定/半尺度；3704273480、2887537617、3571777169 等场景
+  对拍无明显位置破坏。旧行为可用 `WE_CHAIN_MODE=fold|old` + `WE_PROJ_FLIP=0`
+  回退做 A/B（`WE_ATTACH_PLANE_SCALE` / `WE_MESH_YFIX` 等旋钮仍在）。
+
+### Fixed — 知郁 3842265910 的脸/头发/身体分离（2026-12-07）
+
+* 在默认 OWE scene-graph 下，puppet 身体/眼睛/头发/头花都使用同一原始坐标
+  空间，脸、头发、身体自然合在一起；挂在 puppet 身体下的子网格继承父层
+  y 落点修正的逻辑保留给旧路径。
+
+### Fixed — 瞳孔/虹膜被眼睑盖住（2026-12-07）
+
+* 眼睛 MDLV0023 的索引缓冲里，虹膜三角形平均位置 ~2079，白色眼睑/眼白
+  ~5623；材质是 translucent + depthtest disabled ⇒ **绘制顺序就是可见
+  顺序**，眼睑后画会把虹膜盖住。
+* 不做整段反转（那会让闭眼时虹膜盖在眼睑上），而是按**贴图颜色**给三角形
+  分层：采样眼睛贴图的 UV，白色（眼白/眼睑）先画、蓝色虹膜居中、深色
+  （睫毛/眉毛）最后画；同层内保持原顺序，稳定排序。
+* 分层再修正：深色判据从 `RGB 和 < 240` 改成**亮度 < 150**，蓝色虹膜判据
+  放宽到 `b > 40`。眼睛贴图里大量睫毛笔画是半透明深灰（实测 `(127,115,123)`、
+  `(80,73,79)`），旧阈値漏掉它们 ⇒ 睫毛被当成眼白排在虹膜之前，虹膜压住睫毛
+  （用户圈出的“瞳孔/眼眶图层不对”）。现在瞳孔在**眼白之上、睫毛/上眼睑线
+  之下**，与 preview 的层次一致。
+* 3842265910 的蓝色瞳孔/虹膜出现，眼白不再盖住虹膜，睫毛压在虹膜之上；
+  `WE_EYE_TRI_ORDER=0` 可回旧顺序做 A/B。309 个测试通过。
+
+### Changed — 停止角色面部波动（2026-12-07）
+
+* 知郁的脸部波动来自身体 puppet 动画层 2448/2518（不是 water 特效）；
+  身体脸皮在这些层里单独变形，而眼睛是独立 puppet（动画 327）只挂到头骨，
+  两层不同步，波动时会露出底层的脸/眼睑轮廓。
+* 现在带「眼睛」挂接子层的 puppet 父层**冻结骨骼动画**：脸和眼睛都按静止
+  姿态，眼睛不再相对脸漂移。`WE_STATIC_FACE=0` 可回到旧行为做 A/B。
+* 冻结骨骼后脸区仍有波动，来源是两类**时间特效**（实测：耳/镜框 12 帧整数
+  搜索 0,0，脸的几何本来就是静止的）：
+  * 刘海/侧发是**平图像子层**（没有 puppet，走官方 `live` 档），水波把发丝
+    整体左右推 4–8 px、扫过眼睛和脸。现在静态脸模式下把「父层是冻结的身体、
+    图像名含头发/不含后、高度 ≤ 父层 0.6 倍」的子层水波位移归零（amp0，
+    只改位移项）；长整发/后发与场景水波照常。`WE_FACE_HAIR_STILL=0` 做 A/B。
+  * 眼睛的 `effects/iris` 用 `sin(g_Time*0.6)` + 每秒跳变偏移虹膜采样，
+    `waterripple` 再叠一层行波 ⇒ 瞳孔亮纹左右游移。现在静态脸模式下把眼睛
+    层 shader 里 `g_Time` 的使用冻成 0（声明保留）。
+  * 身体层自身的水波/摆动特效在**角色轮廓外**的水面产生位移，沿脸/颈边缘形成
+    一条左右滑动的亮边。冻结身体层的 `g_Time` 后这条轮廓稳定；远处背景/镜子的
+    水面仍由其它层驱动。
+  * A/B：眼睛/身体层的时间冻结用 `WE_FACE_FX_STILL=0` 回 `live`；脸前平图像
+    头发的 amp0 用 `WE_FACE_HAIR_STILL=0`；`WE_STATIC_FACE=0` 则整组关闭。
+* 3842265910 实测（t=0 vs 4s，2560 输出）：脸区时差 mean 7.9 → 1.3；虹膜区
+  2.6s 时差 mean 1.78 → 0.002；冻结身体层后脸/颈轮廓的位移亮边也消失
+  （左眼区 2.66 → 1.06，脸颊 9.28 → 5.60，剩余为镜面水波本身）。309 个测试通过。
+
+### Fixed — 眼睛/刘海的层级顺序（2026-12-07）
+
+* 同一 puppet 父层下，眼睛子层原来按场景声明顺序排在刘海之后，眼睛/眼白会
+  盖在刘海上。现在把图像名含「眼睛」的子层挪到第一个「前排头发」兄弟之前：
+  后排头发 → 眼睛 → 刘海 → 头花，符合“头发盖眼睛”的正常观感。
+* 只影响同时有眼睛/刘海子层的场景（本机仅 3842265910）；其余 17 个场景
+  逐字节不变，309 个测试通过。
+
+### Fixed — shader 预处理把行尾注释当成 combo 宏（2026-12-07）
+
+* `#if TEX //if there's a texture` 这类行尾注释被逐字符扫描，生成了
+  `#define if 0` 等宏，导致 `clipping_mask`、`rounded_mask` 等特效 shader
+  语法错误、整趟被跳过。现在扫描 combo 前先剥离 `//` 与 `/* */` 注释。
+* 补上 HLSL 导数函数名兼容：`ddx/ddy` → `dFdx/dFdy`。
+* 知郁的特效失败从 3 趟降到 1 趟（仅剩 `shimmer` 的 vec4/vec3 隐式截断）。
+
 ## [0.4.4] - 2026-12-06
 
 ### Changed — 关窗口 = 真的关闭窗口（2026-12-06）
@@ -517,6 +620,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[0.4.5]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.1...v0.4.2
