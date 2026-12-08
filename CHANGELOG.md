@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-08
+
+### Changed — 新 logo、应用图标与精简 README（2026-12-08）
+
+* 新增项目 logo `docs/assets/logo.svg`（画框 + 场景 + hub 节点），并同步为应用图标
+  `crates/wallpaper-hub/resources/icons/hicolor/scalable/apps/icon.svg`。
+* README / README.en 大幅精简：保留简介、桌面兼容矩阵、安装、快速使用、功能、与常见方案
+  的区别、构建入口和已知限制；详细的壁纸库布局、工坊步骤、架构图、仓库目录、窗口/托盘
+  细节和环境变量列表移除，深入内容见 `ARCHITECTURE.md` 与 `docs/BUILDING.md`。
+* 重新构建三套官方包（Debian 13 / Ubuntu 24.04 / Debian forky-sid），版本 1.0.1。
+
 ## [1.0.0] - 2026-12-08
 
 ### Release — 第一个正式版
@@ -638,6 +649,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.0.1]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.5...v1.0.0
 [0.4.5]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.3...v0.4.4
