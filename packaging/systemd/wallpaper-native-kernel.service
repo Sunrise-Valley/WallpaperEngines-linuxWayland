@@ -15,6 +15,9 @@ Type=simple
 ExecStart=/usr/bin/we-native --serve %t/we-native.sock
 Restart=on-failure
 RestartSec=2
+# Exit code 2 = the compositor has no zwlr_layer_shell_v1 (e.g. GNOME/Mutter).
+# That is a permanent condition, not a crash: do not restart-loop on it.
+RestartPreventExitStatus=2
 # A wedged renderer must not take the session with it: the kernel's watchdog exits
 # non-zero and systemd restarts it.
 KillMode=mixed

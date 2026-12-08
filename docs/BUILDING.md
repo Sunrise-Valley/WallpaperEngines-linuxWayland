@@ -15,8 +15,12 @@
 | XKB, Vulkan, udev, OpenSSL | `libxkbcommon-dev libvulkan-dev libudev-dev libssl-dev` | UI (libcosmic) |
 
 `scripts/install-dev-deps.sh` installs the UI-side set with `apt-get`. The ffmpeg headers
-are separate because the renderer links against the *sonames* the system actually ships
-(`libavformat.so.63`, `libavcodec.so.63`, `libavutil.so.61` on ffmpeg 7.x).
+are separate because the renderer links against the *sonames* the system actually ships.
+`build.rs` reads `LIBAVCODEC_VERSION_MAJOR` / `LIBAVFORMAT_VERSION_MAJOR` /
+`LIBAVUTIL_VERSION_MAJOR` from the headers instead of hardcoding them (ffmpeg 6 ships
+`60/60/58`, ffmpeg 7 `61/61/59`, ffmpeg 9 `63/63/61`, so a hardcoded set only links on
+one distribution). Override with `WE_AVCODEC_MAJOR` / `WE_AVFORMAT_MAJOR` /
+`WE_AVUTIL_MAJOR` on unusual layouts.
 
 ### Why the renderer needs ffmpeg headers
 

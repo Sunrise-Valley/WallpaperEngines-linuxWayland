@@ -17,7 +17,7 @@ GL/EGL 渲染器把画面画到 `wlr-layer-shell` 背景层上，并提供一个
 协议，用 Steam 手机 App 扫码登录（需要拥有 WE 的账号）。默认只读磁盘上普通目录里的
 场景壁纸 —— 见[壁纸从哪来](#壁纸从哪来)。
 
-**版本：** 0.4.5 · **Changelog：** [CHANGELOG.md](CHANGELOG.md) —— 改了什么，以及预编译
+**版本：** 1.0.0 · **Changelog：** [CHANGELOG.md](CHANGELOG.md) —— 改了什么，以及预编译
 包的 `libc6` 注意事项。
 
 ---
@@ -238,7 +238,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 > git clone https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
 > cd WallpaperEngines-linuxWayland
 > packaging/build-deb.sh          # 需要 Rust 工具链 + docs/BUILDING.md 里的开发头文件
-> sudo apt install ./dist/wallpaper-hub_0.4.5_amd64.deb
+> sudo apt install ./dist/wallpaper-hub_1.0.0_amd64.deb
 > ```
 >
 > 用 `ldd --version | head -1` 看你自己的 `libc6`；低于 2.43 的话，预编译文件不是给你的。
@@ -247,7 +247,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 
 ```sh
 # 1. 拿到包（release 附件，或自己构建：见下）
-sudo apt install ./dist/wallpaper-hub_0.4.5_amd64.deb   # 文件在本仓库 dist/ 里
+sudo apt install ./dist/wallpaper-hub_1.0.0_amd64.deb   # 文件在本仓库 dist/ 里
 
 # 2. 给当前用户启动；unit 都是 user unit，不需要 root
 systemctl --user daemon-reload
@@ -332,13 +332,30 @@ systemctl --user disable --now wallpaper-hub.service
 sudo apt remove wallpaper-hub
 ```
 
+## 桌面兼容性（v1.0）
+
+本项目用 `wlr-layer-shell` 把渲染画面放到壁纸层，支持程度取决于合成器是否实现该协议：
+
+| 桌面 / 合成器 | 支持程度 | 说明 |
+| --- | --- | --- |
+| KDE Plasma 6 / 5.27（Wayland） | ✅ 完整支持 | 推荐的非 COSMIC 桌面；KWin 支持 layer-shell |
+| Sway / Hyprland / Wayfire / Niri 等 wlroots 合成器 | ✅ 完整支持 | |
+| COSMIC | ✅ 完整支持 | 原生目标平台（托盘、迷你面板、窗口激活集成最完整） |
+| GNOME（Mutter） | ⚠️ 仅 hub 界面 | GNOME 不实现 `wlr-layer-shell`，动态壁纸无法上屏；hub 能打开但不能应用壁纸 |
+| X11 会话 | ❌ 不支持 | 本项目仅支持 Wayland |
+
+- 托盘是 StatusNotifierItem：KDE 原生支持；GNOME 需要 AppIndicator 扩展。
+- 迷你属性面板、托盘“显示主窗口”的窗口激活依赖 layer-shell / COSMIC 协议，在非 COSMIC 桌面上能力有限。
+- 预编译包按发行版区分：Debian 13（ffmpeg 7.1 / `libav*61`）和 Ubuntu 24.04（ffmpeg 6.1 / `libav*60`），两者都要求 glibc ≥ 2.39；其它发行版请从源码构建。
+
 ## 状态与已知限制
 
 * **测试样本有限。** 渲染器没有在整个创意工坊上验证过，**无法保证所有壁纸都能完全还原**。
   哪条场景看起来不对，欢迎带工坊 id 提 issue。
 * **渲染开销随场景增长。** 满屏、特效趟数多的场景很吃 GPU；自适应帧率逻辑就是为此存在
   的。
-* **仅 Wayland**（COSMIC 是测过的合成器）；X11 没有实现。
+* **仅 Wayland**；KDE Plasma / wlroots / COSMIC 完整支持，GNOME 仅 hub 界面，X11 没有实现
+  （详见[桌面兼容性](#桌面兼容性v10)）。
 * **不依赖 Steam 客户端。** 界面扫描本地壁纸库目录（默认 `~/Templates`），以及
   Steam 创意工坊内容目录 —— 仅当它恰好存在。可选下载直接使用 Steam 客户端协议 +
   手机 App 扫码，不启动也不绑定 Steam 客户端；不下载时，没有 Steam 的机器是完全受支持
@@ -402,4 +419,4 @@ sudo apt remove wallpaper-hub
 
 ---
 
-英文版：[**README.en.md（English）**](README.en.md) · 版本 0.4.5 · [CHANGELOG.md](CHANGELOG.md)
+英文版：[**README.en.md（English）**](README.en.md) · 版本 1.0.0 · [CHANGELOG.md](CHANGELOG.md)

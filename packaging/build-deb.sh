@@ -59,8 +59,12 @@ else
   log "reusing existing target/release binaries (--no-build)"
 fi
 
-WE_NATIVE="$ROOT/crates/we-native/target/release/we-native"
-HUB_BIN="$ROOT/crates/wallpaper-hub/target/release/wallpaper-hub"
+# Respect CARGO_TARGET_DIR (CI/container builds keep artifacts outside the
+# source tree; both crates then share one target dir). Use an absolute path.
+WE_TARGET="${CARGO_TARGET_DIR:-$ROOT/crates/we-native/target}"
+HUB_TARGET="${CARGO_TARGET_DIR:-$ROOT/crates/wallpaper-hub/target}"
+WE_NATIVE="$WE_TARGET/release/we-native"
+HUB_BIN="$HUB_TARGET/release/wallpaper-hub"
 for b in "$WE_NATIVE" "$HUB_BIN"; do
   [[ -x "$b" ]] || { echo "missing binary: $b" >&2; exit 1; }
 done

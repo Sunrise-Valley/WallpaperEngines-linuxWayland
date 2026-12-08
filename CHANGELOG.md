@@ -6,6 +6,24 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-08
+
+### Release — 第一个正式版
+
+* 在 0.4.5 的基础上完成 **Debian 13** 与 **Ubuntu 24.04** 的官方构建，并明确桌面兼容矩阵：
+  * **完整支持**：KDE Plasma 6 / 5.27（Wayland）、Sway / Hyprland / Wayfire / Niri 等
+    wlroots 合成器、COSMIC；
+  * **仅 hub 界面**：GNOME（Mutter 不实现 `wlr-layer-shell`，动态壁纸无法上屏）；
+  * **不支持**：X11 会话（仅 Wayland）。
+* 构建系统：`crates/we-scene-render/build.rs` 从 ffmpeg 头文件读取
+  `LIBAVCODEC/FORMAT/UTIL_VERSION_MAJOR` 推导 `libav*` soname（ffmpeg 6/7/9 分别是
+  60/61/63 系），不再写死成单一版本；`packaging/build-deb.sh` 支持
+  `CARGO_TARGET_DIR`，容器/CI 可把构建产物放在源码树外。
+* systemd：内核单元加 `RestartPreventExitStatus=2`，没有 layer-shell 的桌面上不再
+  无限重启，只报一次明确错误。
+* 预编译包要求 glibc ≥ 2.39；Debian 13 包依赖 `libav*61`（ffmpeg 7.1），
+  Ubuntu 24.04 包依赖 `libav*60`（ffmpeg 6.1）。
+
 ## [0.4.5] - 2026-12-07
 
 ### Added — 创意工坊下载（二维码登录，2026-12-06）
@@ -620,6 +638,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.0.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.5...v1.0.0
 [0.4.5]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.2...v0.4.3

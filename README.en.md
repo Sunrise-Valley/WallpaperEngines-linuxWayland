@@ -20,7 +20,7 @@ Steam Mobile App QR code (an account that owns WE is required). By default it re
 wallpapers from plain directories on your disk — see
 [Where wallpapers come from](#where-wallpapers-come-from).
 
-**Version:** 0.4.5 · **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed, and the
+**Version:** 1.0.0 · **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed, and the
 `libc6` caveat for the prebuilt package.
 
 ---
@@ -266,7 +266,7 @@ crates/wallpaper-hub/target/release/wallpaper-hub
 > git clone https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
 > cd WallpaperEngines-linuxWayland
 > packaging/build-deb.sh          # needs a Rust toolchain + the dev headers in docs/BUILDING.md
-> sudo apt install ./dist/wallpaper-hub_0.4.5_amd64.deb
+> sudo apt install ./dist/wallpaper-hub_1.0.0_amd64.deb
 > ```
 >
 > Read `libc6` of your own system with `ldd --version | head -1`; if it is below 2.43 the
@@ -277,7 +277,7 @@ install it.
 
 ```sh
 # 1. get the package (release asset, or build it yourself: see below)
-sudo apt install ./dist/wallpaper-hub_0.4.5_amd64.deb   # file lives in dist/ in this repo
+sudo apt install ./dist/wallpaper-hub_1.0.0_amd64.deb   # file lives in dist/ in this repo
 
 # 2. start it for the current user; the units are user units, no root involved
 systemctl --user daemon-reload
@@ -373,6 +373,26 @@ systemctl --user disable --now wallpaper-hub.service
 sudo apt remove wallpaper-hub
 ```
 
+## Desktop compatibility (v1.0)
+
+The wallpaper is drawn on the background layer with `wlr-layer-shell`, so support depends
+on whether the compositor implements that protocol:
+
+| Desktop / compositor | Support | Notes |
+| --- | --- | --- |
+| KDE Plasma 6 / 5.27 (Wayland) | ✅ Full | Recommended non-COSMIC desktop; KWin supports layer-shell |
+| Sway / Hyprland / Wayfire / Niri and other wlroots compositors | ✅ Full | |
+| COSMIC | ✅ Full | Native target (tray, mini panel and window activation are most complete here) |
+| GNOME (Mutter) | ⚠️ Hub UI only | GNOME does not implement `wlr-layer-shell`, so the animated wallpaper cannot be shown; the hub opens but cannot apply a wallpaper |
+| X11 session | ❌ Unsupported | Wayland only |
+
+- The tray is StatusNotifierItem: native on KDE; GNOME needs the AppIndicator extension.
+- The mini properties panel and the tray "Show window" activation rely on layer-shell /
+  COSMIC protocols, so they are limited on non-COSMIC desktops.
+- Prebuilt packages are per distribution: Debian 13 (ffmpeg 7.1 / `libav*61`) and
+  Ubuntu 24.04 (ffmpeg 6.1 / `libav*60`); both require glibc ≥ 2.39. Other distributions
+  should build from source.
+
 ## Status and limitations
 
 * **Tested on a limited sample of scenes.** The renderer has not been validated against
@@ -380,7 +400,9 @@ sudo apt remove wallpaper-hub
   If a scene looks wrong, please open an issue with the workshop ID.
 * **Rendering cost grows with the scene.** A full-screen scene with many effect passes is
   GPU-heavy; the adaptive frame-rate logic exists for that reason.
-* **Wayland only** (COSMIC is the tested compositor); X11 is not implemented.
+* **Wayland only**; KDE Plasma / wlroots / COSMIC are fully supported, GNOME gets the hub
+  UI only, and X11 is not implemented (see
+  [Desktop compatibility](#desktop-compatibility-v10)).
 * **No Steam client dependency.** The UI scans local library directories
   (`~/Templates` by default) and, if it happens to exist, the Steam workshop content
   directory. Optional workshop downloads use the Steam client protocol with a Mobile App
