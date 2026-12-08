@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" width="120" alt="Wallpaper Hub logo">
+</p>
+
 # Wallpaper Hub
 
 **[中文](README.md) | [English](README.en.md)**
@@ -6,8 +10,8 @@
 壁纸层，不用 Wine、不用 Electron、不用 WebView。**
 
 Wallpaper Hub 自己解析 Wallpaper Engine（下称 WE）随壁纸附带的 `scene.pkg`，用自研的
-GL/EGL 渲染器把画面画到 `wlr-layer-shell` 背景层上，并提供一个轻量的 COSMIC 桌面应用，
-用来浏览、应用和调整壁纸。
+GL/EGL 渲染器把画面画到 `wlr-layer-shell` 背景层上，并提供一个轻量的 libcosmic 桌面应用
+（KDE / wlroots / COSMIC 可用），用来浏览、应用和调整壁纸。
 
 它不是套壳：没有 Proton 前缀，没有内置 Chromium，没有 CEF，运行时不调用 Valve 的任何
 代码。场景格式由壁纸包自身的结构定义，并与公开的重实现交叉验证；渲染器是在 Rust 里
@@ -17,8 +21,21 @@ GL/EGL 渲染器把画面画到 `wlr-layer-shell` 背景层上，并提供一个
 协议，用 Steam 手机 App 扫码登录（需要拥有 WE 的账号）。默认只读磁盘上普通目录里的
 场景壁纸 —— 见[壁纸从哪来](#壁纸从哪来)。
 
-**版本：** 1.0.0 · **Changelog：** [CHANGELOG.md](CHANGELOG.md) —— 改了什么，以及预编译
-包的 `libc6` 注意事项。
+**版本：** 1.0.0 · **Changelog：** [CHANGELOG.md](CHANGELOG.md) —— 改了什么，以及各发行版
+包与兼容性说明。
+
+壁纸层依赖合成器的 `wlr-layer-shell`：KDE Plasma、Sway/Hyprland 等 wlroots 合成器与
+COSMIC 完整支持；GNOME 只能使用 hub 界面（详见[桌面兼容性](#桌面兼容性v10)）。
+
+## v1.0 亮点
+
+* **场景图统一到 OWE/Windows 原始约定** —— `world = 父世界 × 对象 TRS`，不再混用逐层
+  y 镜像、父链折叠和半尺度锚点；人物场景的脸、头花、刘海、披肩发与 preview 对齐。
+* **眼睛与静态脸** —— 眼睛三角形按贴图颜色分层（眼白 → 虹膜 → 睫毛），瞳孔不再被眼白
+  盖住；静态脸模式冻结剩余时间特效，脸区时差 7.9 → 1.3。
+* **创意工坊下载** —— Steam 手机 App 扫码登录，下载先进隔离区，通过结构校验才入库；
+  只接受 `scene` / `video` / `image`。
+* **官方包** —— Debian 13、Ubuntu 24.04、Debian forky/sid（COSMIC 测试环境）三套。
 
 ---
 
@@ -104,6 +121,9 @@ Steam Guard 或 SteamID；可选的扫码登录只把 **refresh token** 存在�
   以从控制面推入。
 * **视频与图片壁纸也支持** —— `video` 壁纸经 ffmpeg 解码（可选进程内 VAAPI 零拷贝路径），
   图片按原样绘制并正确处理宽高比。
+* **内置创意工坊浏览与下载** —— 工坊页可搜索、排序、按分辨率/类型筛选；详情面板支持
+  Steam 手机 App 扫码登录，把工坊内容下载到隔离区，结构校验通过才入库（只接受
+  `scene` / `video` / `image`）。
 
 ## 为什么不一样
 
@@ -112,6 +132,7 @@ Steam Guard 或 SteamID；可选的扫码登录只把 **refresh token** 存在�
 | 运行时 | Wine + D3D 转译，或 Electron/CEF 外壳 | 原生 Rust、EGL/GLES，没有要一起分发的运行时 |
 | 承载面 | 一个藏在图标后面的普通窗口，或 X11 root pixmap | 每输出一个 `zwlr_layer_shell_v1` 背景层 |
 | 场景支持 | 只重实现一个子集，或者依赖 Windows 运行时 | 自研的 `scene.pkg` / `scene.json` / `MDLV` / `TEX` 解析器 |
+| 桌面支持 | 通常只在 wlroots/KDE 上可用，GNOME 需要额外扩展 | 同样走 layer-shell；KDE/wlroots/COSMIC 完整支持，GNOME 仅 hub 界面 |
 | 可复现性 | 靠眼睛看 | 单帧离线渲染器（`we-scene-render`），构造上就是确定性的 |
 
 具体到今天引擎实现了什么：
@@ -223,45 +244,32 @@ scripts/we-ctl apply-scene ~/Templates/<id>       # 只给 id 也行
 crates/wallpaper-hub/target/release/wallpaper-hub
 ```
 
-## 安装 (Debian/Ubuntu)
+## 安装（Debian 13 / Ubuntu 24.04 / Debian forky/sid）
 
-> ### ⚠️ 先读这一段：预编译包要求 `libc6 >= 2.43`
->
-> [`dist/`](dist/) 里的 `.deb` 是在 **Debian forky** 上构建的，因此声明
-> **`libc6 (>= 2.43)`**。它**装不上** Debian 13 (trixie)、Ubuntu 24.04/22.04 或任何更老
-> 的发行版 —— `apt` 会以 *unmet dependencies* 中止。
->
-> 这是构建宿主造成的，不是代码的硬性要求。想要一个匹配你系统的包，就**在那个系统上**
-> 自己构建：
->
-> ```sh
-> git clone https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
-> cd WallpaperEngines-linuxWayland
-> packaging/build-deb.sh          # 需要 Rust 工具链 + docs/BUILDING.md 里的开发头文件
-> sudo apt install ./dist/wallpaper-hub_1.0.0_amd64.deb
-> ```
->
-> 用 `ldd --version | head -1` 看你自己的 `libc6`；低于 2.43 的话，预编译文件不是给你的。
+从 [Releases](https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases)
+下载与你系统匹配的包 —— 三个包**不能互换**：
 
-`amd64` 预编译包就是从这棵树构建的；装它不需要 Rust 工具链。
+| 系统 | 包 | 依赖 |
+|---|---|---|
+| Debian 13 (trixie) | `wallpaper-hub_1.0.0_amd64_debian13.deb` | `libav*61`（ffmpeg 7.1），glibc ≥ 2.39 |
+| Ubuntu 24.04 (noble) | `wallpaper-hub_1.0.0_amd64_ubuntu24.04.deb` | `libav*60`（ffmpeg 6.1），glibc ≥ 2.39 |
+| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.0.0_amd64_forky-cosmic.deb` | `libav*63`（ffmpeg 9），glibc ≥ 2.43 |
 
 ```sh
-# 1. 拿到包（release 附件，或自己构建：见下）
-sudo apt install ./dist/wallpaper-hub_1.0.0_amd64.deb   # 文件在本仓库 dist/ 里
+# 例：Debian 13
+sudo apt install ./wallpaper-hub_1.0.0_amd64_debian13.deb
 
-# 2. 给当前用户启动；unit 都是 user unit，不需要 root
+# 给当前用户启动；unit 都是 user unit，不需要 root
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
 
 用 `apt install ./file.deb`（而不是 `dpkg -i`）是有意的：apt 会解析由 `dpkg-shlibdeps`
-从二进制算出来的 `Depends`，一步把 Wayland、EGL 和字体库拉齐。`dpkg -i` 也能用，但剩下
-的依赖要你自己 `apt-get -f install`。
+从二进制算出来的 `Depends`，一步把 Wayland、EGL、ffmpeg 等依赖拉齐。
 
-二进制是动态链接到构建那台机器的 glibc 上的，所以 `Depends` 把它钉死了（Debian
-14/forky 构建出来是 `libc6 (>= 2.43)`）。在更老的发行版上 —— Debian 13、Ubuntu 24.04 ——
-apt 会拒绝这个包；在那里（或那个发行版的容器里）跑 `./packaging/build-deb.sh`，得到
-`Depends` 匹配的构建。包的其他内容不变。
+其它发行版（Arch、Fedora、openSUSE…）或需要修改代码时：按
+[`docs/BUILDING.md`](docs/BUILDING.md) 从源码构建，或在本机运行
+`packaging/build-deb.sh` 生成 `Depends` 匹配的包（glibc 基线由构建宿主决定）。
 
 哪些东西装到哪：
 
@@ -346,7 +354,7 @@ sudo apt remove wallpaper-hub
 
 - 托盘是 StatusNotifierItem：KDE 原生支持；GNOME 需要 AppIndicator 扩展。
 - 迷你属性面板、托盘“显示主窗口”的窗口激活依赖 layer-shell / COSMIC 协议，在非 COSMIC 桌面上能力有限。
-- 预编译包按发行版区分：Debian 13（ffmpeg 7.1 / `libav*61`）和 Ubuntu 24.04（ffmpeg 6.1 / `libav*60`），两者都要求 glibc ≥ 2.39；其它发行版请从源码构建。
+- 预编译包按发行版区分：Debian 13（ffmpeg 7.1 / `libav*61`）和 Ubuntu 24.04（ffmpeg 6.1 / `libav*60`）要求 glibc ≥ 2.39；Debian forky/sid（COSMIC 测试环境）使用 `libav*63` 且要求 glibc ≥ 2.43；其它发行版请从源码构建。
 
 ## 状态与已知限制
 

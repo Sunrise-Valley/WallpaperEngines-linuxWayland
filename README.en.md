@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" width="120" alt="Wallpaper Hub logo">
+</p>
+
 # Wallpaper Hub
 
 [中文](README.md) | **English**
@@ -7,7 +11,8 @@ wallpaper on Wayland, no Wine, no Electron, no WebView.**
 
 Wallpaper Hub parses the `scene.pkg` files that Wallpaper Engine (WE) ships, plays them
 back with its own GL/EGL renderer on a `wlr-layer-shell` background surface, and exposes
-a small COSMIC desktop app for browsing, applying and tuning them.
+a small libcosmic desktop app (usable on KDE, wlroots and COSMIC) for browsing, applying
+and tuning them.
 
 It is not a wrapper. There is no Proton prefix, no bundled Chromium, no CEF, and no
 call into Valve's code at runtime. The scene format is defined by the wallpaper packages
@@ -20,8 +25,25 @@ Steam Mobile App QR code (an account that owns WE is required). By default it re
 wallpapers from plain directories on your disk — see
 [Where wallpapers come from](#where-wallpapers-come-from).
 
-**Version:** 1.0.0 · **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed, and the
-`libc6` caveat for the prebuilt package.
+**Version:** 1.0.0 · **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed, plus the
+per-distribution packages and compatibility notes.
+
+The wallpaper layer needs the compositor to implement `wlr-layer-shell`: KDE Plasma,
+Sway/Hyprland and other wlroots compositors, and COSMIC are fully supported; GNOME gets
+the hub UI only (see [Desktop compatibility](#desktop-compatibility-v10)).
+
+## What's new in v1.0
+
+* **Scene graph on the OWE/Windows raw convention** — `world = parent × object TRS`, with
+  no mixed per-layer y mirrors, parent folding or half-scale anchors; the face, head
+  flower, bangs and shawl hair line up with the preview.
+* **Eyes and static face** — eye triangles are layered by texture colour (sclera → iris →
+  lashes), so the pupil is no longer covered by the sclera; static-face mode freezes the
+  remaining time effects (face-region delta 7.9 → 1.3).
+* **Workshop downloads** — Steam Mobile App QR login, quarantine first, structural import
+  gate (scene / video / image only).
+* **Official packages** — Debian 13, Ubuntu 24.04 and Debian forky/sid (COSMIC test
+  environment).
 
 ---
 
@@ -124,6 +146,10 @@ wallpapers, executables, scripts, archives and symlinks are rejected.
 * **Video and image wallpapers too** — `video` wallpapers decode through ffmpeg (with an
   optional in-process VAAPI zero-copy path), images are drawn as-is with correct
   aspect handling.
+* **Built-in workshop browsing and downloads** — search, sort and filter by resolution or
+  type; the detail panel signs in with a Steam Mobile App QR code, downloads into a
+  quarantine directory and only imports after structural validation (scene / video /
+  image only).
 
 ## Why it is different
 
@@ -132,6 +158,7 @@ wallpapers, executables, scripts, archives and symlinks are rejected.
 | Runtime | Wine + D3D translation, or an Electron/CEF shell | native Rust, EGL/GLES, no runtime to ship |
 | Surface | a normal window parked behind icons, or an X11 root pixmap | `zwlr_layer_shell_v1` background layer per output |
 | Scene support | re-implements a subset, or relies on the Windows runtime | own `scene.pkg` / `scene.json` / `MDLV` / `TEX` parsers |
+| Desktop support | usually wlroots/KDE only; GNOME needs a third-party extension | same layer-shell approach; full support on KDE/wlroots/COSMIC, hub UI only on GNOME |
 | Reproducibility | eyeball it | a single-frame offline renderer (`we-scene-render`) that is deterministic by construction |
 
 Concretely, what the engine implements today:
@@ -251,48 +278,35 @@ scripts/we-ctl apply-scene ~/Templates/<id>       # or just the id: plain <id> w
 crates/wallpaper-hub/target/release/wallpaper-hub
 ```
 
-## Install (Debian/Ubuntu)
+## Install (Debian 13 / Ubuntu 24.04 / Debian forky/sid)
 
-> ### ⚠️ Read this first: the prebuilt package needs `libc6 >= 2.43`
->
-> The `.deb` in [`dist/`](dist/) was built on **Debian forky** and therefore declares
-> **`libc6 (>= 2.43)`**. It will **not install** on Debian 13 (trixie), Ubuntu 24.04/22.04,
-> or any older distribution — `apt` will stop with *unmet dependencies*.
->
-> This is a build-host artifact, not a hard requirement of the code. To get a package that
-> matches your system, build it **on that system**:
->
-> ```sh
-> git clone https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
-> cd WallpaperEngines-linuxWayland
-> packaging/build-deb.sh          # needs a Rust toolchain + the dev headers in docs/BUILDING.md
-> sudo apt install ./dist/wallpaper-hub_1.0.0_amd64.deb
-> ```
->
-> Read `libc6` of your own system with `ldd --version | head -1`; if it is below 2.43 the
-> prebuilt file is not for you.
+Download the package that matches your system from
+[Releases](https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases) —
+the three packages are **not interchangeable**:
 
-A prebuilt `amd64` package is built from this tree; you do not need a Rust toolchain to
-install it.
+| System | Package | Dependencies |
+|---|---|---|
+| Debian 13 (trixie) | `wallpaper-hub_1.0.0_amd64_debian13.deb` | `libav*61` (ffmpeg 7.1), glibc ≥ 2.39 |
+| Ubuntu 24.04 (noble) | `wallpaper-hub_1.0.0_amd64_ubuntu24.04.deb` | `libav*60` (ffmpeg 6.1), glibc ≥ 2.39 |
+| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.0.0_amd64_forky-cosmic.deb` | `libav*63` (ffmpeg 9), glibc ≥ 2.43 |
 
 ```sh
-# 1. get the package (release asset, or build it yourself: see below)
-sudo apt install ./dist/wallpaper-hub_1.0.0_amd64.deb   # file lives in dist/ in this repo
+# example: Debian 13
+sudo apt install ./wallpaper-hub_1.0.0_amd64_debian13.deb
 
-# 2. start it for the current user; the units are user units, no root involved
+# start it for the current user; the units are user units, no root involved
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
 
 `apt install ./file.deb` (rather than `dpkg -i`) is deliberate: apt resolves the
-`Depends` computed from the binaries with `dpkg-shlibdeps` and pulls the Wayland, EGL and
-font libraries in one step. `dpkg -i` works too, but leaves you to `apt-get -f install`.
+`Depends` computed from the binaries with `dpkg-shlibdeps` and pulls Wayland, EGL, ffmpeg
+and the rest in one step.
 
-The binaries are dynamically linked against the glibc of the machine that built the
-package, so `Depends` pins it (`libc6 (>= 2.43)` for a Debian 14/forky build). On an
-older release — Debian 13, Ubuntu 24.04 — apt refuses the package; run
-`./packaging/build-deb.sh` there (or in a container of that release) to get a build whose
-`Depends` matches. Nothing else about the package changes.
+For other distributions (Arch, Fedora, openSUSE, …) or when changing the code, build from
+source as described in [`docs/BUILDING.md`](docs/BUILDING.md), or run
+`packaging/build-deb.sh` locally to get a package whose `Depends` matches your system
+(the glibc baseline comes from the build host).
 
 What lands where:
 
@@ -390,8 +404,9 @@ on whether the compositor implements that protocol:
 - The mini properties panel and the tray "Show window" activation rely on layer-shell /
   COSMIC protocols, so they are limited on non-COSMIC desktops.
 - Prebuilt packages are per distribution: Debian 13 (ffmpeg 7.1 / `libav*61`) and
-  Ubuntu 24.04 (ffmpeg 6.1 / `libav*60`); both require glibc ≥ 2.39. Other distributions
-  should build from source.
+  Ubuntu 24.04 (ffmpeg 6.1 / `libav*60`) require glibc ≥ 2.39; Debian forky/sid (COSMIC
+  test environment) uses `libav*63` and requires glibc ≥ 2.43. Other distributions should
+  build from source.
 
 ## Status and limitations
 
