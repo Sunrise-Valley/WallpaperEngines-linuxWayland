@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-08
+
+### Changed — 恢复原来的应用图标（2026-12-08）
+
+* 按用户要求，应用图标与 README 图标恢复为原来的「屏幕 + 日落」图标；v1.0.1 的新画框
+  logo 不再使用。
+* README 维持精简版；重新构建三套官方包（1.0.2）。
+
 ## [1.0.1] - 2026-12-08
 
 ### Changed — 新 logo、应用图标与精简 README（2026-12-08）
@@ -649,6 +657,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.0.2]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.5...v1.0.0
 [0.4.5]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.4...v0.4.5

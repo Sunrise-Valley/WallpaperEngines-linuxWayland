@@ -13,7 +13,7 @@
 - libcosmic 前端：本地库浏览、工坊搜索/筛选、属性编辑、逐壁纸帧率/音量。
 - 可选工坊下载：Steam 手机 App 扫码，隔离区结构校验通过后才入库。
 
-**版本：** 1.0.1 · [CHANGELOG](CHANGELOG.md) ·
+**版本：** 1.0.2 · [CHANGELOG](CHANGELOG.md) ·
 [Releases](https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases) ·
 [架构](ARCHITECTURE.md) · [构建](docs/BUILDING.md)
 
@@ -36,12 +36,12 @@ GNOME 需 AppIndicator 扩展）；迷你属性面板与窗口激活在非 COSMI
 
 | 系统 | 包 | 依赖 |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.0.1_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Ubuntu 24.04 | `wallpaper-hub_1.0.1_amd64_ubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.0.1_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 | `wallpaper-hub_1.0.2_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
+| Ubuntu 24.04 | `wallpaper-hub_1.0.2_amd64_ubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
+| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.0.2_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.0.1_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.0.2_amd64_debian13.deb
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
