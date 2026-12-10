@@ -225,6 +225,12 @@ pub fn pin_clock(secs: f64) {
     }
 }
 
+/// 离线/可复现模式是否把墙钟钉住了。钉住时**不要**做运行时文字刷新：
+/// 同一个 `--t` 两次跑必须逐字节相同（离线闸门），刷新会让它随真实时间变化。
+pub fn clock_pinned() -> bool {
+    PINNED_EPOCH.get().is_some() || std::env::var_os("WE_NOW_EPOCH").is_some()
+}
+
 /// Read WE_NOW_EPOCH in unix seconds (fractional allowed); unset or unparsable => None.
 pub fn clock_shim() -> Option<String> {
     let secs: f64 = match std::env::var("WE_NOW_EPOCH") {

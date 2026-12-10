@@ -62,7 +62,7 @@ systemctl --user enable --now wallpaper-hub.service
   puppet 骨骼动画、特效链、遮罩与链接层、文本对象。
 - **交互与属性**：鼠标驱动特效/视差/粒子；作者暴露的 text/color/bool/combo/slider 属性
   可实时编辑，脚本属性执行内嵌 JavaScript。
-- **播放控制**：逐壁纸帧率（15–60）、时间倍率（0.25–3.0）、音量/静音；换壁纸不黑屏。
+- **播放控制**：逐壁纸帧率（24–60）、时间倍率（0.25–3.0）、音量/静音；换壁纸不黑屏。
 - **视频/图片**：ffmpeg 解码，可选进程内 VAAPI 零拷贝；图片保持宽高比。
 - **音频响应**：PipeWire/PulseAudio 16 段频谱。
 - **遮挡休眠**：全屏窗口/锁屏时停止渲染并暂停 ffmpeg，CPU 占用接近零。

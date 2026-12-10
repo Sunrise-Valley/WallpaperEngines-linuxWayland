@@ -13,6 +13,18 @@ fn main() -> ExitCode {
         eprintln!("用法：texdump <壁纸目录|scene.pkg> <贴图名子串> <输出.png>");
         return ExitCode::from(2);
     }
+    // 直接给一个 `.tex` 文件（引擎资产，如 fog1.tex）⇒ 跳过 pkg，按单文件解。
+    if args[1].ends_with(".tex") {
+        let bytes = match std::fs::read(&args[1]) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("读不了 {}：{e}", args[1]);
+                return ExitCode::FAILURE;
+            }
+        };
+        println!("贴图 {}  {} 字节", args[1], bytes.len());
+        return dump(&bytes, &args[3]);
+    }
     let pkg_path = if args[1].ends_with(".pkg") {
         std::path::PathBuf::from(&args[1])
     } else {
@@ -47,20 +59,24 @@ fn main() -> ExitCode {
     let e = hits[0];
     let bytes = pkg.slice(&data, e).unwrap();
     println!("贴图 {}  {} 字节", e.name, bytes.len());
+    dump(bytes, &args[3])
+}
 
+/// 把一段 `.tex` 字节解成 PNG。
+fn dump(bytes: &[u8], out: &str) -> ExitCode {
     match we_scene::tex::decode(bytes) {
         Ok(we_scene::tex::Decoded::Rgba(p)) => {
             println!("  裸像素 {}x{}", p.width, p.height);
             let img = image::RgbaImage::from_raw(p.width, p.height, p.rgba).unwrap();
-            img.save(&args[3]).unwrap();
-            println!("  已写出 {}", args[3]);
+            img.save(out).unwrap();
+            println!("  已写出 {}", out);
         }
         Ok(we_scene::tex::Decoded::Container(kind, data)) => {
             println!("  容器 {:?} {} 字节", kind, data.len());
             let img = image::load_from_memory(&data).unwrap().to_rgba8();
             println!("  解出 {}x{}", img.width(), img.height());
-            img.save(&args[3]).unwrap();
-            println!("  已写出 {}", args[3]);
+            img.save(out).unwrap();
+            println!("  已写出 {}", out);
         }
         Err(err) => {
             eprintln!("  解不开：{err}");

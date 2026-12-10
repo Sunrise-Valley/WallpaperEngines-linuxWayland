@@ -432,6 +432,24 @@ fn fx_time_scale() -> f32 {
     env_f32("WE_FX_TIME_SCALE", 1.0).clamp(0.0, 8.0)
 }
 
+/// `godrays` 光效的强度上限系数（`WE_LIGHT_SCALE`，默认 **0.35**）。
+///
+/// 依据（2026-12-08 实测 Aquatic 1689515439）：`effects/godrays` 的 cast pass
+/// 把 30 个样本按 `sampleIntensity=0.1`、权重和 ~15 累加，再乘场景给的
+/// `ray_intensity=1.15`；combine 又是 **additive** 加回图像。我们的管线在 sRGB
+/// 空间合成、没有 HDR/tonemap ⇒ 亮部直接裁白：t=0/2/4 分别有 **16%/19.6%/24.3%**
+/// 的像素三通道 >245；把 godrays 整条关掉只剩 0.7%~0.9%。场景作者给的光效强度
+/// 是按 Windows 的线性/HDR 合成调的，在 sRGB 下需要压暗一档。压到 0.35 后同样
+/// 三帧只剩 1.9%/1.8%/1.1%。
+///
+/// 只乘 `godrays` 的 `g_Intensity`（cast 强度），不动颜色、方向、遮罩和其它特效。
+/// **不碰 `lightshafts`**：2026-12-08 在 3704273480 / 3492275967 / 3571777169 上
+/// 逐帧 A/B，`lightshafts` 对高光裁切只贡献 ~0.7 个百分点（3704273480 关掉特效
+/// 仍从 5.6% 只降到 4.9%），照作者值保留。`WE_LIGHT_SCALE=1` 回原值做 A/B。
+fn light_scale() -> f32 {
+    env_f32("WE_LIGHT_SCALE", 0.35).clamp(0.0, 1.0)
+}
+
 /// 通用布尔开关（缺省 `default`；`0/false/off/no/空` = 关）。
 /// 语义与散落在各处的老写法一致（逐项 A/B 的老口径），只是收成一处，免得每个新开关
 /// 都抄一遍 match 分支写错一个字符串。
@@ -494,8 +512,10 @@ fn perf_res_scale_on() -> bool {
     *ON.get_or_init(|| env_flag("WE_PERF_RES_SCALE", false) || perf_scale_post_on())
 }
 
-/// `WE_PERF_SCALE_POST`（默认**关**）：只给**整屏后处理层**（链缓冲 = 画布尺寸，
-/// 画布 > 输出）按\"屏上 1:1\"降采样。
+/// `WE_PERF_SCALE_POST`（**默认开**，`=0` 关）：只给**整屏层**（链缓冲 = 场景画布，
+/// 画布 > 输出）按\"屏上 1:1\"降采样。2026-12-10 起默认开：清池实测链 RT
+/// 3430×2000 → 2560×1493，GPU 趟 10.14→6.54 ms、整帧 11.70→7.85 ms，
+/// 与基线的 SSIM 0.9943 / PSNR 44.97 dB（肉眼不可见）。
 /// 为什么这一档比 [`perf_res_scale_on`] 的通用降采样安全得多：这类层的**输入**就是
 /// 已经渲染好的场景 RT（= 输出尺寸），链缓冲却按**画布** 3840x2160 建 ⇒ 8.3 MP 里
 /// 每一个像素都是从 2560x1440 上采样出来的，**不含任何源里没有的细节**；再把它
@@ -504,7 +524,7 @@ fn perf_res_scale_on() -> bool {
 /// 高频几何（发丝/细带/环扣都在**别的层**里）。
 fn perf_scale_post_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| env_flag("WE_PERF_SCALE_POST", false))
+    *ON.get_or_init(|| env_flag("WE_PERF_SCALE_POST", true))
 }
 
 /// `WE_PERF_MASK_SRC`（默认**关**）：遮罩烘焙缓冲**不超过源贴图的像素尺寸**
@@ -3452,6 +3472,64 @@ impl SceneRenderer {
 
 
 /// 文字层换色配方（`WE_SETPROP_FAST=1` 才有内容；见 [`SceneRenderer::refresh_user_prop`]）。
+/// 脚本文字（时钟/日期这类）的**运行时刷新**记录：文字脚本在 `build_text_layer`
+/// 里只求值一次；这里保留重新光栅化所需的参数，`draw_frame` 每秒重跑一次脚本，
+/// 文本变了就用同一张画布/同一条裁切矩形重传贴图（尺寸不变，特效链/四边形都不用重建）。
+struct TextScriptRec {
+    id: i64,
+    name: String,
+    script: String,
+    prev: String,
+    tex: usize,
+    tex_w: u32,
+    tex_h: u32,
+    font_data: Vec<u8>,
+    /// `text::rasterize` 的输入画布尺寸（对象 size×k，未 grow）。
+    w: u32,
+    h: u32,
+    /// build 时 rasterize **返回**的画布尺寸（可能 grow）；刷新后必须逐值相同，
+    /// 否则原来的裁切矩形/贴图尺寸不再成立，宁可不更新也不冒险改几何。
+    raster_canvas: (u32, u32),
+    pts: f32,
+    /// `rasterize_legacy` 的字号（旧口径不含 em_fit）。
+    legacy_pts: f32,
+    pad: f32,
+    halign: String,
+    valign: String,
+    rgb: [f32; 3],
+    plate: Option<f32>,
+    plate_follow_glyph: bool,
+    firstline: bool,
+    canvas_grow: bool,
+    ascent_box: bool,
+    dy_canvas: f32,
+    legacy: bool,
+    /// 官方口径下最终 RT 在画布里的裁切矩形 `[x0,y0,w,h]`；`None` = 整幅画布。
+    crop_rect: Option<[f32; 4]>,
+    last: std::time::Instant,
+    /// 尺寸不匹配只警告一次（否则时钟脚本每次变化都会刷一行）。
+    warned: bool,
+}
+
+/// 从一整幅 RGBA 画布中裁出固定矩形（脚本文字刷新用；矩形来自 build 时的
+/// `InkCrop`，尺寸不变才允许更新贴图）。坐标是画布像素、左上角原点。
+fn crop_rect_rgba(src: &[u8], w: u32, h: u32, rect: [f32; 4]) -> Option<(Vec<u8>, u32, u32)> {
+    let x0 = rect[0].round().max(0.0) as u32;
+    let y0 = rect[1].round().max(0.0) as u32;
+    let cw = rect[2].round().max(0.0) as u32;
+    let ch = rect[3].round().max(0.0) as u32;
+    if cw == 0 || ch == 0 || x0 + cw > w || y0 + ch > h {
+        return None;
+    }
+    let row = (w as usize) * 4;
+    let mut out = Vec::with_capacity((cw as usize) * (ch as usize) * 4);
+    for y in y0..y0 + ch {
+        let start = (y as usize) * row + (x0 as usize) * 4;
+        out.extend_from_slice(&src[start..start + (cw as usize) * 4]);
+    }
+    Some((out, cw, ch))
+}
+
 struct TextRec {
     /// `self.texs` 里的下标（那张光栅化贴图）
     tex: usize,
@@ -3701,6 +3779,11 @@ pub struct SceneRenderer {
     /// 固定步长（秒/帧）。`Some(dt)` ⇒ 时钟按 `dt` 走（CLI 的 `--frames` 采样动画相位用，
     /// 必须**确定性**、与渲染快慢无关）；`None` ⇒ 走墙钟（内核/实时，WE 的 `g_Time` 语义）。
     fixed_dt: Option<f32>,
+    /// 粒子的**低通步长**（秒/帧；仅墙钟模式用）。帧间隔抖动（实测 24fps 档
+    /// 42–50ms）会让雾每帧推进量忽大忽小；这里把长帧多出的时间摊到后续几帧。
+    /// `WE_PARTICLE_DT_SMOOTH=0` 可关（A/B）。离线 `fixed_dt` 模式不启用。
+    particle_dt_avg: f32,
+    particle_dt_smooth: bool,
     /// 上一次 [`SceneRenderer::set_time`] 拿到的**墙钟**值（播放速度按增量累加要用它；
     /// 与 `time`（场景时刻）分开存 —— 倍率 ≠ 1 时两者会拉开）。
     wall_time: f32,
@@ -3800,6 +3883,8 @@ pub struct SceneRenderer {
     /// 文字对象的文本缓存：`对象 id → (上一帧的文本, 求值时刻)`。
     /// 脚本里的时钟只到秒，所以一秒内不重算（boa 虽快，但没必要每帧跑 JS）。
     text_cache: HashMap<i64, (String, f32)>,
+    /// 脚本文字的运行时刷新记录（见 [`TextScriptRec`]）。
+    text_scripts: Vec<TextScriptRec>,
     /// 官方铁律①：文字层 RT 的裁切几何 —— `对象 id → (局部平移, 局部半尺寸)`。
     /// 由 `build_text_layer` 填：RT 裁到「墨迹 bbox + 2×padding」，四边形同步换成那块
     /// 矩形（平移 + 半尺寸，单位 = 对象局部场景单位）⇒ 字形在屏上的落点一分不变，
@@ -3862,6 +3947,11 @@ pub struct SceneRenderer {
     glow: GlowCfg,
     /// 光斑批（程序 + 软光斑贴图）；粒子光斑关闭时是 `None`。
     glow_batch: Option<gl_ctx::GlBatch>,
+    /// 半分辨率**加法粒子**合成缓冲（大尺寸雾/光柱的过绘制优化；见
+    /// [`SceneRenderer::draw_particle_group_half`]）。
+    particle_half_rt: Option<gl_ctx::Rt>,
+    /// 把上面那张半分辨率缓冲加法合成回目标的整屏层（懒建）。
+    particle_comp: Option<gl_ctx::GlLayer>,
     /// 光斑顶点复用缓冲（每帧重建）。
     glow_verts: Vec<[f32; gl_ctx::PARTICLE_FLOATS]>,
     /// 全屏辉光的 4 趟（降采样+暖色加权 → 纵/横模糊 → 加法叠回屏幕）。
@@ -4395,6 +4485,7 @@ impl SceneRenderer {
             bbox_jobs: Vec::new(),
             pass_bbox: Vec::new(),
             text_cache: HashMap::new(),
+            text_scripts: Vec::new(),
             text_quads: HashMap::new(),
             text_count: 0,
             obj_order: HashMap::new(),
@@ -4410,6 +4501,10 @@ impl SceneRenderer {
             t0: std::time::Instant::now(),
             time_base: 0.0,
             fixed_dt: None,
+            particle_dt_avg: 0.0,
+            particle_dt_smooth: std::env::var("WE_PARTICLE_DT_SMOOTH")
+                .map(|v| v.trim() != "0")
+                .unwrap_or(true),
             wall_time: 0.0,
             mesh_time: None,
             frames: 0,
@@ -4444,6 +4539,8 @@ impl SceneRenderer {
             mask_warp_pos: None,
             glow: GlowCfg::from_env(),
             glow_batch: None,
+            particle_half_rt: None,
+            particle_comp: None,
             glow_verts: Vec::new(),
             glow_passes: Vec::new(),
             glow_src: None,
@@ -4590,6 +4687,9 @@ impl SceneRenderer {
         // 默认关 ⇒ 一行都不跑（`bbox_jobs` 空）。
         r.probe_content_boxes()?;
         r.static_cache = r.plan_static_cache();
+        if r.particle_dt_smooth {
+            eprintln!("[粒子平滑] 粒子步长低通 0.85/0.15（墙钟模式；WE_PARTICLE_DT_SMOOTH=0 关）");
+        }
         Ok(r)
     }
 
@@ -4851,16 +4951,24 @@ impl SceneRenderer {
             Some("0") => false,
             _ => rgba_fmt_on && tex0_format == 0,
         };
-        // `animationmode:"sequence"` 的精灵表**相邻帧混合**（WE 的 `SPRITESHEETBLEND`）。
-        // 依据 OWE `SceneParticleObjectParser.cpp:465-470`：sequence 且
-        // `flags` 的 bit1（`spritenoframeblending`）为 0 时给材质加该 combo；
+        // 精灵表**相邻帧混合**（WE 的 `SPRITESHEETBLEND`）。
+        // 语义：`animationmode:"randomframe"` 时每颗粒子固定在随机一帧，不做帧混合；
+        // 顺序动画且 `flags` 的 bit 1（值 2）未置位时，相邻两帧按进度插值。
         // 片元对当前帧/下一帧按 `v_TexCoordBlend` 插值（官方 `genericparticle.frag`）。
-        // 不开时 64 帧烟雾在 25 fps 上每帧跳 1~2 格 = 用户看到的"一顿一顿"。
-        // `WE_PARTICLE_SHEET_BLEND=0` 回旧行为做 A/B。
+        // 不开时 64 帧烟雾在低帧率上每帧跳 1~2 格 = "一顿一顿"（fog1/bubbles2 的
+        // animationmode 都是 null）。`WE_PARTICLE_SHEET_BLEND=0` 回旧行为做 A/B。
         let sheet_blend = frames > 1
             && preset.sequence_frame()
             && !preset.no_frame_blending()
             && std::env::var("WE_PARTICLE_SHEET_BLEND").ok().as_deref() != Some("0");
+        if pdbg && frames > 1 {
+            eprintln!(
+                "[粒子帧] {tex_name} frames={frames} animationmode={:?} flags={} ⇒ SPRITESHEETBLEND={}",
+                preset.animationmode,
+                preset.flags,
+                i32::from(sheet_blend)
+            );
+        }
         let rope_trail = rope.map(|r| r.kind == particles::RopeKind::RopeTrail).unwrap_or(false);
         let mut combos: Vec<(String, i32)> = [
             ("SPRITESHEET", i32::from(frames > 1)),
@@ -7106,8 +7214,14 @@ void main() {
                 origin = [scene_w / 2.0, scene_h / 2.0, 0.0];
             }
             let size = if is_shape {
-                // shape 的四边形按"整场景高"缩放（OWE：`image.size = {edge, edge}`，edge = ortho_h）
-                [scene_h, scene_h]
+                // shape 的四边形边长：**场景高的一半**。
+                // 依据（3492275967 的作者数据）：物体 origin y=672.96（场景 y-up）、
+                // point0/1 的 y≈0.26（窄端）；用 edge=ortho_h/2 时窄端正好落在灯罩
+                // 开口（屏幕 y≈0.41），用 edge=ortho_h 时窄端在灯罩上沿（y≈0.29）——
+                // 预览图里灯罩上方没有光效。OWE 的 `edge = ortho_h` 口径疑似正是
+                // 这个偏差的来源；`WE_SHAPE_EDGE_SCALE=1` 可回 OWE 口径做 A/B。
+                let edge = scene_h * env_f32("WE_SHAPE_EDGE_SCALE", 0.5).clamp(0.05, 4.0);
+                [edge, edge]
             } else {
                 we_scene::scene::parse_vec2(&obj.size).unwrap_or([scene_w, scene_h])
             };
@@ -8629,15 +8743,23 @@ void main() {
                     1.0
                 };
                 // `WE_PERF_SCALE_POST`：只让**整屏后处理层**吃这一刀；其余层一律不降。
-                // 判据用**数据**：链缓冲恰好等于画布尺寸（且画布 > 输出）。这类层的输入
-                // 就是输出尺寸的场景 RT ⇒ 缓冲里全是上采样出来的像素，没有源细节可丢。
+                // 判据用**数据**：链缓冲恰好等于**场景画布**（且画布 > 输出）。这类层的
+                // 输入就是输出尺寸的场景 RT ⇒ 缓冲里全是上采样出来的像素，没有源细节可丢。
+                // ⚠ 不能用 `cover` 尺寸：16:9 屏裁 3430x2000 场景时 cover 高只有 1964.7
+                // （上下各裁 35px），而全屏层的链 RT 仍是 2000 高 ⇒ 差 35px 会把这类层
+                // 误判成"有源细节"，`WE_PERF_SCALE_POST` 永远不生效（实测清池）。
                 if perf_scale_post_on() {
-                    let canvas_w = (self.cover.2 - self.cover.0).abs().max(1.0);
-                    let canvas_h = (self.cover.3 - self.cover.1).abs().max(1.0);
+                    let canvas_w = self.scene_size.0.max(1.0);
+                    let canvas_h = self.scene_size.1.max(1.0);
                     let is_canvas_rt = (lw as f32 - canvas_w).abs() <= 1.0
                         && (lh as f32 - canvas_h).abs() <= 1.0
                         && canvas_w > out_w as f32 + 1.0;
-                    if !is_canvas_rt {
+                    if is_canvas_rt {
+                        // 全屏层的可见足迹就是输出尺寸：链缓冲按"屏上 1:1"建。
+                        // 不能沿用 `cap = max(源宽, 屏宽)`：源贴图 3430 宽会被当成
+                        // "还有源细节"，但输出只有 2560，多出来的分辨率最终必然被丢掉。
+                        s = (out_w as f32 / lw as f32).clamp(0.05, 1.0);
+                    } else {
                         s = 1.0;
                     }
                 }
@@ -8656,7 +8778,10 @@ void main() {
                         s = 1.0;
                     }
                 }
-                if lw as u64 * lh as u64 >= 6_000_000 && s < 0.995 {
+                // 降采样门槛（MP，默认 6）：`WE_PERF_RT_MIN_MP=2` 可把 2602×2000
+                // 这类 5.2MP 的骨骼/特效层也按屏上脚印降采样（性能档，A/B 用）。
+                let min_mp = env_f32("WE_PERF_RT_MIN_MP", 6.0).clamp(0.1, 64.0) as f64;
+                if (lw as f64 * lh as f64) >= min_mp * 1_000_000.0 && s < 0.995 {
                     size_rep = Some((lw, lh));
                     (
                         ((lw as f32 * s).round() as u32).max(1),
@@ -10610,6 +10735,53 @@ void main() {
                             }
                         }
                     }
+                    // `godrays` 强度上限（见 [`light_scale`]）：只削 cast 趟的
+                    // `g_Intensity`，作者的颜色/方向/遮罩不动。`lightshafts` 实测贡献很小，
+                    // 保持作者原值。
+                    if mp.shader.contains("godrays") {
+                        let s = light_scale();
+                        if s != 1.0 {
+                            for (n, v) in scalars.iter_mut() {
+                                if n == "g_Intensity" {
+                                    if let Value::F(x) = v {
+                                        *x *= s;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // `lightshafts` 的 DIRECTDRAW 形状：作者 `point0..3` 的 V 约定与我们
+                    // 的四边形相反 ⇒ 光束会上下镜像。实测 3492275967（Anime Girl）：灯在
+                    // 上方，光束的窄端却被画到下方膝盖上；V 翻转后窄端回到灯。
+                    // 尖端在灯罩上的高度问题由 shape 边长（`edge = ortho_h/2`，见上面
+                    // `size` 那段）解决——那用的是作者 origin/points 和场景 ortho 参数，
+                    // 不是逐场景偏移。
+                    // 只动 **DIRECTDRAW + RAYMODE=0（线性）** 的 lightshafts；角向
+                    // （3704273480，RAYMODE=2）保持原样。`WE_LIGHTSHAFTS_VFLIP=0` 回旧行为；
+                    // `WE_LIGHTSHAFTS_YOFF` 仅保留为诊断（默认 0）。
+                    let direct_draw = combos
+                        .iter()
+                        .any(|(n, v)| n == "DIRECTDRAW" && *v != 0);
+                    let ray_mode = combos
+                        .iter()
+                        .find(|(n, _)| n == "RAYMODE")
+                        .map(|(_, v)| *v)
+                        .unwrap_or(0);
+                    if mp.shader.contains("lightshafts")
+                        && direct_draw
+                        && ray_mode == 0
+                        && std::env::var("WE_LIGHTSHAFTS_VFLIP").ok().as_deref() != Some("0")
+                    {
+                        let yoff = env_f32("WE_LIGHTSHAFTS_YOFF", 0.0);
+                        for (n, v) in scalars.iter_mut() {
+                            if n.starts_with("g_Point") {
+                                if let Value::V2(_x, y) = v {
+                                    *y = 1.0 - *y + yoff;
+                                }
+                            }
+                        }
+                    }
 
                     // `WE_FX_ALPHA` 诊断用的「显式给了」快照：此刻**只有** `ef`/`ep`/`ov` 三处
                     // 作者数据写过 scalars（我们的中性默认与 range 兜底都还没跑）⇒ 这里出现的
@@ -12012,6 +12184,12 @@ void main() {
                 eprintln!("[脚本] 「{}」挂了 instanceoverride.rate 脚本（init={:?}）", obj.name, ov.rate);
             }
             let insert_at = obj_boundary.get(p_idx).copied().unwrap_or(usize::MAX);
+            if pdbg {
+                eprintln!(
+                    "[粒子插入] 「{}」id={} 对象序={} ⇒ insert_before={}（总趟数={}）",
+                    obj.name, obj.id, p_idx, insert_at, self.passes.len()
+                );
+            }
             let parent_idx = self.particle_systems.len();
             self.particle_systems.push(ParticleInstance {
                 batch,
@@ -13325,6 +13503,7 @@ void main() {
         // 脚本（时钟/日期这类）用 boa 跑 `update(上一帧的文本)`；一秒内复用缓存结果
         // （脚本里的 `new Date` 是真实时钟，秒级刷新就够）。
         let script = obj.text.as_ref().and_then(text::script_body);
+        let script_body = script.clone();
         let s = if let Some(body) = script {
             let fresh = match self.text_cache.get(&obj.id) {
                 Some((_, t)) => self.time - *t < 1.0,
@@ -13475,55 +13654,49 @@ void main() {
             }
         };
         let (w0, _h0) = (w, h);
+        // 脚本文字刷新时要用同一套排版参数，所以先落成变量（而不是内联在 style 里）。
+        let plate_follow_glyph = std::env::var("WE_TEXT_PLATE_ANCHOR")
+            .ok()
+            .as_deref()
+            == Some("glyph");
+        let firstline = env_flag("WE_TEXT_FIRSTLINE", true);
+        let canvas_grow = env_flag("WE_TEXT_CANVAS_GROW", true);
+        let dy_canvas = {
+            let dy_px = std::env::var("WE_TEXT_DY")
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .unwrap_or(0.0);
+            if dy_px != 0.0 && s_px > 1e-6 {
+                eprintln!(
+                    "[文字] WE_TEXT_DY={dy_px:+.1} 屏幕px ⇒ {:.2} 画布px（屏幕/画布 {s_px:.5}）",
+                    dy_px / s_px
+                );
+                dy_px / s_px
+            } else {
+                0.0
+            }
+        };
+        let style = text::TextStyle {
+            font_px: pts,
+            padding: pad,
+            halign: &halign,
+            valign: &valign,
+            color: rgb,
+            plate,
+            plate_follow_glyph,
+            firstline,
+            canvas_grow,
+            ascent_box: layout_scene,
+            dy_canvas,
+        };
+        let pts_legacy = obj.pointsize.unwrap_or(24.0) * k;
         let (mut rgba, mut tw, mut th) = if legacy {
-            let pts_legacy = obj.pointsize.unwrap_or(24.0) * k;
             text::rasterize_legacy(&font_data, &s, pts_legacy, w, h, pad, &halign, rgb)?
         } else {
-            let style = text::TextStyle {
-                font_px: pts,
-                padding: pad,
-                halign: &halign,
-                valign: &valign,
-                color: rgb,
-                plate,
-                // 对照口径：`WE_TEXT_PLATE_ANCHOR=glyph` ⇒ 字形落点不动，底板只套在墨迹外
-                plate_follow_glyph: std::env::var("WE_TEXT_PLATE_ANCHOR")
-                    .ok()
-                    .as_deref()
-                    == Some("glyph"),
-                // 首行锚定（`WE_TEXT_FIRSTLINE=0` 回旧的「块心居中」）：见 `text.rs` 字段文档。
-                // 场景排版框打开时它不生效（新口径按可用区+行框，见 `ascent_box`）。
-                firstline: env_flag("WE_TEXT_FIRSTLINE", true),
-                // 默认**开**（官方 = max(排版矩形, 墨迹) + 2·pad，画布跟着墨迹长；否则长字符串被裁）
-                canvas_grow: env_flag("WE_TEXT_CANVAS_GROW", true),
-                // 场景排版框（`WE_TEXT_LAYOUT`，默认开）：可用区 = size−2·padding，
-                // 块高 = ascent+(n−1)·line_h。`WE_TEXT_DY` 只是它的**手动微调**，
-                // 默认 0（不再是任何硬编码像素）。
-                ascent_box: layout_scene,
-                // 屏幕像素级垂直位移（`WE_TEXT_DY`，**默认 0 = 逐字节不变**）：正数 = 向下。
-                // 用户口径：「文本位置应该向下约 5 个像素」—— 拿本渲染器与
-                // Windows 版的屏上截图比，整块字偏高。按**画布像素**整数平移（不重采样），
-                // 换算用上面那个 `s_px`（屏幕px / 画布px，本层 0.29192）。
-                // ⚠ 默认从 22 改回 **0** —— 22 是壁纸专属常数，换一张壁纸就会
-                // 多移 22px。现在垂直位置由 `ascent_box` 从场景参数推导，这个旋钮只做手动 A/B。
-                dy_canvas: {
-                    let dy_px = std::env::var("WE_TEXT_DY")
-                        .ok()
-                        .and_then(|v| v.trim().parse::<f32>().ok())
-                        .unwrap_or(0.0);
-                    if dy_px != 0.0 && s_px > 1e-6 {
-                        eprintln!(
-                            "[文字] WE_TEXT_DY={dy_px:+.1} 屏幕px ⇒ {:.2} 画布px（屏幕/画布 {s_px:.5}）",
-                            dy_px / s_px
-                        );
-                        dy_px / s_px
-                    } else {
-                        0.0
-                    }
-                },
-            };
             text::rasterize(&font_data, &s, &style, w, h)?
         };
+        // 刷新时必须拿回同样尺寸的画布，否则原来的裁切矩形/贴图尺寸不成立。
+        let raster_canvas = (tw, th);
 
         // ── 官方铁律①：文字层 RT = 「墨迹 bbox + 2×padding」 ────────────────────
         // 一手依据（WE 2.8.42 的尺寸规则）：
@@ -13575,7 +13748,7 @@ void main() {
         // 像素偏移项，不在"RT 里怎么摆"。
 
         // 局部几何：裁切块的中心相对整幅画布中心的偏移（场景单位，y 向上）。
-        if let Some(crop) = ink_crop {
+        if let Some(crop) = ink_crop.as_ref() {
             let (cw, ch) = (crop.rect[2], crop.rect[3]);
             if crop.canvas[0] > 0.0 && crop.canvas[1] > 0.0 && k > 0.0 {
                 let dx = (crop.rect[0] + cw * 0.5 - crop.canvas[0] * 0.5) / k;
@@ -13676,6 +13849,39 @@ void main() {
         self.texs.push(t);
         let idx = self.texs.len() - 1;
         self.text_count += 1;
+        // 脚本文字：保留刷新参数（只对真的带脚本的文字建记录，普通静态文字零开销）。
+        if let Some(body) = script_body {
+            let (tex_w, tex_h) = (self.texs[idx].1, self.texs[idx].2);
+            self.text_scripts.push(TextScriptRec {
+                id: obj.id,
+                name: obj.name.clone(),
+                script: body,
+                prev: s.clone(),
+                tex: idx,
+                tex_w,
+                tex_h,
+                font_data: font_data.clone(),
+                w,
+                h,
+                raster_canvas,
+                pts,
+                legacy_pts: pts_legacy,
+                pad,
+                halign: halign.clone(),
+                valign: valign.clone(),
+                rgb,
+                plate,
+                plate_follow_glyph,
+                firstline,
+                canvas_grow,
+                ascent_box: layout_scene,
+                dy_canvas,
+                legacy,
+                crop_rect: ink_crop.as_ref().map(|c| c.rect),
+                last: std::time::Instant::now(),
+                warned: false,
+            });
+        }
         let layer = self.make_blit_layer()?;
         Ok((idx, layer))
     }
@@ -14655,15 +14861,200 @@ void main() {
         u
     }
 
+    /// 半分辨率**加法粒子组**的合成层（vertex shader 直接用裁剪空间四边形；MVP 不用）。
+    const PARTICLE_HALF_VS: &'static str = r#"#version 120
+attribute vec3 a_Position;
+attribute vec2 a_TexCoord;
+varying vec2 v_TexCoord;
+void main() {
+    v_TexCoord = a_TexCoord;
+    gl_Position = vec4(a_Position, 1.0);
+}
+"#;
+    const PARTICLE_HALF_FS: &'static str = r#"#version 120
+uniform sampler2D g_Texture0;
+varying vec2 v_TexCoord;
+void main() {
+    // 粒子缓冲是加法贡献；alpha 置 1 配 Additive(SRC_ALPHA, ONE) ⇒ 原样加回。
+    // RT 的纹理行序与屏幕 UV 相反 ⇒ 采样时翻 V。
+    gl_FragColor = vec4(texture2D(g_Texture0, vec2(v_TexCoord.x, 1.0 - v_TexCoord.y)).rgb, 1.0);
+}
+"#;
+
+    /// 把一组**全是加法**的粒子系统先画进半分辨率缓冲，再加法合成回目标。
+    ///
+    /// 为什么：雾/光柱的四边形在 1440p 下常有 700–1500px，多层加法叠加的填充率是
+    /// Ice/清池的主要 GPU 开销；软雾降一半分辨率肉眼几乎看不出，填充率省约 4 倍。
+    /// 只对**总覆盖面积 ≥4MP** 的加法组生效；含普通混合/小粒子的组返回 `Ok(false)`，
+    /// 调用方按原路径全分辨率逐层画。`WE_PARTICLE_HALF=1` 显式开启
+    /// （**默认关**：2026-12-09 在 Ice/清池上实测 GPU 占用没有可测收益 —— 瓶颈是
+    /// 图层特效链的 ~18.7ms/帧，不是雾粒子的填充率；保留给填充率主导的场景）。
+    fn draw_particle_group_half(
+        &self,
+        idxs: &[usize],
+        target: Option<usize>,
+        proj_mvp: [f32; 16],
+        pvbuf: &[Vec<[f32; gl_ctx::PARTICLE_FLOATS]>],
+    ) -> Result<bool, String> {
+        if idxs.is_empty()
+            || !std::env::var("WE_PARTICLE_HALF")
+                .map(|v| v.trim() == "1")
+                .unwrap_or(false)
+        {
+            return Ok(false);
+        }
+        let canvas_w = (self.cover.2 - self.cover.0).abs().max(1.0) as f64;
+        let out_w = match target {
+            Some(k) => self.rts[k].w,
+            None => self.gl.w,
+        } as f64;
+        let mut fill = 0.0f64;
+        for &i in idxs {
+            let inst = &self.particle_systems[i];
+            if !inst.additive || pvbuf[i].is_empty() {
+                return Ok(false);
+            }
+            let n = pvbuf[i].len() / 6;
+            for q in 0..n {
+                // CPU 展开四角的路径把顶点 size 写成 0（见 `quad_scale`）⇒ 用 6 个角点的
+                // 包围盒算真实尺寸，不能读 float[6]。
+                let vs = &pvbuf[i][q * 6..q * 6 + 6];
+                let (mut x0, mut x1, mut y0, mut y1) =
+                    (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                for v in vs {
+                    x0 = x0.min(v[0]);
+                    x1 = x1.max(v[0]);
+                    y0 = y0.min(v[1]);
+                    y1 = y1.max(v[1]);
+                }
+                let size = ((x1 - x0).max(y1 - y0)).max(0.0) as f64;
+                let px = size * out_w / canvas_w;
+                fill += px * px;
+            }
+        }
+        if std::env::var_os("WE_DEBUG_PARTICLE_HALF").is_some() {
+            let (tw, th) = match target {
+                Some(k) => (self.rts[k].w, self.rts[k].h),
+                None => (self.gl.w, self.gl.h),
+            };
+            eprintln!(
+                "[粒子半分辨率] 组 {} 层 fill={:.2}MP target={:?} 目标={}x{} 屏幕={}x{} 首层顶点={}",
+                idxs.len(),
+                fill / 1e6,
+                target,
+                tw,
+                th,
+                self.gl.w,
+                self.gl.h,
+                pvbuf[idxs[0]].len()
+            );
+        }
+        if fill < 4_000_000.0 {
+            return Ok(false);
+        }
+        let (tw, th) = match target {
+            Some(k) => (self.rts[k].w, self.rts[k].h),
+            None => (self.gl.w, self.gl.h),
+        };
+        if (tw, th) != (self.gl.w, self.gl.h) {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                println!(
+                    "[粒子] 半分辨率合成未启用：目标 {}x{} ≠ 输出 {}x{}（只支持输出尺寸的组）",
+                    tw, th, self.gl.w, self.gl.h
+                );
+            });
+            return Ok(false);
+        }
+        let prt = match self.particle_half_rt {
+            Some(r) => r,
+            None => return Ok(false),
+        };
+        let comp = match self.particle_comp.as_ref() {
+            Some(c) => c,
+            None => return Ok(false),
+        };
+        self.gl.bind_target(Some(&prt));
+        self.gl.scissor(None);
+        self.gl.clear(0.0, 0.0, 0.0, 0.0);
+        for &i in idxs {
+            self.gl.draw_batch(
+                &self.particle_systems[i].batch,
+                Some(&prt),
+                proj_mvp,
+                &pvbuf[i],
+                true,
+            )?;
+        }
+        let units = [gl_ctx::UnitTex::new(0, prt.tex, prt.w, prt.h)];
+        let tgt = match target {
+            Some(k) => Some(&self.rts[k]),
+            None => None,
+        };
+        let ctx = gl_ctx::DrawCtx {
+            target: tgt,
+            mvp: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+                1.0,
+            ],
+            units: &units,
+            scalars: &[],
+            time: None,
+            blend: gl_ctx::Blend::Additive,
+        };
+        self.gl.draw_pass(comp, &ctx)?;
+        static ONCE_OK: std::sync::Once = std::sync::Once::new();
+        ONCE_OK.call_once(|| {
+            println!(
+                "[粒子] 半分辨率合成已启用：{}x{}（组 {} 层，覆盖 {:.1}MP）",
+                prt.w,
+                prt.h,
+                idxs.len(),
+                fill / 1e6
+            );
+        });
+        Ok(true)
+    }
+
+    /// 准备半分辨率粒子缓冲与合成层（尺寸随输出变化时重建）。失败 ⇒ 半分辨率路径自动关闭。
+    fn ensure_particle_half_res(&mut self) {
+        if !std::env::var("WE_PARTICLE_HALF")
+            .map(|v| v.trim() == "1")
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let (hw, hh) = ((self.gl.w / 2).max(1), (self.gl.h / 2).max(1));
+        if !self
+            .particle_half_rt
+            .map(|r| r.w == hw && r.h == hh)
+            .unwrap_or(false)
+        {
+            self.particle_half_rt = self.gl.create_rt(hw, hh).ok();
+        }
+        if self.particle_comp.is_none() {
+            self.particle_comp = self
+                .gl
+                .make_layer(
+                    Self::PARTICLE_HALF_VS,
+                    Self::PARTICLE_HALF_FS,
+                    Some((&[255, 255, 255, 255], 1, 1)),
+                )
+                .ok();
+        }
+    }
+
     /// 跑完整条趟链：清屏 → 逐趟 → 粒子。**不含**回读、**不含** swap。
     fn draw_frame(&mut self) -> Result<(), String> {
         // the commit thread takes the EGL context for the duration of
         // eglSwapBuffers, so re-bind it here before any GL call (no-op when it is ours).
         self.gl.ensure_current();
+        self.ensure_particle_half_res();
         // 控制面记账的"文字层换色"在这里落地 —— **必须在 `ensure_current` 之后**：
         // 这一行以前写在它前面，实测屏幕一点没变（没有 current context 的 glTexImage2D
         // 会被静默丢掉），这正是"离线 A/B 逐字节相同、屏上却看不出变化"的原因。
         self.apply_pending_text_colors();
+        self.update_text_scripts();
         let prof_total_t0 = profcls::frame_begin(&self.gl);
         let ft_c0 = if ftime::on() { cpu_thread_us() } else { 0 };
         // 屏幕清成不透明黑；**中间 RT 清成透明**（alpha=0）。
@@ -15036,7 +15427,24 @@ void main() {
             Some(d) => self.time + d,
             None => self.time_base + self.t0.elapsed().as_secs_f32(),
         };
-        let dt = (now - self.time).clamp(0.0, 0.25); // 粒子步长用同一只钟（卡帧时夹住，别一步跳太远）
+        let dt = (now - self.time).clamp(0.0, 0.25); // 墙钟步长（卡帧时夹住，别一步跳太远）
+        // 粒子**低通步长**：墙钟帧间隔会抖（实测 24fps 档 42–50ms），直接用会
+        // 让雾每帧推进量忽大忽小（"走两步再缓一步"）。这里把长帧多出的时间摊到
+        // 后续几帧；离线固定步长（CLI `--frames` / 单测）保持原样，逐位可复现。
+        let dt_particle = if self.fixed_dt.is_some() || !self.particle_dt_smooth {
+            dt
+        } else if dt <= 0.0 {
+            self.particle_dt_avg = 0.0;
+            0.0
+        } else if dt > 0.2 || self.particle_dt_avg <= 0.0 {
+            // 刚从睡眠/遮挡恢复：别用旧平均，直接对齐当前帧。
+            self.particle_dt_avg = dt;
+            dt
+        } else {
+            let v = self.particle_dt_avg * 0.85 + dt * 0.15;
+            self.particle_dt_avg = v;
+            v
+        };
         // 逐帧推进「特效趟的脚本标量」（见 `fx_scripts` 字段注释）。
         // 默认（`WE_SCRIPT_AUDIO` 未设 / 场景没脚本常量）⇒ `fx_scripts` 空 ⇒ 只清一个空 Vec，
         // 一趟都不求值、逐字节不变。
@@ -15179,25 +15587,12 @@ void main() {
                     );
                 }
             }
-            inst.sys.update(dt);
+            inst.sys.update(dt_particle);
             // `ropetrail` 的 `g_RenderVar0.z`（采样相位）每帧变；其它渲染器保持建批时
             // 的常量（`spritetrail` 的 rv0 = length/maxlength/minlength）。
             let rv = inst.sys.render_var0();
             if rv != [0.0; 4] {
                 inst.batch.set_render_var0(rv);
-            }
-            // 诊断 `WE_PARTICLE_FRAME_PROBE=<名字子串>`：逐帧打印最老那颗粒子的
-            // 精灵表帧号（用来验 `WE_PARTICLE_FRAME_MODE=loop` 的单调循环序列）。
-            if let Ok(want) = std::env::var("WE_PARTICLE_FRAME_PROBE") {
-                if want.is_empty() || inst.name.contains(&want) {
-                    if let Some((age, life, fv, frames)) = inst.sys.frame_probe() {
-                        let idx = (fv * frames as f32).floor() as i64;
-                        eprintln!(
-                            "[粒子帧] 「{}」t={:.4}s age={:.4} life={:.3} frame={}/{} frac={:.4}",
-                            inst.name, now, age, life, idx, frames, fv
-                        );
-                    }
-                }
             }
             if let Some(pf) = probe_file.as_ref() {
                 use std::io::Write;
@@ -15452,11 +15847,23 @@ void main() {
         // `insert_before == 0` = 粒子对象排在**所有图层之前** ⇒ 就在趟循环之前画
         // （此时场景 RT 已经清好、还没画任何图层）。趟循环里的条件 `pin == pi+1` 覆盖不到它。
         if interleave {
-            for (i, inst) in self.particle_systems.iter().enumerate() {
-                if pin.get(i).copied() == Some(0) && !pvbuf[i].is_empty() {
+            let grp: Vec<usize> = self
+                .particle_systems
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| pin.get(*i).copied() == Some(0) && !pvbuf[*i].is_empty())
+                .map(|(i, _)| i)
+                .collect();
+            if !self.draw_particle_group_half(&grp, self.scene_rt, proj_mvp, &pvbuf)? {
+                for &i in &grp {
                     let target = self.scene_rt.map(|k| &self.rts[k]);
-                    self.gl
-                        .draw_batch(&inst.batch, target, proj_mvp, &pvbuf[i], inst.additive)?;
+                    self.gl.draw_batch(
+                        &self.particle_systems[i].batch,
+                        target,
+                        proj_mvp,
+                        &pvbuf[i],
+                        self.particle_systems[i].additive,
+                    )?;
                 }
             }
         }
@@ -15840,18 +16247,31 @@ void main() {
             // 粒子是普通场景对象，按 `objects` 次序渲进场景 FBO ⇒ 后面画的图层（前景房间层）
             // **会挡住它**。修的是用户报的「室内不应该有雨」。
             if interleave && pi + 1 < npasses {
-                for (i, inst) in self.particle_systems.iter().enumerate() {
-                    if pin.get(i).copied() != Some(pi + 1) || pvbuf[i].is_empty() {
-                        continue;
-                    }
-                    // 目标 = 场景 RT（这批粒子在"场景合成"的中间位置，必须落在同一张缓冲里）
+                let grp: Vec<usize> = self
+                    .particle_systems
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| pin.get(*i).copied() == Some(pi + 1) && !pvbuf[*i].is_empty())
+                    .map(|(i, _)| i)
+                    .collect();
+                if !grp.is_empty() {
                     // scissor 是**粘的**：上一趟若把目标剪到它自己的内容包围盒，这里不撤掉
                     // 就会把粒子剪到一张完全无关的矩形里（粒子缺失/切边）。粒子不属于任何
                     // 单趟的内容盒 ⇒ 画之前显式关掉。
                     self.gl.scissor(None);
-                    let target = self.scene_rt.map(|k| &self.rts[k]);
-                    self.gl
-                        .draw_batch(&inst.batch, target, proj_mvp, &pvbuf[i], inst.additive)?;
+                    if !self.draw_particle_group_half(&grp, self.scene_rt, proj_mvp, &pvbuf)? {
+                        for &i in &grp {
+                            self.gl.scissor(None);
+                            let target = self.scene_rt.map(|k| &self.rts[k]);
+                            self.gl.draw_batch(
+                                &self.particle_systems[i].batch,
+                                target,
+                                proj_mvp,
+                                &pvbuf[i],
+                                self.particle_systems[i].additive,
+                            )?;
+                        }
+                    }
                 }
             }
         }
@@ -15884,30 +16304,48 @@ void main() {
         // 按老路子画到 `final_rt`（= 屏幕 / 场景 RT）。插进趟里的那些已经在趟循环里画完了。
         let sp_part = ftime::Span::new(&ftime::PART);
         if interleave {
-            for (i, inst) in self.particle_systems.iter().enumerate() {
-                let pin_i = pin.get(i).copied().unwrap_or(usize::MAX);
-                if pin_i < npasses {
-                    continue; // 已在趟循环里按对象次序画过
+            let grp: Vec<usize> = self
+                .particle_systems
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    pin.get(*i).copied().unwrap_or(usize::MAX) >= npasses && !pvbuf[*i].is_empty()
+                })
+                .map(|(i, _)| i)
+                .collect();
+            // scissor 可能还停在最后一趟的目标包围盒上（见趟循环）⇒ 粒子画之前关掉。
+            self.gl.scissor(None);
+            if !self.draw_particle_group_half(&grp, final_rt, proj_mvp, &pvbuf)? {
+                for &i in &grp {
+                    self.gl.scissor(None);
+                    let target = final_rt.map(|k| &self.rts[k]);
+                    self.gl.draw_batch(
+                        &self.particle_systems[i].batch,
+                        target,
+                        proj_mvp,
+                        &pvbuf[i],
+                        self.particle_systems[i].additive,
+                    )?;
                 }
-                if pvbuf[i].is_empty() {
-                    continue;
-                }
-                // scissor 可能还停在最后一趟的目标包围盒上（见趟循环）⇒ 粒子画之前关掉。
-                self.gl.scissor(None);
-                let target = final_rt.map(|k| &self.rts[k]);
-                self.gl
-                    .draw_batch(&inst.batch, target, proj_mvp, &pvbuf[i], inst.additive)?;
             }
         } else {
             // 旧行为（`WE_PARTICLES_LAST=1` 或无场景 RT）：全部粒子叠在最后
-            for (i, inst) in self.particle_systems.iter().enumerate() {
-                if pvbuf[i].is_empty() {
-                    continue;
+            let grp: Vec<usize> = (0..self.particle_systems.len())
+                .filter(|i| !pvbuf[*i].is_empty())
+                .collect();
+            self.gl.scissor(None);
+            if !self.draw_particle_group_half(&grp, final_rt, proj_mvp, &pvbuf)? {
+                for &i in &grp {
+                    self.gl.scissor(None);
+                    let target = final_rt.map(|k| &self.rts[k]);
+                    self.gl.draw_batch(
+                        &self.particle_systems[i].batch,
+                        target,
+                        proj_mvp,
+                        &pvbuf[i],
+                        self.particle_systems[i].additive,
+                    )?;
                 }
-                self.gl.scissor(None);
-                let target = final_rt.map(|k| &self.rts[k]);
-                self.gl
-                    .draw_batch(&inst.batch, target, proj_mvp, &pvbuf[i], inst.additive)?;
             }
         }
         // 粒子推进用的是新时间 ⇒ 到这里再赋给 `self.time`（趟循环用的是旧值，见上）。
@@ -16322,6 +16760,163 @@ void main() {
                     r.pending = None;
                 }
             }
+        }
+    }
+
+    /// 脚本文字（时钟/日期）的运行时刷新：每秒重跑一次脚本，文本变了就用**同一张画布、
+    /// 同一条裁切矩形**重传贴图。尺寸必须与 build 时逐值相同；不同就放弃并只警告一次，
+    /// 绝不动四边形/特效链（否则字会跳）。
+    fn update_text_scripts(&mut self) {
+        if text::clock_pinned() || self.text_scripts.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        for i in 0..self.text_scripts.len() {
+            if now.saturating_duration_since(self.text_scripts[i].last)
+                < std::time::Duration::from_secs(1)
+            {
+                continue;
+            }
+            self.text_scripts[i].last = now;
+            let (script, prev) = {
+                let r = &self.text_scripts[i];
+                (r.script.clone(), r.prev.clone())
+            };
+            let new = match text::eval_script(&script, &prev) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[文字] 脚本刷新失败：{e}");
+                    continue;
+                }
+            };
+            if new == prev {
+                continue;
+            }
+            let (
+                font,
+                w,
+                h,
+                raster_canvas,
+                pts,
+                legacy_pts,
+                pad,
+                halign,
+                valign,
+                rgb,
+                plate,
+                plate_follow_glyph,
+                firstline,
+                canvas_grow,
+                ascent_box,
+                dy_canvas,
+                legacy,
+                crop_rect,
+                tex,
+                tex_w,
+                tex_h,
+                id,
+                name,
+            ) = {
+                let r = &self.text_scripts[i];
+                (
+                    r.font_data.clone(),
+                    r.w,
+                    r.h,
+                    r.raster_canvas,
+                    r.pts,
+                    r.legacy_pts,
+                    r.pad,
+                    r.halign.clone(),
+                    r.valign.clone(),
+                    r.rgb,
+                    r.plate,
+                    r.plate_follow_glyph,
+                    r.firstline,
+                    r.canvas_grow,
+                    r.ascent_box,
+                    r.dy_canvas,
+                    r.legacy,
+                    r.crop_rect,
+                    r.tex,
+                    r.tex_w,
+                    r.tex_h,
+                    r.id,
+                    r.name.clone(),
+                )
+            };
+            let style = text::TextStyle {
+                font_px: pts,
+                padding: pad,
+                halign: &halign,
+                valign: &valign,
+                color: rgb,
+                plate,
+                plate_follow_glyph,
+                firstline,
+                canvas_grow,
+                ascent_box,
+                dy_canvas,
+            };
+            let raster = if legacy {
+                text::rasterize_legacy(&font, &new, legacy_pts, w, h, pad, &halign, rgb)
+            } else {
+                text::rasterize(&font, &new, &style, w, h)
+            };
+            let (rgba, rw, rh) = match raster {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[文字] 脚本刷新光栅化失败（id={id}「{name}」）：{e}");
+                    continue;
+                }
+            };
+            if (rw, rh) != raster_canvas {
+                if !self.text_scripts[i].warned {
+                    self.text_scripts[i].warned = true;
+                    eprintln!(
+                        "[文字] 脚本刷新跳过（id={id}「{name}」）：画布从 {}x{} 变成 {rw}x{rh}，\
+                         尺寸变了不能原地换贴图",
+                        raster_canvas.0, raster_canvas.1
+                    );
+                }
+                continue;
+            }
+            let (pixels, pw, ph) = match crop_rect {
+                Some(rect) => match crop_rect_rgba(&rgba, rw, rh, rect) {
+                    Some(v) => v,
+                    None => {
+                        if !self.text_scripts[i].warned {
+                            self.text_scripts[i].warned = true;
+                            eprintln!(
+                                "[文字] 脚本刷新跳过（id={id}「{name}」）：裁切矩形 {rect:?} \
+                                 超出 {rw}x{rh} 画布"
+                            );
+                        }
+                        continue;
+                    }
+                },
+                None => (rgba, rw, rh),
+            };
+            if (pw, ph) != (tex_w, tex_h) {
+                if !self.text_scripts[i].warned {
+                    self.text_scripts[i].warned = true;
+                    eprintln!(
+                        "[文字] 脚本刷新跳过（id={id}「{name}」）：RT {pw}x{ph} ≠ 原贴图 {tex_w}x{tex_h}"
+                    );
+                }
+                continue;
+            }
+            let Some(tex_handle) = self.texs.get(tex).map(|t| t.0) else {
+                continue;
+            };
+            if let Err(e) = self
+                .gl
+                .replace_texture_rect(tex_handle, tex_w, tex_h, 0, 0, pw, ph, &pixels, true)
+            {
+                eprintln!("[文字] 脚本刷新上传失败（id={id}「{name}」）：{e}");
+                continue;
+            }
+            self.text_scripts[i].prev = new.clone();
+            self.text_scripts[i].warned = false;
         }
     }
 

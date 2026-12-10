@@ -158,11 +158,18 @@ fn dir_space() -> DirSpace {
 
 /// 精灵表帧号推进口径（`WE_PARTICLE_FRAME_MODE`）。
 ///
-/// * `loop`（默认）：`frac(age × sequencemultiplier / duration)` —— `duration` 是
-///   `.tex-json` 里 `spritesheetsequences[0].duration`（**整张序列一圈的秒数**）。
-///   于是雾/火/烟的 64 帧按素材作者标定的 1 秒一圈**连续循环**，与粒子寿命无关。
-/// * `legacy`：`frac(age/life × sequencemultiplier)` —— 旧行为，把整张序列拉长到
-///   粒子的 3–5 秒寿命里只播一遍。
+/// * `legacy`（**默认 = Windows 官方口径**）：`frac(age/life × sequencemultiplier)`。
+///   官方顶点着色器把 `a_TexCoordVec4C1.w` 当 `in_ParticleLifeTime` 用
+///   （`genericparticle.vert`：`ComputeSpriteFrame(frac(in_ParticleLifeTime), ...)`），
+///   这个输入就是粒子归一化寿命；`sequencemultiplier` 是它的倍率
+///   （默认 1.0）。
+///   64 帧雾/火/烟的纹理在粒子自己的 3–5 s 寿命里播一遍；配合
+///   `SPRITESHEETBLEND` 相邻帧插值，每帧只前进 0.4–0.7 个精灵帧（30 fps），
+///   时间上最平滑（2026-12-09 实测逐帧差 0.43 且稳定）。
+/// * `loop`（A/B 用，**不是官方口径**）：`frac(age × sequencemultiplier / duration)` ——
+///   忽略粒子寿命，按 `.tex-json` 的序列时长（fog1 1 s）循环。低帧率下每帧前进
+///   ≥1 个精灵帧，会跳帧、外观“翻炒”（实测逐帧差 0.77 且尖峰 1.78）。
+///   这是以前为了绕过精灵表卡顿加的自定义循环，不是 Windows 的行为。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrameMode {
     Loop,
@@ -171,8 +178,8 @@ enum FrameMode {
 
 fn frame_mode() -> FrameMode {
     match std::env::var("WE_PARTICLE_FRAME_MODE").ok().as_deref() {
-        Some("legacy") => FrameMode::Legacy,
-        _ => FrameMode::Loop,
+        Some("loop") => FrameMode::Loop,
+        _ => FrameMode::Legacy,
     }
 }
 
@@ -1343,12 +1350,16 @@ impl ParticlePreset {
         self.animationmode.as_deref() == Some("randomframe")
     }
 
-    /// `animationmode == "sequence"`（大小写不敏感）。
+    /// 是不是 **SEQUENCE** 动画（`animationmode` 缺失 / `null` / `"sequence"` /
+    /// 其它任何值都算；只有 `"randomframe"` 不是）。
+    ///
+    /// 依据 OWE `ScenePkg/Parse/Particle/SceneParticleObjectParser.cpp:91-98`
+    /// `ToAnimMode`：只有 `"randomframe"` 映射到 `RANDOMONE`，`"sequence"` **和
+    /// 其它所有值（含空串/缺失 ⇒ JSON `null`）**都映射到 `SEQUENCE`。
+    /// ⚠ 以前这里只认 `"sequence"` ⇒ `animationmode:null` 的雾（fog1/bubbles2 等）
+    /// 漏掉 `SPRITESHEETBLEND` ⇒ 64 帧雾在 30 fps 下逐帧硬跳，肉眼「一卡一卡」。
     pub fn sequence_frame(&self) -> bool {
-        self.animationmode
-            .as_deref()
-            .map(|m| m.eq_ignore_ascii_case("sequence"))
-            .unwrap_or(false)
+        !self.random_frame()
     }
 
     /// `flags` 的 **bit 1（值 2）= `spritenoframeblending`**：关掉精灵表相邻帧混合。
@@ -3533,14 +3544,6 @@ impl ParticleSystem {
         }
     }
 
-    /// 诊断用（`WE_PARTICLE_FRAME_PROBE=<名字子串>`）：给**最老的一颗**存活粒子
-    /// `(age, life, frame_value, frames)`，用来打印连续的帧号序列。默认不调用。
-    pub fn frame_probe(&self) -> Option<(f32, f32, f32, u32)> {
-        let p = self.particles.iter().max_by(|a, b| {
-            a.age.partial_cmp(&b.age).unwrap_or(std::cmp::Ordering::Equal)
-        })?;
-        Some((p.age, p.life, self.frame_value(p), self.seq_frames))
-    }
 
     /// `sizerandom` 结果喂 shader 前是否 ÷2（参照实现语义，默认 true）。
     /// `false` 回旧行为（块大一倍）做 A/B —— 对应 `WE_PARTICLE_SIZE_LEGACY=1`。
@@ -4952,8 +4955,10 @@ impl ParticleSystem {
                     color = hsv_to_rgb(h, s, v);
                 }
                 "velocityrandom" => {
-                    let a = v3j(&ini.min, [0.0, 0.0, 0.0]);
-                    let b = v3j(&ini.max, [0.0, 0.0, 0.0]);
+                    // 缺省 min/max 是标量 0.1 / 0.2；JSON 里给了值才覆盖。
+                    // `v3j` 把标量按三轴铺开。
+                    let a = v3j(&ini.min, [0.1, 0.1, 0.1]);
+                    let b = v3j(&ini.max, [0.2, 0.2, 0.2]);
                     vel = [
                         vel[0] + self.rng.range(a[0], b[0]),
                         vel[1] + self.rng.range(a[1], b[1]),
@@ -6702,6 +6707,27 @@ mod tests {
         assert_eq!(ps.capacity(), 3, "count override 0.95 应生效（4×0.95=3.8→3）");
     }
 
+    /// `animationmode` 的语义：
+    /// 只有 `"randomframe"` 是 RANDOMONE；`"sequence"`、`null`/缺失、以及任何未知
+    /// 字符串都落进 SEQUENCE。这直接决定 `SPRITESHEETBLEND` 是否开启
+    /// （fog1/bubbles2 的 `animationmode` 都是 null）。
+    #[test]
+    fn animation_mode_null_or_unknown_counts_as_sequence() {
+        let mk = |anim: &str| {
+            serde_json::from_str::<ParticlePreset>(&format!(
+                r#"{{"emitter":[],"animationmode":{anim}}}"#
+            ))
+            .unwrap()
+        };
+        for p in [mk("null"), mk("\"sequence\""), mk("\"whatever\""), mk("\"SEQUENCE\"")] {
+            assert!(p.sequence_frame(), "应视作 SEQUENCE：animationmode={:?}", p.animationmode);
+            assert!(!p.random_frame());
+        }
+        let r = mk("\"randomframe\"");
+        assert!(r.random_frame());
+        assert!(!r.sequence_frame(), "randomframe 不是 SEQUENCE");
+    }
+
     /// 精灵表选帧的两条语义（WE 官方顶点 shader `ComputeSpriteFrame` 用 `a_TexCoordVec4C1.w`）：
 ///
     /// * `animationmode:"randomframe"` ⇒ 每颗粒子**钉在一帧**（OWE `RANDOMONE` 分支写 `value.random`）；
@@ -6752,9 +6778,8 @@ mod tests {
         assert!(qs.frame_value(&p1) > qs.frame_value(&p0), "寿命内帧值必须前进");
     }
 
-    /// ★ `WE_PARTICLE_FRAME_MODE`：`loop`（默认）按**素材一圈的秒数**推进
-    /// `frac(age × seq_mult / duration)`，与粒子寿命无关；`legacy` 仍按寿命比例。
-    /// 这也是雾 64 帧"卡卡/像被裁掉一段"的根因：旧口径把整张序列拉长到 3–5 s 只播一遍。
+    /// ★ `WE_PARTICLE_FRAME_MODE`：默认 **legacy**（WE 官方 `SEQUENCE` 口径，按寿命比例）；
+    /// `loop`（A/B）按**素材一圈的秒数**推进 `frac(age × seq_mult / duration)`，与寿命无关。
     #[test]
     fn frame_mode_loop_uses_duration_and_legacy_uses_lifetime() {
         let preset: ParticlePreset = serde_json::from_str(
@@ -6766,6 +6791,7 @@ mod tests {
         )
         .unwrap();
         let mut ps = ParticleSystem::new(preset, [0.0, 0.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 8);
+        ps.frame_mode = FrameMode::Loop; // 本测试验 loop 口径（默认是 legacy）
         ps.set_frame_duration(2.0);
         ps.set_frame_speed(1.0); // 本测试验 `=1` 的上轮口径（1× duration）
         for _ in 0..90 {
@@ -6808,8 +6834,9 @@ mod tests {
         )
         .unwrap();
         let mut ps = ParticleSystem::new(preset, [0.0, 0.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 64);
+        ps.frame_mode = FrameMode::Loop; // 本测试验 loop 口径（默认是 legacy）
         ps.set_frame_duration(1.0);
-        ps.set_frame_speed(1.0); // 新默认
+        ps.set_frame_speed(1.0); // loop 口径的新默认档
         for _ in 0..10 {
             ps.update(1.0 / 30.0);
         }
@@ -6852,6 +6879,7 @@ mod tests {
             &InstanceOverride::default(),
             30,
         );
+        ns.frame_mode = FrameMode::Loop;
         ns.set_frame_speed(1.0);
         for _ in 0..5 {
             ns.update(1.0 / 30.0);
@@ -6866,9 +6894,8 @@ mod tests {
         );
     }
 
-    /// ★ 用户拍板的**折中档**：默认 `WE_PARTICLE_FRAME_SPEED = 0.5` ⇒ 64 帧的
-    /// fog1 一圈 **2 s = 32 帧/秒**；60 fps 下同一精灵帧连续出现约 2 次；
-    /// 按 1/16 s 采样，帧号每步 **+2**。
+    /// loop 口径（A/B）的默认播放倍率：`WE_PARTICLE_FRAME_SPEED = 0.5` ⇒ 64 帧的
+    /// fog1 一圈 **2 s = 32 帧/秒**；`legacy` 默认口径下这个倍率不参与。
     #[test]
     fn frame_speed_default_is_half_speed_two_second_loop() {
         let preset: ParticlePreset = serde_json::from_str(
@@ -6880,6 +6907,7 @@ mod tests {
         )
         .unwrap();
         let mut ps = ParticleSystem::new(preset, [0.0, 0.0, 0.0], [1.0, 1.0], &InstanceOverride::default(), 64);
+        ps.frame_mode = FrameMode::Loop; // 本测试验 loop 口径（默认是 legacy）
         ps.set_frame_duration(1.0);
         // 不调 set_frame_speed ⇒ 用默认档
         for _ in 0..10 {
@@ -8290,6 +8318,39 @@ mod tests {
             "sizerandom 缺省 0.001..1（÷2），实际 {}",
             p.size
         );
+    }
+
+    /// `velocityrandom` 在缺 min/max
+    /// 时写入标量 **0.1 / 0.2**（旧默认 0/0 是错的）。只写 `velocityrandom` 名、
+    /// 不写范围时，三轴初速都应落在 0.1..0.2。
+    #[test]
+    fn velocityrandom_defaults_match_windows() {
+        let preset: ParticlePreset = serde_json::from_str(
+            r#"{
+            "emitter":[{"name":"sphererandom","distancemax":0,"rate":60}],
+            "initializer":[{"name":"lifetimerandom","min":10,"max":10},
+                           {"name":"velocityrandom"}],
+            "renderer":[{"name":"sprite"}],
+            "maxcount":1
+        }"#,
+        )
+        .unwrap();
+        let mut ps = ParticleSystem::new(
+            preset,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.update(1.0 / 30.0);
+        let p = &ps.particles[0];
+        for i in 0..3 {
+            assert!(
+                (0.1..=0.2).contains(&p.vel[i]),
+                "velocityrandom 缺省 0.1..0.2，第 {i} 轴 = {}",
+                p.vel[i]
+            );
+        }
     }
 
     /// `mapsequencebetweencontrolpoints`：粒子按序号均匀摆在 CP0→CP1 之间，速度清零。

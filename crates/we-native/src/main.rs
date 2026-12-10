@@ -41,6 +41,9 @@ use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_tople
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
     ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1,
 };
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation, wp_presentation_feedback,
+};
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewport::WpViewport, wp_viewporter};
 // 全局指针：`ext_image_copy_capture` 的**光标会话** —— 不抓帧就给全局绝对坐标，
 // 指针压在任何窗口上都有（`wl_pointer` 只在指针压在我们表面上时有效 ⇒ 两者互补）。
@@ -1371,6 +1374,17 @@ fn main() {
     } else {
         eprintln!("[警告] 没有 wp_viewporter：只能按逻辑尺寸渲染，会被合成器放大 1.25 倍");
     }
+    // wp_presentation：合成器对**每一次 commit** 回报真实上屏时间（system monotonic）。
+    // 这是唯一能区分"我们提交得规矩"和"屏幕上真的每帧都均匀"的硬证据；`frame` 回调
+    // 的整数毫秒时间戳只说明合成器收下了这一帧，不等于它按预期刷新上屏。
+    let presentation = globals
+        .bind::<wp_presentation::WpPresentation, Wall, GlobalData>(&qh, 1..=1, GlobalData)
+        .ok();
+    if presentation.is_some() {
+        eprintln!("[ok] wp_presentation 可用（真实上屏时间）");
+    } else {
+        eprintln!("[警告] 合成器没有 wp_presentation：无法核对真实上屏间隔");
+    }
     let pool = SlotPool::new(512 * 512 * 4, &shm).expect("建 wl_shm 池失败");
 
     // 窗口身份来源：自己绑 ext_foreign_toplevel_list_v1（版本 1..=1，同 COSMIC client-toolkit 的做法）
@@ -1598,6 +1612,27 @@ fn main() {
         cb_last_ts: 0,
         cb_gaps: [0.0; 128],
         cb_gap_i: 0,
+        presentation,
+        pres_inflight: Vec::new(),
+        pres_last_ns: 0,
+        pres_gaps: [0.0; 128],
+        pres_gap_i: 0,
+        pres_n: 0,
+        pres_discarded: 0,
+        pres_refresh_mhz: 0,
+        phase_bias_ms: 0.0,
+        phase_cal: None,
+        phase_cal_arm: false,
+        phase_cal_delay: 0,
+        phase_bad_windows: 0,
+        phase_cal_done_at: None,
+        phase_locked: None,
+        present_timing: std::env::var("WE_PRESENT_TIMING")
+            .map(|v| v.trim() != "0")
+            .unwrap_or(true),
+        pace_drop: 0,
+        pace_drop_at: None,
+        pace_strikes: 0,
         frame_cb_on: std::env::var("WE_FRAME_CB").map(|v| v.trim() != "0").unwrap_or(true),
         ov: None,
         fit_mode: we_scene_render::current_fit(),
@@ -2142,6 +2177,50 @@ struct OutputSurface {
     height: u32,
 }
 
+/// 启动相位校准：在自由跑的出帧网格上加一个亚毫秒偏移，找一个不会周期性漏刷的位置。
+/// 先测 0ms；只有在 0ms 明显漏刷时才逐个别试候选（每个候选 20 个真实上屏间隔）。
+enum PhaseCal {
+    Probe {
+        warmup: u32,
+        total: u32,
+        bad: u32,
+    },
+    Search {
+        idx: usize,
+        warmup: u32,
+        total: u32,
+        bad: u32,
+        /// (候选偏移 ms, 坏帧比例)
+        best: Option<(f32, f32)>,
+    },
+    /// 候选初步 0 坏帧后，再用更长的窗口确认；短期干净但实际落在边界上的相位
+    /// 会在这一步被拒掉（36fps 的 0ms 就出现过 0/32 干净、随后 16% 坏帧）。
+    Verify {
+        offset: f32,
+        warmup: u32,
+        total: u32,
+        bad: u32,
+        next_idx: usize,
+        best: Option<(f32, f32)>,
+    },
+}
+
+/// 候选相位（ms）：围绕 0 交替展开，尽早命中好窗口。
+const PHASE_CANDIDATES: [f32; 13] = [
+    0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0, 2.5, -2.5, 3.0, -3.0,
+];
+/// Probe 窗口：64 个间隔；0ms 坏帧 ≤1 就不校准（多数启动本来就在好相位）。
+const PHASE_PROBE_N: u32 = 64;
+/// 每个候选的初步采样间隔数（48fps ≈ 0.67s）；0 坏帧后再进 Verify 长窗口。
+const PHASE_CAND_N: u32 = 32;
+/// 确认窗口：128 个间隔。36fps 的坏相位会出现 5–16% 坏帧，短窗口可能恰好躲过。
+const PHASE_VERIFY_N: u32 = 128;
+/// 运行时监控：连续两个 128 窗口坏帧 >15% ⇒ 重新校准（避开偶发的一两秒抖动）。
+const PHASE_BAD_WINDOWS_TO_RECAL: u32 = 2;
+const PHASE_RECAL_MIN_SECS: u64 = 30;
+/// 每次切相位后丢掉前几个间隔（切换本身会造成一个过渡帧）。
+const PHASE_WARMUP_N: u32 = 4;
+
 struct Wall {
     registry_state: RegistryState,
     output_state: OutputState,
@@ -2221,7 +2300,7 @@ struct Wall {
     /// 存成 usize 免得给整个 struct 加生命周期。
     dpy_ptr: usize,
     /// s2c9：运行时设置（由控制面 `set` 改；界面按档位组合这些值）。
-    /// **唯一真源**：15–60，默认 25；没有任何别的路径会改它。
+    /// **唯一真源**：24–60，默认 25；没有任何别的路径会改它。
     fps: u64,
     /// 最近一次 `set fps=` 的原始请求值（越界时和生效值并排回报）。
     fps_requested: Option<u64>,
@@ -2354,6 +2433,43 @@ struct Wall {
     /// 最近 128 个帧间隔（ms，合成器时钟）
     cb_gaps: [f32; 128],
     cb_gap_i: usize,
+    /// `wp_presentation`：真实上屏时间（`WE_PRESENT_TIMING=0` 可关）。
+    presentation: Option<wp_presentation::WpPresentation>,
+    /// 每次 commit 前建的 feedback 代理必须持有到事件回来，否则对象被客户端销毁。
+    pres_inflight: Vec<wp_presentation_feedback::WpPresentationFeedback>,
+    /// 上一次 `presented` 的 system-monotonic 时间（ns）与间隔分布（ms）。
+    pres_last_ns: u64,
+    pres_gaps: [f32; 128],
+    pres_gap_i: usize,
+    /// 收到过多少次 `presented` / 多少次 `discarded`（提交了但被合成器丢弃）。
+    pres_n: u64,
+    pres_discarded: u64,
+    /// 合成器报的屏刷新（协议 mHz；部分合成器返回周期 ns，见 `pres_refresh_ms`）。
+    pres_refresh_mhz: u32,
+    /// 启动相位校准：自由跑的 `scene_next` 网格与合成器 vsync 的相位每次启动都不同，
+    /// 相位落在边界上就会稳定地出现 2/4 刷新交替（肉眼卡顿）。校准扫几个亚毫秒偏移，
+    /// 选一个真实上屏间隔全落在目标刷新档的。
+    phase_bias_ms: f32,
+    phase_cal: Option<PhaseCal>,
+    /// 新场景/新档位 ⇒ 等一段时间再开始校准（先让换档的在飞帧/网格重置过去）。
+    phase_cal_arm: bool,
+    /// 开始校准前还要看多少个上屏间隔（换 fps 后旧周期的在飞帧不算）。
+    phase_cal_delay: u32,
+    /// 运行监控：连续多少个 128 窗口坏帧超阈值。
+    phase_bad_windows: u32,
+    /// 上次校准完成时刻（重新校准的冷却时间）。
+    phase_cal_done_at: Option<std::time::Instant>,
+    /// 已校准生效的 (fps, pace_drop)。换壁纸时若档位没变，网格相位被 `next_grid_slot`
+    /// 保留 ⇒ 不用重新校准；换 fps/降档才重来。
+    phase_locked: Option<(u64, u32)>,
+    /// `WE_PRESENT_TIMING=0` ⇒ 不建 feedback（省每帧一个 Wayland 对象）。
+    present_timing: bool,
+    /// 自适应降帧：在刷新吸附结果上**额外多等几个刷新**。见 [`Wall::consider_pace_adapt`]。
+    pace_drop: u32,
+    /// 上次自动降帧的时刻（冷却：旧窗口不重复触发下一档）。
+    pace_drop_at: Option<std::time::Instant>,
+    /// 连续两个 64 帧窗口都超期才降档（避免启动/构建期的瞬态误判）。
+    pace_strikes: u32,
     /// `WE_FRAME_CB=0` ⇒ 关掉回调配速（回到旧的定时器驱动，用于 A/B）
     frame_cb_on: bool,
     /// **合成后取帧**（`ext_image_copy_capture` 的 output 会话，见 `ovdump.rs`）
@@ -3074,7 +3190,6 @@ impl Wall {
             if had_content {
                 self.recreate_surfaces();
             }
-            self.scene_next = None; // None ⇒ 下一轮事件循环立刻出首帧
             self.scene_path = Some(path.to_string());
             let (fps, src) = fps_for_wallpaper(path);
             if fps != self.fps {
@@ -3087,7 +3202,20 @@ impl Wall {
             }
             self.fps = fps;
             self.fps_requested = None;
-            self.scene_next = None;
+            self.reset_pace();
+            // 换壁纸**不重置网格相位**：按整周期前移到下一格即可。这样已经校准好的
+            // 相位在换壁纸后继续有效，不必每换一张就重新扫 10+ 秒。
+            self.scene_next = Some(next_grid_slot(
+                self.scene_next,
+                std::time::Instant::now(),
+                self.scene_period(),
+            ));
+            if self.phase_locked != Some((self.fps, self.pace_drop)) {
+                self.begin_phase_cal();
+            } else {
+                self.phase_cal = None;
+                self.phase_cal_arm = false;
+            }
             self.image_path = None;
             self.image = image::RgbaImage::new(1, 1);
             self.drawn = 0;
@@ -3102,6 +3230,9 @@ impl Wall {
         self.scene = None;
         self.scene_next = None;
         self.scene_path = None;
+        self.phase_cal = None;
+        self.phase_cal_arm = false;
+        self.phase_bias_ms = 0.0;
         // 配乐跟着场景走：换到非场景源（图片/视频）立刻收掉，不然音乐会在别的壁纸上继续放
         self.audio = None;
         self.audio_for = None;
@@ -3166,8 +3297,10 @@ impl Wall {
             Some((x, y)) => format!("{x:.4},{y:.4}"),
             None => String::new(),
         };
+        // 实际出帧率（刷新吸附 + 自适应降档之后），供界面显示
+        let eff_fps = 1e9 / self.scene_period().as_nanos().max(1) as f64;
         format!(
-            "{{\"ok\":true,\"kind\":\"{kind}\",\"path\":\"{}\",\"playing\":{},\"suppressed\":{},\"user_paused\":{},\"frames\":{},\"decode_w\":{dw},\"decode_h\":{dh},\"outputs\":{},\"cpu_s\":{cpu_s:.2},\"rss_mb\":{:.1},\"fps\":{},\"fps_req\":{},\"fps_min\":{},\"fps_max\":{},\"scene_time\":{:.3},\"sleep\":\"{}\",\"scale\":\"{}\",\"effects\":\"{}\",\"static\":{},\"time_scale\":{},\"volume\":{},\"volume_sink\":\"{}\",\"polls\":{},\"ticks\":{},\"wl_wakes\":{},\"cmd_wakes\":{},\"last_to\":{},\"poll_err\":{},\"p_npos\":{},\"p_nzero\":{},\"p_nerr\":{},\"p_to0\":{},\"to_hist\":{:?},\"due_asked\":{},\"due_true\":{},\"audio_tracks\":{},\"audio_playing\":{},\"mouse\":\"{}\",\"mouse_events\":{},\"mouse_src\":\"{}\",\"pointer_events\":{},\"mouse_enter\":{},\"mouse_leave\":{},\"mouse_motion\":{},\"mouse_input\":{},\"pointer_bound\":{},\"pointer_global_ok\":{},\"pointer_global_ready\":{},\"pointer_global_events\":{},\"pointer_global_enter\":{},\"mouse_wl\":\"{}\",\"mouse_cs\":\"{}\",\"audio\":\"{}\",\"audio_sink\":\"{}\",\"cm_total\":{},\"cm_seen\":{},\"cb_done\":{},\"cb_gated\":{},\"cb_timeouts\":{},\"cb_gap_p50\":{:.1},\"cb_gap_p95\":{:.1},\"frame_cb\":{},\"ovcap\":\"{}\",\"commit_pending_ms\":{}}}",
+            "{{\"ok\":true,\"kind\":\"{kind}\",\"path\":\"{}\",\"playing\":{},\"suppressed\":{},\"user_paused\":{},\"frames\":{},\"decode_w\":{dw},\"decode_h\":{dh},\"outputs\":{},\"cpu_s\":{cpu_s:.2},\"rss_mb\":{:.1},\"fps\":{},\"eff_fps\":{:.2},\"pace_drop\":{},\"fps_req\":{},\"fps_min\":{},\"fps_max\":{},\"scene_time\":{:.3},\"sleep\":\"{}\",\"scale\":\"{}\",\"effects\":\"{}\",\"static\":{},\"time_scale\":{},\"volume\":{},\"volume_sink\":\"{}\",\"polls\":{},\"ticks\":{},\"wl_wakes\":{},\"cmd_wakes\":{},\"last_to\":{},\"poll_err\":{},\"p_npos\":{},\"p_nzero\":{},\"p_nerr\":{},\"p_to0\":{},\"to_hist\":{:?},\"due_asked\":{},\"due_true\":{},\"audio_tracks\":{},\"audio_playing\":{},\"mouse\":\"{}\",\"mouse_events\":{},\"mouse_src\":\"{}\",\"pointer_events\":{},\"mouse_enter\":{},\"mouse_leave\":{},\"mouse_motion\":{},\"mouse_input\":{},\"pointer_bound\":{},\"pointer_global_ok\":{},\"pointer_global_ready\":{},\"pointer_global_events\":{},\"pointer_global_enter\":{},\"mouse_wl\":\"{}\",\"mouse_cs\":\"{}\",\"audio\":\"{}\",\"audio_sink\":\"{}\",\"cm_total\":{},\"cm_seen\":{},\"cb_done\":{},\"cb_gated\":{},\"cb_timeouts\":{},\"cb_gap_p50\":{:.1},\"cb_gap_p95\":{:.1},\"frame_cb\":{},\"ovcap\":\"{}\",\"commit_pending_ms\":{}}}",
             serve::jesc(&path),
             self.video_path.is_some() || self.scene_path.is_some(),
             self.suppressed,
@@ -3178,6 +3311,8 @@ impl Wall {
             // s3：把当前四项设置也回给控制面 —— 界面据此显示"内核当前值"，
             // 也让 `we-ctl status` 不用再发一条空 `set` 就能看到档位是否生效。
             self.fps,
+            eff_fps,
+            self.pace_drop,
             self.fps_requested.unwrap_or(self.fps),
             FPS_MIN,
             FPS_MAX,
@@ -3397,8 +3532,15 @@ impl Wall {
                         self.scene_path.as_deref().unwrap_or("(无)")
                     );
                     self.fps_requested = Some(v);
+                    let changed = eff != self.fps;
                     self.fps = eff;
-                    self.scene_next = None;
+                    if changed {
+                        // 目标帧率变化 ⇒ 重新按新目标做自适应，并重新校准相位
+                        self.reset_pace();
+                        self.begin_phase_cal();
+                        // 换周期 ⇒ 网格相位不再有意义，下一帧立刻重建并在新档位校准
+                        self.scene_next = None;
+                    }
                 }
                 if let Some(v) = sleep {
                     if v == "never" || v == "fullscreen" || v == "maximized" {
@@ -3491,7 +3633,11 @@ impl Wall {
                             // 当成暂停（`scene_clock_step` 的 gap 分支），不会跳帧。
                             self.clear_commit_stall("effects=all");
                             self.scene_static_hold = false;
-                            self.scene_next = None;
+                            self.scene_next = Some(next_grid_slot(
+                                self.scene_next,
+                                std::time::Instant::now(),
+                                self.scene_period(),
+                            ));
                             if let Some(s) = self.scene.as_mut() {
                                 s.set_effects(true);
                             }
@@ -4155,7 +4301,7 @@ impl Wall {
             self.frame_gate_expire();
         }
         match self.scene_next {
-            Some(t) => std::time::Instant::now() >= t,
+            Some(t) => std::time::Instant::now() >= self.phase_shift(t),
             None => true,
         }
     }
@@ -4175,7 +4321,8 @@ impl Wall {
         let now = std::time::Instant::now();
         poll_wait_while_gated(
             self.frame_gate_left(),
-            self.scene_next.map(|t| t.saturating_duration_since(now)),
+            self.scene_next
+                .map(|t| self.phase_shift(t).saturating_duration_since(now)),
         )
     }
 
@@ -4332,9 +4479,11 @@ impl Wall {
             return;
         }
         let (p50, p95, pmax, n) = self.cb_stats();
+        let swap_ms = self.scene.as_ref().map(|s| s.last_swap_ms()).unwrap_or(0);
         println!(
             "[提交] 累计 {} 帧 / {} 次 commit｜最近 100 帧 {} 次 ⇒ {:.2} 次/帧（单帧最多 {}）\
-             ｜frame 回调间隔 p50 {:.1} ms / p95 {:.1} ms / max {:.1} ms（n={}，超时兜底 {} 次）",
+             ｜frame 回调间隔 p50 {:.1} ms / p95 {:.1} ms / max {:.1} ms（n={}，超时兜底 {} 次）\
+             ｜最近 swap {} ms",
             self.cm_seen,
             self.cm_total,
             self.cm_commits,
@@ -4344,7 +4493,8 @@ impl Wall {
             p95,
             pmax,
             n,
-            self.cb_timeouts
+            self.cb_timeouts,
+            swap_ms
         );
         self.cm_frames = 0;
         self.cm_commits = 0;
@@ -4362,6 +4512,356 @@ impl Wall {
         let Some(s) = self.surfaces.get(index) else { return };
         self.frame_cb = Some(s.layer.wl_surface().frame(&qh, ()));
         self.frame_wait_since = Some(std::time::Instant::now());
+    }
+
+    /// 建一个 `wp_presentation` feedback：它绑定到**下一次** surface commit，
+    /// 合成器上屏后回 `presented`（真实时间戳 + 屏刷新），被丢弃则回 `discarded`。
+    fn request_presentation_feedback(&mut self, index: usize) {
+        if !self.present_timing {
+            return;
+        }
+        let Some(p) = self.presentation.clone() else { return };
+        let Some(qh) = self.qh.clone() else { return };
+        let Some(surface) = self
+            .surfaces
+            .get(index)
+            .map(|s| s.layer.wl_surface().clone())
+        else {
+            return;
+        };
+        let fb = p.feedback(&surface, &qh, ());
+        // 正常每个 commit 都会在下一帧前后回收；留一点余量防异常时不回收。
+        if self.pres_inflight.len() >= 32 {
+            self.pres_inflight.remove(0);
+        }
+        self.pres_inflight.push(fb);
+    }
+
+    /// 本帧调度用的相位偏移（启动校准时选出）。
+    fn phase_shift(&self, t: std::time::Instant) -> std::time::Instant {
+        let ms = self.phase_bias_ms as f64;
+        phase_shifted(t, ms)
+    }
+
+    /// 目标刷新档：当前出帧周期是几个屏刷新。校准用它判断"这一帧是否漏/抢了一个刷新"。
+    fn expected_pres_k(&self, ref_ms: f64) -> Option<u8> {
+        if ref_ms <= 0.0 {
+            return None;
+        }
+        let k = (self.scene_period().as_secs_f64() * 1000.0 / ref_ms).round();
+        (1.0..=9.0).contains(&k).then_some(k as u8)
+    }
+
+    /// 开始一次启动相位校准（0ms 起步）。合成器没有 `wp_presentation` 时直接跳过，
+    /// 没有真实上屏时间就无法判断好坏。
+    fn begin_phase_cal(&mut self) {
+        self.phase_cal = None;
+        self.phase_cal_arm = false;
+        self.phase_locked = None;
+        if self.presentation.is_none() || !self.present_timing {
+            return;
+        }
+        self.phase_bias_ms = 0.0;
+        self.phase_bad_windows = 0;
+        // 旧档位/搜索期的间隔不能留到校准结束后的自适应窗口里。
+        self.pres_gaps = [0.0; 128];
+        self.pres_gap_i = 0;
+        self.cb_gaps = [0.0; 128];
+        self.cb_gap_i = 0;
+        self.phase_cal_arm = true;
+        // 换 fps/换场景后，旧周期的在飞帧还会送来几个 3/4 刷新的间隔；先等 30 个间隔
+        // （48fps ≈ 0.6s）再采样，否则会把过渡帧当成相位坏帧，选出一个假的好相位。
+        self.phase_cal_delay = 30;
+    }
+
+    fn start_phase_probe(&mut self) {
+        self.phase_cal_arm = false;
+        self.phase_cal = Some(PhaseCal::Probe {
+            warmup: PHASE_WARMUP_N,
+            total: 0,
+            bad: 0,
+        });
+        println!("[配速] 开始校准上屏相位");
+    }
+
+    /// 校准状态机：每来一个真实上屏间隔走一步。`bad` = 间隔不是目标刷新档。
+    fn cal_step(&mut self, k: u8, expected: u8) {
+        let Some(cal) = self.phase_cal.take() else {
+            return;
+        };
+        match cal {
+            PhaseCal::Probe {
+                mut warmup,
+                mut total,
+                mut bad,
+            } => {
+                if warmup > 0 {
+                    warmup -= 1;
+                    self.phase_cal = Some(PhaseCal::Probe { warmup, total, bad });
+                    return;
+                }
+                total += 1;
+                if k != expected {
+                    bad += 1;
+                }
+                if total < PHASE_PROBE_N {
+                    self.phase_cal = Some(PhaseCal::Probe { warmup, total, bad });
+                } else if bad <= 1 {
+                    self.phase_bias_ms = 0.0;
+                    self.phase_cal = Some(PhaseCal::Verify {
+                        offset: 0.0,
+                        warmup: PHASE_WARMUP_N,
+                        total: 0,
+                        bad: 0,
+                        next_idx: 1,
+                        best: Some((0.0, bad as f32 / total as f32)),
+                    });
+                } else {
+                    let idx = 1; // 0ms 已测过，记进 best
+                    let best = Some((0.0f32, bad as f32 / total as f32));
+                    self.phase_bias_ms = PHASE_CANDIDATES[idx];
+                    self.phase_cal = Some(PhaseCal::Search {
+                        idx,
+                        warmup: PHASE_WARMUP_N,
+                        total: 0,
+                        bad: 0,
+                        best,
+                    });
+                }
+            }
+            PhaseCal::Search {
+                idx,
+                mut warmup,
+                mut total,
+                mut bad,
+                mut best,
+            } => {
+                if warmup > 0 {
+                    warmup -= 1;
+                    self.phase_cal = Some(PhaseCal::Search {
+                        idx,
+                        warmup,
+                        total,
+                        bad,
+                        best,
+                    });
+                    return;
+                }
+                total += 1;
+                if k != expected {
+                    bad += 1;
+                }
+                if total < PHASE_CAND_N {
+                    self.phase_cal = Some(PhaseCal::Search {
+                        idx,
+                        warmup,
+                        total,
+                        bad,
+                        best,
+                    });
+                    return;
+                }
+                let off = PHASE_CANDIDATES[idx];
+                let frac = bad as f32 / total as f32;
+                if best.map_or(true, |(_, b)| frac < b) {
+                    best = Some((off, frac));
+                }
+                if bad == 0 {
+                    self.phase_bias_ms = off;
+                    self.phase_cal = Some(PhaseCal::Verify {
+                        offset: off,
+                        warmup: PHASE_WARMUP_N,
+                        total: 0,
+                        bad: 0,
+                        next_idx: idx + 1,
+                        best,
+                    });
+                } else if idx + 1 < PHASE_CANDIDATES.len() {
+                    let ni = idx + 1;
+                    self.phase_bias_ms = PHASE_CANDIDATES[ni];
+                    self.phase_cal = Some(PhaseCal::Search {
+                        idx: ni,
+                        warmup: PHASE_WARMUP_N,
+                        total: 0,
+                        bad: 0,
+                        best,
+                    });
+                } else {
+                    let (bo, bf) = best.unwrap_or((0.0, frac));
+                    println!(
+                        "[配速] 相位校准未找到完全干净的候选，使用 {bo:+.1} ms（偏离 {:.0}%）",
+                        bf * 100.0
+                    );
+                    self.phase_bias_ms = bo;
+                    self.phase_cal = None;
+                    self.phase_cal_done_at = Some(std::time::Instant::now());
+                    self.phase_locked = Some((self.fps, self.pace_drop));
+                }
+            }
+            PhaseCal::Verify {
+                offset,
+                mut warmup,
+                mut total,
+                mut bad,
+                next_idx,
+                mut best,
+            } => {
+                if warmup > 0 {
+                    warmup -= 1;
+                    self.phase_cal = Some(PhaseCal::Verify {
+                        offset,
+                        warmup,
+                        total,
+                        bad,
+                        next_idx,
+                        best,
+                    });
+                    return;
+                }
+                total += 1;
+                if k != expected {
+                    bad += 1;
+                }
+                if total < PHASE_VERIFY_N {
+                    self.phase_cal = Some(PhaseCal::Verify {
+                        offset,
+                        warmup,
+                        total,
+                        bad,
+                        next_idx,
+                        best,
+                    });
+                    return;
+                }
+                if bad <= 1 {
+                    println!("[配速] 上屏相位校准完成：{offset:+.1} ms");
+                    self.phase_bias_ms = offset;
+                    self.phase_cal = None;
+                    self.phase_cal_done_at = Some(std::time::Instant::now());
+                    self.phase_locked = Some((self.fps, self.pace_drop));
+                } else {
+                    let frac = bad as f32 / total as f32;
+                    if best.map_or(true, |(_, b)| frac < b) {
+                        best = Some((offset, frac));
+                    }
+                    if next_idx < PHASE_CANDIDATES.len() {
+                        self.phase_bias_ms = PHASE_CANDIDATES[next_idx];
+                        self.phase_cal = Some(PhaseCal::Search {
+                            idx: next_idx,
+                            warmup: PHASE_WARMUP_N,
+                            total: 0,
+                            bad: 0,
+                            best,
+                        });
+                    } else {
+                        let (bo, bf) = best.unwrap_or((offset, frac));
+                        println!(
+                            "[配速] 相位校准未找到完全干净的候选，使用 {bo:+.1} ms（偏离 {:.0}%）",
+                            bf * 100.0
+                        );
+                        self.phase_bias_ms = bo;
+                        self.phase_cal = None;
+                        self.phase_cal_done_at = Some(std::time::Instant::now());
+                        self.phase_locked = Some((self.fps, self.pace_drop));
+                    }
+                }
+            }
+        }
+    }
+
+    /// 合成器报的刷新周期（ms）。协议字段是 mHz，但部分合成器返回周期 ns
+    /// （6_944_686 ≈ 1e9/143.995）；真实刷新率不会超过 1000Hz（mHz < 1e6），按量级区分。
+    fn pres_refresh_ms(&self) -> f64 {
+        let r = self.pres_refresh_mhz;
+        if r > 1_000_000 {
+            r as f64 / 1e6
+        } else if r > 0 {
+            1_000_000.0 / r as f64
+        } else {
+            0.0
+        }
+    }
+
+    /// `presented`：记录真实上屏间隔；相位校准和运行时监控都只信这一路时间。
+    fn note_presented(&mut self, ts_ns: u64, refresh_mhz: u32) {
+        if refresh_mhz > 0 {
+            self.pres_refresh_mhz = refresh_mhz;
+        }
+        self.pres_n += 1;
+        let ref_ms = self.pres_refresh_ms();
+        if self.pres_last_ns != 0 {
+            let dt = ts_ns.saturating_sub(self.pres_last_ns) as f64 / 1e6;
+            if (0.1..1000.0).contains(&dt) {
+                self.pres_gaps[self.pres_gap_i % self.pres_gaps.len()] = dt as f32;
+                self.pres_gap_i += 1;
+                if ref_ms > 0.0 {
+                    let k = (dt / ref_ms).round().clamp(1.0, 9.0) as u8;
+                    if let Some(exp) = self.expected_pres_k(ref_ms) {
+                        if self.phase_cal_arm {
+                            // 连续落在新档位上才算换档完成；旧周期在飞的帧会重置计时。
+                            if k == exp {
+                                if self.phase_cal_delay > 0 {
+                                    self.phase_cal_delay -= 1;
+                                } else {
+                                    self.start_phase_probe();
+                                }
+                            } else {
+                                self.phase_cal_delay = 30;
+                            }
+                        } else {
+                            self.cal_step(k, exp);
+                        }
+                    }
+                }
+            }
+        }
+        self.pres_last_ns = ts_ns;
+        if self.pres_n % 100 != 0 || self.pres_gap_i == 0 {
+            return;
+        }
+        let n = self.pres_gap_i.min(self.pres_gaps.len());
+        let mut gaps: Vec<f32> = self.pres_gaps[..n].to_vec();
+        gaps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p50 = gaps[gaps.len() / 2];
+        let p95 = gaps[((gaps.len() as f64 * 0.95) as usize).min(gaps.len() - 1)];
+        let pmax = *gaps.last().unwrap();
+        let mut bad = 0u32;
+        if ref_ms > 0.0 {
+            if let Some(exp) = self.expected_pres_k(ref_ms) {
+                for gap in &gaps {
+                    let k = (*gap as f64 / ref_ms).round().clamp(1.0, 9.0) as u8;
+                    if k != exp {
+                        bad += 1;
+                    }
+                }
+                // 连续两个窗口仍大面积偏离目标档 ⇒ 网格相位被系统抖动挪走，重新校准。
+                if n >= 64 && bad * 100 > n as u32 * 15 {
+                    self.phase_bad_windows += 1;
+                    if self.phase_bad_windows >= PHASE_BAD_WINDOWS_TO_RECAL
+                        && self.phase_cal.is_none()
+                        && !self.phase_cal_arm
+                        && self.phase_cal_done_at.map_or(true, |t| {
+                            t.elapsed() >= Duration::from_secs(PHASE_RECAL_MIN_SECS)
+                        })
+                    {
+                        self.begin_phase_cal();
+                    }
+                } else {
+                    self.phase_bad_windows = 0;
+                }
+                if std::env::var_os("WE_PRESENT_LOG").is_some() {
+                    println!(
+                        "[呈现] {} 帧｜上屏间隔 p50 {:.2} / p95 {:.2} / max {:.2} ms｜                         目标档 {exp}｜偏离 {:.0}%｜丢弃 {}",
+                        self.pres_n,
+                        p50,
+                        p95,
+                        pmax,
+                        bad as f64 * 100.0 / n as f64,
+                        self.pres_discarded
+                    );
+                }
+            }
+        }
     }
 
     /// 还在等回调吗？`Some(left)` = 正在等（`left` 为 0 表示**超时兜底**已经到点）。
@@ -4402,14 +4902,126 @@ impl Wall {
         (pick(0.50), pick(0.95), v[n - 1], n)
     }
 
+    /// 当前输出（第一块表面所在屏）的刷新率（mHz）。虚拟输出/协议没给 ⇒ None。
+    fn output_refresh_mhz(&self) -> Option<i32> {
+        let out = self.surfaces.first()?.output.clone();
+        let info = self.output_state.info(&out)?;
+        info.modes.iter().find(|m| m.current).map(|m| m.refresh_rate)
+    }
+
+    /// 清零自适应降帧状态（换壁纸 / 改 fps 时调用）。
+    fn reset_pace(&mut self) {
+        self.pace_drop = 0;
+        self.pace_drop_at = None;
+        self.pace_strikes = 0;
+        self.cb_gaps = [0.0; 128];
+        self.cb_gap_i = 0;
+        self.cb_last_ts = 0;
+    }
+
+    /// 本帧的出帧周期：按屏刷新率吸附到整数个刷新（见 [`scene_period`]）；
+    /// 若自适应降过帧，再多等 `pace_drop` 个刷新。
+    fn scene_period(&self) -> Duration {
+        if pace_snap_on() {
+            if let Some(r) = self.output_refresh_mhz().filter(|r| *r > 0) {
+                return scene_period_dropped(self.fps, r, self.pace_drop);
+            }
+        }
+        scene_period(self.fps, None)
+    }
+
+    /// 自适应降帧：最近 128 个合成器帧间隔里如果**超期比例 ≥10%**且连续两个窗口
+    /// 都如此，就多等一个刷新（例如 144Hz：48 → 36 → 28.8 → 24），逐档降到一个
+    /// 能稳住的整数刷新档；**最低 24fps**（再低内容更新太少，观感反而更顿）。
+    ///
+    /// 为什么需要：GPU 帧时间偶尔超过「k 个刷新」的预算 ⇒ 合成器只能再等一个刷新
+    /// （多 6.9ms），肉眼就是一次轻微「顿」。降一档换取稳定的整数刷新节奏。
+    /// 只降不升；换壁纸 / 改 fps 时重置。`WE_PACE_AUTO=0` 可关。
+    fn consider_pace_adapt(&mut self, frames: u64) {
+        if !pace_auto_on() {
+            return;
+        }
+        // 校准期间不做自适应降档：校准正在主动挪相位，降档会同时改周期，样本全混。
+        if self.phase_cal.is_some() {
+            return;
+        }
+        // 构建/首帧/交叉淡入期的帧间隔不代表稳态 ⇒ 至少跑满 128 帧再看
+        if frames < 128 {
+            return;
+        }
+        let Some(r) = self.output_refresh_mhz().filter(|r| *r > 0) else {
+            return;
+        };
+        if self.pace_drop >= 8 {
+            return;
+        }
+        if let Some(t) = self.pace_drop_at {
+            if t.elapsed() < Duration::from_secs(3) {
+                return;
+            }
+        }
+        let period_ms = self.scene_period().as_secs_f64() * 1000.0;
+        // 有 `wp_presentation` 时只用真实上屏间隔判断超期；`frame` 回调的时间戳是
+        // 整数毫秒，不代表真正上屏，不能用来降档。
+        let frac = {
+            if self.present_timing && self.presentation.is_some() {
+                let n = self.pres_gap_i.min(self.pres_gaps.len());
+                if n < 32 {
+                    return;
+                }
+                pace_late_frac(&self.pres_gaps[..n], period_ms)
+            } else {
+                let n = self.cb_gap_i.min(self.cb_gaps.len());
+                if n < 32 {
+                    return;
+                }
+                pace_late_frac(&self.cb_gaps[..n], period_ms)
+            }
+        };
+        // 逐档下降，最低 24fps。只降不升；连续两个窗口 ≥10% 帧真正超期
+        // （>1.10×周期，即漏掉一个刷新）才降一档。
+        if frac < 0.10 {
+            self.pace_strikes = 0;
+            return;
+        }
+        self.pace_strikes += 1;
+        if self.pace_strikes < 2 {
+            return;
+        }
+        let next = scene_period_dropped(self.fps, r, self.pace_drop + 1);
+        let eff = 1e9 / next.as_nanos() as f64;
+        // 下限容差：143.995Hz 上 6 个刷新 = 23.999fps，不能按 `eff < 24.0`
+        // 判断；留 0.5fps 容差。
+        if eff < 23.5 {
+            return;
+        }
+        self.pace_drop += 1;
+        self.pace_strikes = 0;
+        self.pace_drop_at = Some(std::time::Instant::now());
+        // 清空旧窗口，避免用降帧前的样本连续再降一档
+        self.cb_gaps = [0.0; 128];
+        self.cb_gap_i = 0;
+        self.cb_last_ts = 0;
+        println!(
+            "[配速] 连续两个窗口超期（最近 {:.0}%） ⇒ 自动降到 {:.2} fps（周期 {:.3} ms）",
+            frac * 100.0,
+            eff,
+            next.as_secs_f64() * 1000.0
+        );
+        // 新档位的刷新档不同 ⇒ 提交相位的“好窗口”也变了，重新校准。
+        self.begin_phase_cal();
+    }
+
     /// 排下一帧到 `now + period`（本次没出帧）。
     fn defer_scene(&mut self) {
         let now = std::time::Instant::now();
-        self.scene_next = Some(next_scene_deadline(self.scene_next, now, scene_period(self.fps)));
+        self.scene_next = Some(next_scene_deadline(self.scene_next, now, self.scene_period()));
     }
 
     /// 渲染一帧 scene 并上屏。返回 **false** = 本次什么都没画（调用方退避一个周期）。
     fn tick_scene_frame(&mut self) -> bool {
+        // 本帧的起始 deadline（渲染期间回调可能改写 `scene_next`；收尾 fallback 要用它）。
+        let start_deadline = self.scene_next;
         // 全局指针：懒建（等第一块输出出现；建好后 pointer_global_ok=true 不再重试）。
         if !self.pointer_global_ok && self.cap_manager.is_some() {
             if let Some(qh) = self.qh.clone() {
@@ -4434,6 +5046,9 @@ impl Wall {
         // 这个回调才画 ⇒ 自己把自己锁成两倍周期（实测：fps=60 只出 30 帧、间隔正好 33ms）。
         // 时间顺序：挂回调 → 画 → attach → commit(唯一一次) → 合成器上屏 → 回调 → 画下一帧。
         self.request_frame_cb(0);
+        // 与 frame 回调同一时刻建：feedback 会跟着**这一次** commit 锁存，
+        // 合成器上屏（或丢弃）后回报真实时间。
+        self.request_presentation_feedback(0);
         if self.scene.is_none() {
             let dir = match &self.scene_path {
                 Some(d) => d.clone(),
@@ -4923,12 +5538,31 @@ impl Wall {
                 if self.render_scale == "logical" { "逻辑" } else { "物理" },
                 if window_mode { "，0 拷贝" } else { "" }
             );
-        }        // 严格按周期推进：把这一帧的工作时间**吸收进周期**，而不是"干完活再等一整个周期"。
+            if n == 1 {
+                let per = self.scene_period();
+                let eff = 1e9 / per.as_nanos() as f64;
+                let snap = match self.output_refresh_mhz().filter(|r| *r > 0) {
+                    Some(r) => format!("；屏 {:.3} Hz ⇒ 吸附到整数刷新", r as f64 / 1000.0),
+                    None => "；屏刷新率未知，按 1/fps 精确周期".to_string(),
+                };
+                println!(
+                    "[配速] 请求 {} fps ⇒ 实际 {:.2} fps（周期 {:.3} ms）{snap}",
+                    self.fps,
+                    eff,
+                    per.as_secs_f64() * 1000.0
+                );
+            }
+        }        // 自适应降帧：每 64 帧看一次最近的合成器帧间隔（见 `consider_pace_adapt`）。
+        if n >= 128 && n % 64 == 0 {
+            self.consider_pace_adapt(n);
+        }
+        // 严格按周期推进：把这一帧的工作时间**吸收进周期**，而不是"干完活再等一整个周期"。
         // 后者会把 50ms 周期叠成 50+18=68ms ⇒ 实测只有 14.6fps，白写了 20。
         // 落后太多（刚从睡眠/遮挡中恢复）就不追补，直接对齐到现在，避免补帧风暴。
-        let period = scene_period(self.fps);
+        let period = self.scene_period();
         let now = std::time::Instant::now();
-        self.scene_next = Some(next_scene_deadline(self.scene_next, now, period));
+        let fallback = next_scene_deadline(start_deadline, now, period);
+        self.scene_next = Some(fallback);
         true
     }
 }
@@ -4948,16 +5582,139 @@ fn poll_wait_while_gated(
     }
 }
 
-/// 场景出帧周期。`fps` 由 `WE_FPS`/控制面夹到 >=1 ⇒ 永不返回 0（0 会让 poll 退化成空转）。
-fn scene_period(fps: u64) -> Duration {
-    Duration::from_millis(1000 / fps.max(1))
+/// 屏刷新率（mHz）⇒ 与 fps **对齐到整数个刷新**的出帧周期。
+///
+/// 为什么需要：144Hz 屏上 30fps = **4.8 个刷新/帧**，合成器只能交替给 4/5（或
+/// 5/6）个刷新，慢速的雾/云会看到周期性的「一顿一顿」—— 这不是雾特效本身
+/// （贴图相邻帧混合、粒子 dt 都是连续的），而是**出帧节奏和屏不同步**。
+///
+/// 规则：在能整除刷新的候选里，选**实际 fps 离请求值最近**的一档（同距取更低档）；
+/// 每帧保证是整数个刷新，节奏均匀。例：144Hz、28/30 ⇒ 5 个刷新 ⇒ 28.8fps；
+/// 144Hz、24/36/48 ⇒ 恰好 24/36/48fps；165Hz、30 ⇒ 6 个刷新 ⇒ 27.5fps。
+/// 刷新率未知（虚拟输出/协议没给）⇒ 退回精确的 `1e6/fps` 微秒周期
+/// （旧口径是 `1000/fps` 毫秒截断，30 会变 30.3fps）。
+///
+/// `WE_PACE_SNAP=0` 可关闭刷新吸附。
+fn scene_period(fps: u64, refresh_mhz: Option<i32>) -> Duration {
+    let fps = fps.max(1);
+    if pace_snap_on() {
+        if let Some(r) = refresh_mhz.filter(|r| *r > 0) {
+            return scene_period_snapped(fps, r);
+        }
+        // 刷新率拿不到：用精确的 1/fps（旧口径 1000/fps 毫秒截断，60 会变 62.5fps）
+        return Duration::from_micros((1_000_000 + fps / 2) / fps);
+    }
+    // 关闭吸附时回到旧的定时周期
+    Duration::from_millis(1000 / fps)
 }
 
-/// 下一帧的排程（**唯一**一条规则：出帧后与退避共用）。
+/// 把周期吸附到整数个刷新（纯函数，好测，不受开关影响）。见 [`scene_period`]。
 ///
-/// * `prev + period > now`：把这一帧的工作时间吸收进周期（否则 50ms 周期叠成 68ms，实测只有 14.6fps）。
+/// 选 k 的规则：在 `floor(F/R)` 与 `ceil(F/R)` 两个候选里，取**实际 fps 离请求值
+/// 最近**的那个；距离相同取更低的一档（省 GPU）。超帧有限制：候选高于 50fps 时
+/// 最多 +5%（60→72 会先超速再降档，反而更顿）；候选 ≤50fps 时允许 +20%
+/// （30fps 在 70Hz 屏上取 35 比掉到 23.33 合理）。
+/// 例（F=144Hz、请求 28/30）：候选 28.8（5 刷新）与 24（6 刷新），28.8 更近
+/// ⇒ 28.8；请求 60：72 超 20% 被排除 ⇒ 48。请求值高于屏刷新率时取 1 个刷新。
+fn scene_period_snapped(fps: u64, refresh_mhz: i32) -> Duration {
+    scene_period_for_k(refresh_mhz, snapped_k(fps, refresh_mhz))
+}
+
+/// 离请求 fps 最近的整数刷新数 `k`（刷新数越多 ⇒ 实际 fps 越低）。
+fn snapped_k(fps: u64, refresh_mhz: i32) -> u128 {
+    let r = refresh_mhz.max(1) as u128;
+    let req_mhz = (fps.max(1) as u128) * 1000; // 请求 fps 换成 mHz
+    let k_lo = (r / req_mhz).max(1);
+    let k_hi = if r % req_mhz == 0 { k_lo } else { k_lo + 1 };
+    let eff = |k: u128| r as f64 / (k as f64 * 1000.0);
+    let req = fps.max(1) as f64;
+    if k_lo == k_hi {
+        return k_lo;
+    }
+    // 允许一定的超帧，但按绝对帧率分档：
+    // · 高帧段（候选 >50fps）最多 +5% —— 60→72（+20%）会先超速再被降档，反而更顿；
+    // · 低帧段（候选 ≤50fps）最多 +20% —— 30fps 在 70Hz 屏上取 35（+16.7%）比
+    //   掉到 23.33 更合理，35fps 的 GPU 开销也低。
+    let over_limit = if eff(k_lo) > 50.0 { req * 1.05 } else { req * 1.20 };
+    if eff(k_lo) > over_limit {
+        return k_hi;
+    }
+    let d_lo = (eff(k_lo) - req).abs();
+    let d_hi = (eff(k_hi) - req).abs();
+    // `<=`：距离相同取低帧率（k 更大 ⇒ 周期更长）
+    if d_hi <= d_lo { k_hi } else { k_lo }
+}
+
+/// `k` 个刷新一帧的精确周期（ns，四舍五入）。
+fn scene_period_for_k(refresh_mhz: i32, k: u128) -> Duration {
+    let r = refresh_mhz.max(1) as u128;
+    let ns = (k * 1_000_000_000_000 + r / 2) / r;
+    Duration::from_nanos(ns as u64)
+}
+
+/// 在吸附结果上再**多等 `drop` 个刷新**（自适应降帧用；`drop=0` = 正常吸附）。
+fn scene_period_dropped(fps: u64, refresh_mhz: i32, drop: u32) -> Duration {
+    let k = snapped_k(fps, refresh_mhz) + drop as u128;
+    scene_period_for_k(refresh_mhz, k)
+}
+
+/// 真正超期的帧比例：帧间隔 > 1.10×周期（合成器已经漏掉一个刷新）。
 ///
-/// * 落后太多（刚从睡眠/遮挡恢复）：不追补，直接对齐到 `now + period`，避免补帧风暴。
+/// 不能用"接近周期"当超期判据：`wl_surface.frame` 的时间戳是整数毫秒，
+/// 节奏正确的帧间隔本来就 ≈1.00×周期，按 >0.95×周期 统计会把所有正常帧
+/// 都算进去。
+fn pace_late_frac(gaps: &[f32], period_ms: f64) -> f64 {
+    if gaps.is_empty() || !period_ms.is_finite() || period_ms <= 0.0 {
+        return 0.0;
+    }
+    let n = gaps.len() as f64;
+    gaps.iter()
+        .filter(|g| **g as f64 > period_ms * 1.10)
+        .count() as f64
+        / n
+}
+
+/// `WE_PACE_SNAP=0` ⇒ 不按屏刷新率吸附。
+fn pace_snap_on() -> bool {
+    std::env::var("WE_PACE_SNAP").map(|v| v.trim() != "0").unwrap_or(true)
+}
+
+/// `WE_PACE_AUTO=0` ⇒ 关掉「帧超期就自动降一档」的自适应逻辑。
+fn pace_auto_on() -> bool {
+    std::env::var("WE_PACE_AUTO").map(|v| v.trim() != "0").unwrap_or(true)
+}
+
+/// 把时刻 `t` 平移 `ms` 毫秒（正数推迟、负数提前）。
+fn phase_shifted(t: std::time::Instant, ms: f64) -> std::time::Instant {
+    if ms > 0.0 {
+        t + Duration::from_secs_f64(ms / 1000.0)
+    } else if ms < 0.0 {
+        t.checked_sub(Duration::from_secs_f64(-ms / 1000.0))
+            .unwrap_or(t)
+    } else {
+        t
+    }
+}
+
+/// 换壁纸/重建时排下一帧：保留原网格相位，只按整周期前移到未来。
+/// `None`（本次启动还没有网格）⇒ 立刻出首帧，由首帧建立网格并做一次相位校准。
+fn next_grid_slot(
+    prev: Option<std::time::Instant>,
+    now: std::time::Instant,
+    period: Duration,
+) -> std::time::Instant {
+    match prev {
+        Some(p) => {
+            let period_ns = period.as_nanos().max(1);
+            let behind = now.saturating_duration_since(p).as_nanos();
+            let n = (behind / period_ns + 1) as u32;
+            p + period * n
+        }
+        None => now,
+    }
+}
+
+/// 下一帧的排程：吸收本帧工作时间；落后太多时按整周期前移到未来，不追补。
 fn next_scene_deadline(
     prev: Option<std::time::Instant>,
     now: std::time::Instant,
@@ -4965,7 +5722,16 @@ fn next_scene_deadline(
 ) -> std::time::Instant {
     match prev {
         Some(p) if p + period > now => p + period,
-        _ => now + period,
+        // 落后时**按整周期前移**到未来，而不是重置到 `now + period`。
+        // 两者的"不追补"语义相同，但前者保留网格相位：相位校准选出的偏移在换壁纸/
+        // 短暂停顿后仍然有效；后者会把相位随机挪走，又得重新校准。
+        Some(p) => {
+            let period_ns = period.as_nanos().max(1);
+            let behind = now.saturating_duration_since(p).as_nanos();
+            let n = (behind / period_ns + 1) as u32;
+            p + period * n
+        }
+        None => now + period,
     }
 }
 
@@ -5000,30 +5766,10 @@ fn fade_fallback_env() -> [u8; 3] {
     }
 }
 
-/// s2：scene 的刷新上限（**源码默认 20**；上屏那份由 drop-in `WE_SCENE_FPS` 覆盖）。
-/// **可以调、也可以关掉"被遮挡就睡"**，方便对比测量：
-/// `WE_SCENE_FPS=<1..240>` —— 覆盖默认上限（源码默认见下 `SCENE_FPS_DEFAULT`）。
-/// `WE_NO_SLEEP=1` —— 忽略"窗口遮挡就停渲"，强制一直画（测量时用 ✗：
-/// 不然壁纸被窗口盖住会静默降到 ~1fps，量出来的是"没在画"而不是"画得便宜"）
-///
-/// ## `20` 是怎么来的（本次调研的结论，如实记）
-///
-/// 1. **历史原因**：老渲染路径是「GL→FBO→回读 14.7MB→CPU 翻 Y+RGBA→BGRA→shm」，
-/// 实测 **9.4ms/帧**（≈106fps 的理论值被各种开销压到 20），于是**主动限到 20fps 省资源**。
-///
-/// 2. **理由已消失但常数没改**：b3.5 换成 DMA-BUF 零拷贝之后每帧只要 **1.37ms**（CPU 只发命令），
-/// "20fps 才跑得起"这条前提不再成立 —— 但 `SCENE_FPS_DEFAULT` **一直留在 20**（本行的上一条
-/// 注释曾写"所以现在默认 30fps"，那与代码不符，是**过期的注释**，本次据实改回）。
-///
-/// 3. **上屏实际跑 30**：部署的 drop-in `20-mesh-sway.conf` 设 `WE_SCENE_FPS=30`
-/// （用户报"动画不流畅"⇒ 从 20 提到 30）。所以"桌面上是 30fps、源码默认是 20"两者不矛盾。
-///
-/// 4. **上限为什么停在 240 而不该往上抬**：本机 iGPU 实测每帧 GPU 17.1ms（线性拟合，空闲基线 0.6%）：
-/// @20fps = 34.8% GPU / 0.103 核；@30fps = 51% GPU / ≈0.155 核；**@60fps = 103% ⇒ 做不到**。
-/// 再叠上 `eglSwapInterval=1` + 60Hz 合成器这一硬顶 ⇒ 实质上限就是 **60**，240 只是协议层的夹取。
-/// 功耗取向：留 20 更凉更省（少 ~16% GPU 占用），30 只是顺滑一点；默认值不该在"只做诊断"里改。
+/// 场景默认帧率（壁纸配置或控制面 `set fps=` 可以覆盖）。
 const SCENE_FPS_DEFAULT: u64 = 25;
-const FPS_MIN: u64 = 15;
+/// 控制面允许的帧率范围（与前端保持一致）。
+const FPS_MIN: u64 = 24;
 const FPS_MAX: u64 = 60;
 
 /// 等 `wl_surface.frame` 回调的**兜底上限**（ms）。
@@ -5300,6 +6046,12 @@ impl Dispatch<wl_callback::WlCallback, ()> for Wall {
         _qh: &QueueHandle<Self>,
     ) {
         if let wl_callback::Event::Done { callback_data } = event {
+            // 只有**我们挂的那只** frame callback 才参与配速（registry roundtrip
+            // 也用 wl_callback，不能让它改 scene_next）。
+            let is_frame = state.frame_cb.as_ref().map(|cb| cb.id()) == Some(_cb.id());
+            if !is_frame {
+                return;
+            }
             state.cb_done += 1;
             state.frame_cb = None;
             state.frame_wait_since = None;
@@ -5312,6 +6064,51 @@ impl Dispatch<wl_callback::WlCallback, ()> for Wall {
             }
             state.cb_last_ts = callback_data;
         }
+    }
+}
+
+impl Dispatch<wp_presentation::WpPresentation, GlobalData> for Wall {
+    fn event(
+        _state: &mut Self,
+        _pres: &wp_presentation::WpPresentation,
+        event: wp_presentation::Event,
+        _data: &GlobalData,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let wp_presentation::Event::ClockId { clk_id } = event {
+            eprintln!("[呈现] 合成器时钟 id={clk_id}（时间戳单位 ns，system monotonic）");
+        }
+    }
+}
+
+impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, ()> for Wall {
+    fn event(
+        state: &mut Self,
+        fb: &wp_presentation_feedback::WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wp_presentation_feedback::Event::Presented {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+                refresh,
+                ..
+            } => {
+                let sec = ((tv_sec_hi as u64) << 32) | tv_sec_lo as u64;
+                let ts = sec.saturating_mul(1_000_000_000) + tv_nsec as u64;
+                state.note_presented(ts, refresh);
+            }
+            wp_presentation_feedback::Event::Discarded => {
+                state.pres_discarded += 1;
+            }
+            _ => {}
+        }
+        state.pres_inflight.retain(|f| f.id() != fb.id());
     }
 }
 
@@ -5594,7 +6391,11 @@ impl Wall {
             self.commit_stall_hold = false;
             self.commit_pending_since = None;
             self.commit_pending_laps = 0;
-            self.scene_next = None;
+            self.scene_next = Some(next_grid_slot(
+                self.scene_next,
+                std::time::Instant::now(),
+                self.scene_period(),
+            ));
             println!("[交帧] {why} ⇒ 解除静态冻结，重新尝试出帧");
         }
     }
@@ -6136,31 +6937,103 @@ mod scene_sched_tests {
     /// fps 被夹到 >=1 ⇒ 周期永不为 0（0 会让 poll 超时退化成立刻返回 = 空转）。
     #[test]
     fn period_is_never_zero() {
-        assert_eq!(scene_period(0), Duration::from_millis(1000));
-        assert_eq!(scene_period(1), Duration::from_millis(1000));
-        assert_eq!(scene_period(60), Duration::from_millis(16));
+        assert_eq!(scene_period(0, None), Duration::from_millis(1000));
+        assert_eq!(scene_period(1, None), Duration::from_millis(1000));
+        // 旧口径 1000/60=16ms（实际 62.5fps，超预算）；现在精确 1/60 秒
+        assert_eq!(scene_period(60, None), Duration::from_micros(16_667));
+    }
+
+    /// 144Hz：28/30 都吸附到 5 个刷新/帧（28.8fps）；24/36/48 正好整除。
+    #[test]
+    fn period_snaps_to_whole_refreshes_on_high_refresh_displays() {
+        let hz144 = Some(144_000);
+        assert_eq!(scene_period(28, hz144), Duration::from_nanos(34_722_222)); // 5×6.944ms
+        assert_eq!(scene_period(30, hz144), Duration::from_nanos(34_722_222)); // 5×6.944ms
+        assert_eq!(scene_period(24, hz144), Duration::from_nanos(41_666_667)); // 6×6.944ms
+        assert_eq!(scene_period(36, hz144), Duration::from_nanos(27_777_778)); // 4×6.944ms
+        assert_eq!(scene_period(48, hz144), Duration::from_nanos(20_833_333)); // 3×6.944ms
+        // 60fps → 72 与 48 同距（12），取更低档 ⇒ 48fps
+        assert_eq!(scene_period(60, hz144), Duration::from_nanos(20_833_333));
+        // 真实 143.995Hz：60 不能取 72（+20%）⇒ 仍是 48；28 允许 2.9% 超帧 ⇒ 28.8
+        assert_eq!(scene_period(60, Some(143_995)), scene_period(48, Some(143_995)));
+        assert_eq!(scene_period(28, Some(143_995)), scene_period(30, Some(143_995)));
+        // 60Hz / 120Hz / 90Hz 上 30fps 本来就整除
+        assert_eq!(scene_period(30, Some(60_000)), Duration::from_nanos(33_333_333));
+        assert_eq!(scene_period(30, Some(120_000)), Duration::from_nanos(33_333_333));
+        assert_eq!(scene_period(30, Some(90_000)), Duration::from_nanos(33_333_333));
+        // 70Hz：35（2 刷新）比 23.33（3 刷新）更近 ⇒ 35fps
+        assert_eq!(scene_period(30, Some(70_000)), Duration::from_nanos(28_571_429));
+        // 165Hz：27.5（6 刷新）比 33（5 刷新）更近 ⇒ 27.5fps
+        assert_eq!(scene_period(30, Some(165_000)), Duration::from_nanos(36_363_636));
+        // 自适应降一档 = 多等一个刷新（144Hz：28.8 → 24）
+        assert_eq!(scene_period_dropped(30, 144_000, 1), Duration::from_nanos(41_666_667));
+        assert_eq!(scene_period_dropped(30, 144_000, 0), scene_period(30, Some(144_000)));
+        // 刷新率未知 ⇒ 精确 1/fps
+        assert_eq!(scene_period(30, None), Duration::from_micros(33_333));
+        assert_eq!(scene_period_snapped(30, 143_995), scene_period(30, Some(143_995)));
+    }
+
+    /// 143.995Hz 上 6 个刷新 = 23.999fps；自适应下限必须按"24fps 吸附档"
+    /// 判断，不能按 `eff < 24.0` 卡死（会永远停在 28.8）。
+    #[test]
+    fn pace_min_tier_matches_snapped_24() {
+        // 60fps 在 143.995Hz 上吸附到 48（3 刷新）；再降 3 档 = 6 刷新 = 24 档。
+        assert_eq!(
+            scene_period_dropped(60, 143_995, 3),
+            scene_period_snapped(24, 143_995)
+        );
+        assert!(
+            scene_period_snapped(24, 143_995) > scene_period_dropped(60, 143_995, 2),
+            "24 档必须比 28.8 档更长"
+        );
+    }
+
+    /// 自适应降帧只看真正超期的帧：整数毫秒时间戳让"节奏正确"的间隔
+    /// 略高于周期（21ms vs 20.833ms、35ms vs 34.722ms），不能因此降档；
+    /// 漏掉一个刷新的间隔（27.8ms vs 20.833ms）才算超期。
+    #[test]
+    fn pace_late_frac_ignores_millisecond_rounding() {
+        // 48fps：20.833ms 的周期，合成器时间戳四舍五入为 21ms ⇒ 不降档。
+        assert_eq!(pace_late_frac(&[21.0f32; 64], 20.833), 0.0);
+        // 28.8fps：34.722ms 的周期，时间戳为 35ms ⇒ 不降档。
+        assert_eq!(pace_late_frac(&[35.0f32; 64], 34.722), 0.0);
+        // 真正漏掉一个刷新：48fps 档出现 27.8ms 的间隔 ⇒ 全部超期。
+        assert!(pace_late_frac(&[27.8f32; 64], 20.833) > 0.99);
+        // 混入少量超期帧，但不足 10% ⇒ 不触发降档。
+        let mut mixed = [21.0f32; 64];
+        mixed[0] = 27.8;
+        assert!(pace_late_frac(&mixed, 20.833) < 0.10);
     }
 
     /// 出一条帧之后：没到期就在 prev 上累加（吸收工作时间）；落后太多就对齐到现在。
     #[test]
     fn deadline_absorbs_work_and_does_not_catch_up() {
         let now = Instant::now();
-        let period = scene_period(60);
+        let period = scene_period(60, None);
         let prev = now - Duration::from_millis(10);
         assert_eq!(next_scene_deadline(Some(prev), now, period), prev + period);
+        // 落后时按整周期前移：必须 > now，但**保持网格相位**（不再重置成 now+period）。
         let stale = now - Duration::from_secs(5);
-        assert_eq!(next_scene_deadline(Some(stale), now, period), now + period);
+        let n = (now.duration_since(stale).as_nanos() / period.as_nanos() + 1) as u32;
+        assert_eq!(
+            next_scene_deadline(Some(stale), now, period),
+            stale + period * n
+        );
         assert_eq!(next_scene_deadline(None, now, period), now + period);
     }
 
     /// 的根因回归：没有表面时 scene_next 停在过去 ⇒ 退避后必须**还没到期**。
+    /// 同时相位要保留：前移量必须是整周期，而不是固定地重新对齐到 now+period。
     #[test]
     fn defer_moves_an_overdue_deadline_into_the_future() {
         let now = Instant::now();
-        let overdue = Some(now - Duration::from_secs(3));
-        let next = next_scene_deadline(overdue, now, scene_period(60));
+        let period = scene_period(60, None);
+        let overdue = now - Duration::from_secs(3);
+        let next = next_scene_deadline(Some(overdue), now, period);
         assert!(next > now, "退避后必须还没到期，否则主循环继续 poll(0) 空转");
-        assert_eq!(next - now, Duration::from_millis(16));
+        assert!(next - now <= period);
+        let n = (now.duration_since(overdue).as_nanos() / period.as_nanos() + 1) as u32;
+        assert_eq!(next, overdue + period * n, "退避不能改变网格相位");
     }
 
     /// 的回归：没有 fd 可等时，带 `--seconds` 的运行**必须**先分发已排队事件
@@ -6234,8 +7107,8 @@ mod fps_model_tests {
     }
 
     #[test]
-    fn defaults_are_the_agreed_ones() {
+    fn defaults_are_stable() {
         assert_eq!(SCENE_FPS_DEFAULT, 25);
-        assert_eq!((FPS_MIN, FPS_MAX), (15, 60));
+        assert_eq!((FPS_MIN, FPS_MAX), (24, 60));
     }
 }

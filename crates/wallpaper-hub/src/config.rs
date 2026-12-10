@@ -26,7 +26,7 @@ pub struct Config {
     pub effects: String,
     /// `never` / `fullscreen` / `maximized`
     pub sleep_mode: String,
-    /// **全局默认帧率**（15–60，默认 25）。
+    /// **全局默认帧率**（24–60，默认 25）。
     ///
     /// 这是"没有单独配置的壁纸"用的值。某条壁纸自己的 `.wallpaper-hub.json`
     /// 里有 `fps` 时**壁纸文件优先**；文件不存在时用这里，且**不会**自动写盘
@@ -209,16 +209,16 @@ pub fn effective(cfg: &Config) -> (String, String, String) {
     (scale, effects, sleep)
 }
 
-/// 帧率范围：**15–60**，默认 **25**。
+/// 帧率范围：**24–60**，默认 **25**。
 ///
-/// 为什么是这三个数（用户 2026-12-04 拍板）：桌面壁纸 25fps 足够顺滑且省电；
-/// 15 是"还能看出是动画"的下限；60 是合成器 vsync 的硬顶，再高没有意义。
+/// 25fps 在功耗与顺滑度之间取平衡；24 是慢速粒子/雾气场景仍能保持连续观感的
+/// 下限；60 是合成器 vsync 的实际上限。
 /// 内核与控制面都按这一组常量夹取 —— 任何越界值都会被**夹紧并写日志**，绝不静默吞掉。
-pub const FPS_MIN: u64 = 15;
+pub const FPS_MIN: u64 = 24;
 pub const FPS_MAX: u64 = 60;
 pub const FPS_DEFAULT: u64 = 25;
 
-/// 把任意输入夹到 15..=60（唯一的夹取函数：界面、配置、下发、内核各层都用它）。
+/// 把任意输入夹到 24..=60（唯一的夹取函数：界面、配置、下发、内核各层都用它）。
 pub fn clamp_fps(fps: u64) -> u64 {
     fps.clamp(FPS_MIN, FPS_MAX)
 }
@@ -444,12 +444,12 @@ mod tests {
     #[test]
     fn fps_step_moves_by_five_and_clamps() {
         assert_eq!(step_fps(25, 5), 30);
-        assert_eq!(step_fps(25, -5), 20);
-        // 边界：不能滑出 15~60（内核侧同一组常量再夹一次）
-        assert_eq!(step_fps(15, -5), FPS_MIN);
+        assert_eq!(step_fps(30, -5), 25);
+        // 边界：不能滑出 24~60（内核侧同一组常量再夹一次）
+        assert_eq!(step_fps(25, -5), FPS_MIN);
         assert_eq!(step_fps(60, 5), FPS_MAX);
-        assert_eq!(FPS_DEFAULT, 25, "用户拍板的默认值");
-        assert_eq!((FPS_MIN, FPS_MAX), (15, 60), "用户拍板的范围");
+        assert_eq!(FPS_DEFAULT, 25);
+        assert_eq!((FPS_MIN, FPS_MAX), (24, 60));
     }
 
     /// 2026-10-12 两条用户拍板的行为，用断言钉住：
@@ -480,14 +480,14 @@ mod tests {
         assert_eq!(color_for_id(&cfg, "C"), "0.8,0.9,1,0,0,1");
     }
 
-    // ── 帧率模型（2026-12-04）：单一真源、15–60、默认 25 ────────────────
+    // ── 帧率模型：单一真源、24–60、默认 25 ─────────────────────────────
 
     #[test]
-    fn default_fps_is_25_and_range_is_15_to_60() {
+    fn default_fps_is_25_and_range_is_24_to_60() {
         let d = Config::default();
         assert_eq!(d.default_fps, 25, "全新配置的全局默认必须是 25");
-        assert_eq!(clamp_fps(1), 15);
-        assert_eq!(clamp_fps(15), 15);
+        assert_eq!(clamp_fps(1), 24);
+        assert_eq!(clamp_fps(15), 24);
         assert_eq!(clamp_fps(25), 25);
         assert_eq!(clamp_fps(60), 60);
         assert_eq!(clamp_fps(999), 60);

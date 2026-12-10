@@ -14,7 +14,7 @@
 //! `"constantshadervalues" : null`；`assets/effects/{reflection,blur,blend}/preview/scene.json`
 //! 里有 `"combos" : null`。
 //!
-//! ## 官方解析器两边都能吃（双出处，逐字）
+//! ## 两种 JSON 写法都支持
 //!
 //! * **注释** —— OWE 自己的 json 适配层单测
 //! `open-wallpaper-engine/tests/tests/core/json_adapter_tests.cpp:30-42`

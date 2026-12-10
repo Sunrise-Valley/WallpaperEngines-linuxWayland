@@ -792,7 +792,7 @@ impl cosmic::Application for AppModel {
         });
         let time_scale_arg = arg_of("--time-scale").and_then(|v| v.trim().parse::<f32>().ok());
         let volume_arg = arg_of("--volume").and_then(|v| v.trim().parse::<f32>().ok());
-        // 验收/脚本：直接走设置页同一条 Message（`--global-fps 15|60`）。
+        // 验收/脚本：直接走设置页同一条 Message（`--global-fps 24|60`）。
         let global_fps_arg = arg_of("--global-fps").and_then(|v| v.trim().parse::<u64>().ok());
         let drag_arg = |name: &str, knob: u8| -> Option<Drag> {
             let v = arg_of(name)?;
@@ -5970,7 +5970,7 @@ impl AppModel {
         )
     }
 
-    /// **引擎内置项**·帧率：15–60，步进 1；写本壁纸目录的 `.wallpaper-hub.json`。
+    /// **引擎内置项**·帧率：24–60，步进 1；写本壁纸目录的 `.wallpaper-hub.json`。
     ///
     /// 这是用户 2026-12-04 的要求：设置页只管全局默认，壁纸自己的值在属性里改。
     /// 改完立刻下发（`Message::WallpaperFpsSet`），不重建场景；「恢复默认」删掉
@@ -7931,7 +7931,7 @@ impl AppModel {
         ));
         perf = perf.push(we_ui::label(
             "帧率下发只有一条 `set fps`：改完立即生效，不重建场景。\
-             内核只接受 15–60，越界会夹紧并在 journal 里留一行 `[fps]` 证据。",
+             内核只接受 24–60，越界会夹紧并在 journal 里留一行 `[fps]` 证据。",
             11.0,
             we_ui::ink_dim(),
         ));
@@ -8633,7 +8633,7 @@ mod perf_msg_tests {
 
     #[test]
     fn fps_messages_carry_values_in_the_supported_range() {
-        // 映射表只产生 15–60 的值；越界由 config::clamp_fps 再夹一次（单测在 config.rs）。
+        // 映射表只产生 24–60 的值；越界由 config::clamp_fps 再夹一次（单测在 config.rs）。
         for name in ["fps-30", "fps-60"] {
             match perf_msg_from_name(name) {
                 Some(Message::WallpaperFpsSet(v)) => {

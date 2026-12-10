@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn values_are_clamped_and_bad_file_is_never_overwritten() {
         let d = tmpdir("clamp");
-        assert_eq!(set_fps(&d, 1).unwrap(), 15);
+        assert_eq!(set_fps(&d, 1).unwrap(), 24);
         assert_eq!(set_fps(&d, 999).unwrap(), 60);
         std::fs::write(path(&d), "not json").unwrap();
         assert!(set_fps(&d, 25).is_err(), "坏文件拒绝覆盖（不能吞掉用户内容）");
