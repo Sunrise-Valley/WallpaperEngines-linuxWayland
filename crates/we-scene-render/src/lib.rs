@@ -606,7 +606,7 @@ fn perf_mask_dedupe_on() -> bool {
 ///
 /// ⚠ 以前默认开，但包围盒只在第 1 帧后探一次 ⇒ 之后才移动/长大的内容（粒子、动画层、
 /// 慢速淡入）会被永久剪掉；而且 scissor 是粘的，插序粒子/光斑会继承上一趟的矩形。
-/// 默认关与 ARCHITECTURE.md 的口径一致；需要省带宽时显式 `WE_PERF_SCISSOR=1`。
+/// 默认关与 docs/ARCHITECTURE.md 的口径一致；需要省带宽时显式 `WE_PERF_SCISSOR=1`。
 fn perf_scissor_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| env_flag("WE_PERF_SCISSOR", false))

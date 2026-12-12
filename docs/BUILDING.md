@@ -1,5 +1,8 @@
 # Building and running
 
+This page covers a source build. For package targets and release steps see
+[Packaging](PACKAGING.md); for desktop support see [Compatibility](COMPATIBILITY.md).
+
 ## Requirements
 
 **Rust** — 1.85 or newer (the UI crate uses edition 2024). Stable toolchain is fine.
@@ -81,7 +84,7 @@ shown above; there is no workspace-level `Cargo.toml` that would unify them.
 
 ```sh
 export WE_FFMPEG=/usr/bin/ffmpeg          # only needed if ffmpeg is not on PATH
-./target/release/we-native --serve "$XDG_RUNTIME_DIR/we-native.sock"
+crates/we-native/target/release/we-native --serve "$XDG_RUNTIME_DIR/we-native.sock"
 
 # in another terminal
 ./scripts/we-ctl status
@@ -109,7 +112,7 @@ Kernel flags:
 ### Offline single-frame render
 
 ```sh
-./target/release/we-scene-render <wallpaper dir> out.png 1600 \
+crates/we-scene-render/target/release/we-scene-render <wallpaper dir> out.png 1600 \
     --size 2560x1440 --t 12.5 --mouse 0.4,0.6 --prop MyText="hello"
 ```
 
@@ -125,13 +128,13 @@ reference frame.
 ### GUI
 
 ```sh
-./target/release/wallpaper-hub
-./target/release/wallpaper-hub --page discover      # wallpapers | discover | settings
-./target/release/wallpaper-hub --select-id <id>     # preselect one wallpaper
+crates/wallpaper-hub/target/release/wallpaper-hub
+crates/wallpaper-hub/target/release/wallpaper-hub --page workshop   # wallpapers | workshop | downloads | settings
+crates/wallpaper-hub/target/release/wallpaper-hub --select-id <id>  # preselect one wallpaper
 ```
 
-The UI drives the kernel over the socket; start the kernel first (or install
-`packaging/we-native.service`).
+The UI drives the kernel over the socket; start the kernel first (or install the
+systemd user units from `packaging/systemd/`).
 
 ### Per-subsystem logging
 
@@ -144,11 +147,23 @@ subsystem you think is misbehaving.
 
 ### systemd user service
 
+The Debian package installs both user units under
+`/usr/lib/systemd/user/`:
+
+- `wallpaper-native-kernel.service` — the layer-shell kernel;
+- `wallpaper-hub.service` — the UI. It starts the kernel on launch and stops it on
+  tray → Quit.
+
+For a source build, either run the binaries in a terminal as shown above, or copy the
+units and adjust `ExecStart=` to the absolute path of your binaries:
+
 ```sh
 mkdir -p ~/.config/systemd/user
-cp packaging/we-native.service ~/.config/systemd/user/
+cp packaging/systemd/wallpaper-hub.service \
+   packaging/systemd/wallpaper-native-kernel.service ~/.config/systemd/user/
+# edit ExecStart= in both files to point at your target/release binaries
 systemctl --user daemon-reload
-systemctl --user enable --now we-native.service
+systemctl --user enable --now wallpaper-hub.service
 ```
 
 ---
@@ -156,13 +171,15 @@ systemctl --user enable --now we-native.service
 ## Tests
 
 ```sh
-for c in we-scene we-scene-render we-native; do
-    cargo test --manifest-path crates/$c/Cargo.toml
+for c in we-scene we-scene-render we-native wallpaper-hub; do
+    cargo test --locked --manifest-path crates/$c/Cargo.toml
 done
 ```
 
-Most tests are self-contained. One renderer test needs a directory of dumped effect
-shaders and is skipped unless `WE_FUSE_DUMP_DIR` is set.
+`we-native`'s test target is mostly a compile check for the Wayland paths. Most tests are
+self-contained. One renderer test needs a directory of dumped effect shaders and is skipped
+unless `WE_FUSE_DUMP_DIR` is set. The live Steam tests in `wallpaper-hub` are `#[ignore]`d
+because they need a real account and network; the rest of the suite runs offline.
 
 ---
 

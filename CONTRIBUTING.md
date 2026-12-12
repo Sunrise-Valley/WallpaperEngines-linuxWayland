@@ -11,8 +11,11 @@ patches to the parser or renderer.
    the scene by workshop id and by what is visually wrong. If you need to show a
    difference, crop to a region that only contains the artefact you are reporting and say
    which wallpaper it came from.
-2. **No Steam credentials, no account automation.** The project does not log in to Steam,
-   subscribe to items, or download anything. PRs adding that will be declined.
+2. **Never commit or attach credentials.** The app can log in to Steam with a
+   user-provided refresh token and download workshop items; do not put tokens, account
+   names or Steam configuration into issues, PRs, test data or logs. Do not add
+   subscription/unsubscription or other account-state automation without prior
+   discussion — the current downloader deliberately leaves the Steam account unchanged.
 3. **Keep the crate boundaries.** `we-scene` stays free of GL and Wayland. `we-scene-render`
    never opens a Wayland surface. `we-native` never parses `scene.pkg` itself. That split is
    what lets the offline renderer exist.
@@ -22,22 +25,30 @@ patches to the parser or renderer.
 See [`docs/BUILDING.md`](docs/BUILDING.md). Before sending a patch:
 
 ```sh
-# each crate has its own manifest; run these per crate
-cargo fmt --manifest-path crates/we-scene/Cargo.toml
+# each crate has its own manifest; format and test the crates you touched
+cargo fmt --manifest-path crates/we-scene-render/Cargo.toml
 cargo clippy --manifest-path crates/we-native/Cargo.toml --all-targets
-cargo test --manifest-path crates/we-native/Cargo.toml
+for c in we-scene we-scene-render we-native wallpaper-hub; do
+    cargo test --locked --manifest-path crates/$c/Cargo.toml
+done
 ```
+
+The Steam live-download tests are `#[ignore]` and hit the network/account; run them
+explicitly only when you mean to.
 
 If your change affects rendering, include an offline render before/after:
 
 ```sh
-we-scene-render <scene dir> before.png --size 1280x720 --t 10
+crates/we-scene-render/target/release/we-scene-render <scene dir> before.png --size 1280x720 --t 10
 # apply your change
-we-scene-render <scene dir> after.png  --size 1280x720 --t 10
+crates/we-scene-render/target/release/we-scene-render <scene dir> after.png  --size 1280x720 --t 10
 ```
 
 and state whether the difference is intentional. `--t` and `--frames` make this
 reproducible; without them you are comparing two different moments in an animation.
+
+For security-sensitive changes, read [`docs/SECURITY.md`](docs/SECURITY.md) first and
+add a regression test for the limit or path you are changing.
 
 ## Code conventions
 
