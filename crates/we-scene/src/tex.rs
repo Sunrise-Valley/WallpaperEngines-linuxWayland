@@ -326,6 +326,18 @@ fn bc3_block(src: &[u8], out: &mut [u8]) {
 }
 
 /// 把一块一块解成 RGBA 图（贴图尺寸不一定是 4 的倍数 ⇒ 按块对齐、按行裁剪）
+/// 单张 TEX 解码的最大像素数（64MP = 256MB RGBA）。
+/// 头部 w/h 直接来自文件，不设上限时 `w*h*4` 会先溢出/分配再失败。
+const MAX_TEX_PIXELS: u64 = 64 * 1024 * 1024;
+
+fn tex_pixel_count(w: u32, h: u32) -> Option<usize> {
+    let px = (w as u64).checked_mul(h as u64)?;
+    if px == 0 || px > MAX_TEX_PIXELS {
+        return None;
+    }
+    Some(px as usize)
+}
+
 fn decode_blocks(
     data: &[u8],
     w: u32,
@@ -333,14 +345,15 @@ fn decode_blocks(
     block_bytes: usize,
     block: fn(&[u8], &mut [u8]),
 ) -> Option<Pixels> {
+    let px = tex_pixel_count(w, h)?;
     let (w, h) = (w as usize, h as usize);
     let bw = w.div_ceil(4);
     let bh = h.div_ceil(4);
-    let need = bw * bh * block_bytes;
+    let need = bw.checked_mul(bh)?.checked_mul(block_bytes)?;
     if data.len() < need {
         return None;
     }
-    let mut rgba = vec![0u8; w * h * 4];
+    let mut rgba = vec![0u8; px * 4];
     let mut tmp = [0u8; 64];
     for by in 0..bh {
         for bx in 0..bw {
@@ -371,26 +384,27 @@ fn decode_blocks(
 }
 
 fn decode_raw(format: i32, data: &[u8], w: u32, h: u32) -> Option<Pixels> {
+    let px = tex_pixel_count(w, h)?;
     let (w, h) = (w as usize, h as usize);
     match format {
         // RGBA8888 裸像素
         0 => {
-            if data.len() < w * h * 4 {
+            if data.len() < px * 4 {
                 return None;
             }
             Some(Pixels {
                 width: w as u32,
                 height: h as u32,
-                rgba: data[..w * h * 4].to_vec(),
+                rgba: data[..px * 4].to_vec(),
             })
         }
         // RG88：两通道 → (r, g, 0, 255)
         8 => {
-            if data.len() < w * h * 2 {
+            if data.len() < px * 2 {
                 return None;
             }
-            let mut rgba = vec![0u8; w * h * 4];
-            for i in 0..w * h {
+            let mut rgba = vec![0u8; px * 4];
+            for i in 0..px {
                 rgba[i * 4] = data[i * 2];
                 rgba[i * 4 + 1] = data[i * 2 + 1];
                 rgba[i * 4 + 3] = 255;
@@ -403,11 +417,11 @@ fn decode_raw(format: i32, data: &[u8], w: u32, h: u32) -> Option<Pixels> {
         }
         // 单通道 → (r, r, r, 255)
         9 => {
-            if data.len() < w * h {
+            if data.len() < px {
                 return None;
             }
-            let mut rgba = vec![0u8; w * h * 4];
-            for i in 0..w * h {
+            let mut rgba = vec![0u8; px * 4];
+            for i in 0..px {
                 let v = data[i];
                 rgba[i * 4] = v;
                 rgba[i * 4 + 1] = v;
@@ -751,6 +765,22 @@ mod tests {
             Decoded::Rgba(p) => assert_eq!(&p.rgba[0..4], &[10, 20, 0, 255]),
             other => panic!("应当是裸像素，得到 {other:?}"),
         }
+    }
+
+    /// 头部 w/h 是文件可控的：超大像素数必须在分配前拒绝，且不能整数溢出。
+    #[test]
+    fn oversized_pixel_counts_are_rejected_before_allocating() {
+        assert!(decode_raw(0, &[0u8; 4], 20_000, 20_000).is_none());
+        assert!(decode_raw(8, &[0u8; 4], 20_000, 20_000).is_none());
+        assert!(decode_raw(9, &[0u8; 4], 20_000, 20_000).is_none());
+        assert!(
+            decode_blocks(&[0u8; 8], 20_000, 20_000, 8, bc1_block).is_none(),
+            "DXT 路径也要先检查"
+        );
+        // 8192² = 67MP > 64MP
+        assert!(decode_raw(0, &[], 8192, 8192).is_none());
+        // 64MP 以下仍可解（4×4）
+        assert!(decode_raw(0, &[0u8; 64], 4, 4).is_some());
     }
 
     #[test]

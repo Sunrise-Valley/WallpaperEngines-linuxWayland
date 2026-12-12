@@ -39,7 +39,7 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 pub(crate) const APP_ICON: &[u8] =
     include_bytes!("../resources/icons/hicolor/scalable/apps/icon.svg");
 
-/// Steam 创意工坊（Wallpaper Engine）的 appid —— 发现页要用
+/// Steam 创意工坊（Wallpaper Engine）的 appid —— 工坊页要用
 const WE_APPID: u32 = 431960;
 
 /// 内核服务的启动阶段（UI 据此显示"启动中 / 就绪 / 起不来"）。
@@ -121,7 +121,7 @@ pub struct AppModel {
     prop_dirty: bool,
     prop_saved_at: Option<std::time::Instant>,
     search: String,
-    /// 发现页：手工输入创意工坊 ID 后跳转
+    /// 工坊页：搜索关键词
     discover_query: String,
 
     /// 启动参数 --native-apply-first：拿到列表后，把第一条「内核能播」的下发给自研内核
@@ -145,8 +145,10 @@ pub struct AppModel {
     known_types: Vec<String>,
     known_tags: Vec<String>,
 
-    // ── 发现页（创意工坊，零登录）────────────────────────────────────────────
+    // ── 工坊页（创意工坊，零登录）────────────────────────────────────────────
     discover_items: Vec<workshop::Item>,
+    /// 搜索代数：每次 `DiscoverRunSearch` +1；过期结果直接丢弃。
+    discover_generation: u64,
     discover_thumbs: HashMap<String, widget::image::Handle>,
     /// 缩略图的**原始字节**（同一份，给按卡片尺寸做 CPU 预缩放用；见 [`thumb_from_bytes`]）。
     /// 30 条一页 ≈ 几 MB，切页时整个换掉。
@@ -200,7 +202,7 @@ pub struct AppModel {
     /// 脚本化拖动的**起始时刻**（`WPHUB_DRAG_DELAY_MS`，默认 0）：给第一屏缩略图解码留时间，
     /// 否则拖动那 1.2 秒会撞在 UI 线程最忙的时候（那不是节流该量的东西）。
     drag_start: Option<std::time::Instant>,
-    /// 只给截图用：`--workshop-select <工坊id>` —— 发现页结果回来后选中这条
+    /// 只给截图用：`--workshop-select <工坊id>` —— 工坊页结果回来后选中这条
     /// （= 点一下缩略图，走**完全相同**的 `Message::SelectWorkshop`）。本机没有输入模拟工具。
     pending_workshop_select: Option<String>,
     /// 卡片尺寸档（小/中/大 三档，见 [`CARD_SIZES`]；默认中 = 280×158，= 上一轮的「大」）。
@@ -248,16 +250,18 @@ pub struct AppModel {
     mini: bool,
     /// 迷你模式下那个 layer-shell 面板的 surface id（销毁时用）。
     mini_layer: Option<window::Id>,
-    /// 当前 Steam 工坊下载任务（同一时刻只允许一个）。
-    download: Option<DownloadState>,
+    /// 正在进行的 Steam 工坊下载任务（可同时多个；顺序 = 开始顺序）。
+    downloads: Vec<DownloadState>,
+    /// 本次会话最近完成/失败/取消的下载（新 → 旧，最多 20 条）。
+    download_history: Vec<DownloadRecord>,
     /// 下载/登录相关的一句提示（失败详情走 `error`）。
     steam_note: Option<String>,
     /// 已保存 refresh token 的 Steam 账号名（只用于界面状态）。
     steam_account: Option<String>,
     /// 正在等待手机确认的二维码登录。
     steam_login: Option<SteamLoginState>,
-    /// 登录完成后要自动开始下载的工坊 id。
-    pending_download: Option<String>,
+    /// 登录完成后要自动开始下载的工坊 id（可以多个：扫码期间连点的都排进来）。
+    pending_downloads: Vec<String>,
     /// 设置页当前分类（0 性能 / 1 通用 / 2 音频 / 3 指针）
     settings_tab: usize,
     /// 只给截图用：属性面板开在**底部**（`--panel-bottom`）—— 本机没有输入模拟工具，
@@ -326,6 +330,35 @@ struct DownloadState {
     phase: steam::Phase,
     bytes: u64,
     total: u64,
+}
+
+/// 一次下载的最终结果（「下载」页的最近任务列表用；只保留本次会话）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownloadOutcome {
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl DownloadOutcome {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Done => "已完成",
+            Self::Failed => "失败",
+            Self::Cancelled => "已取消",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DownloadRecord {
+    id: String,
+    title: String,
+    outcome: DownloadOutcome,
+    bytes: u64,
+    total: u64,
+    /// 完成 = 导入目录；失败 = 原因；取消 = 空。
+    note: String,
 }
 
 impl DownloadState {
@@ -400,22 +433,23 @@ pub enum Message {
     Pointer(String),
     PauseToggle,
     SearchChanged(String),
-    /// 发现页：按关键词打开 Steam 创意工坊搜索
+    /// 工坊页：按关键词打开 Steam 创意工坊搜索
     DiscoverSearch,
     DiscoverQueryChanged(String),
 
     // 设置（行为页）
 
-    // 发现页（创意工坊）
+    // 工坊页（创意工坊）
     DiscoverRunSearch,
-    DiscoverResult(Box<Result<workshop::SearchResult, String>>),
-    /// 发现页·渐进式填充：后台下到**一张**缩略图（id + 原始字节），立刻上屏
+    /// 搜索代数 + 结果：切页/重搜会 +1，迟到的旧结果不能覆盖当前页。
+    DiscoverResult(u64, Box<Result<workshop::SearchResult, String>>),
+    /// 工坊页·渐进式填充：后台下到**一张**缩略图（id + 原始字节），立刻上屏
     DiscoverThumb(String, Vec<u8>),
-    /// 发现页·渐进式填充：这一页的缩略图批结束（带统计；None = 起线程失败）
+    /// 工坊页·渐进式填充：这一页的缩略图批结束（带统计；None = 起线程失败）
     DiscoverThumbsDone(Box<Option<workshop::Stats>>),
     DiscoverSortCycle,
     /// **翻页条**按下的页码（首页 / 上一页 / 7 个页码 / 下一页 / 尾页都发这一条）。
-    /// 落在哪一页由当前**活动页**决定：发现/工坊 ⇒ 发 Steam `p=N`；已安装 ⇒ 只切本地页。
+    /// 落在哪一页由当前**活动页**决定：创意工坊 ⇒ 发 Steam `p=N`；已安装 ⇒ 只切本地页。
     PageGo(u32),
     /// 展开/收起工坊页的「筛选」区（纯 UI，不触发搜索 ⇒ 无防抖问题）
     DiscoverFilterToggle,
@@ -439,8 +473,10 @@ pub enum Message {
     /// 选中一条**没有下载到本地**的工坊条目：右侧面板显示工坊信息、下载入口和工坊页链接
     /// （详情在本程序内，**不跳网页**）
     SelectWorkshop(String),
-    /// 下载一条工坊壁纸（未登录时先弹二维码）
+    /// 下载一条工坊壁纸（未登录时先弹二维码；已登录时与其它下载并行）
     SteamDownload(String),
+    /// 取消一条正在下载的工坊壁纸
+    SteamCancel(String),
     /// 启动 Steam 手机 App 扫码登录
     SteamLogin,
     /// 退出 Steam 登录（删除本地 refresh token）
@@ -579,7 +615,7 @@ fn msg_bucket(m: &Message) -> usize {
         Message::WindowResized(..) => 2,
         Message::UpdateConfig(_) => 3,
         Message::DiscoverThumb(..) => 4,
-        Message::DiscoverResult(_) => 5,
+        Message::DiscoverResult(..) => 5,
         Message::DiscoverThumbsDone(_) => 6,
                 _ => 8,
     }
@@ -619,6 +655,7 @@ fn msg_name(m: &Message) -> &'static str {
         Message::ToggleBrowseFilter => "ToggleBrowseFilter",
         Message::ToggleMini => "ToggleMini",
         Message::SteamDownload(_) => "SteamDownload",
+        Message::SteamCancel(_) => "SteamCancel",
         Message::SteamEvent(_) => "SteamEvent",
         Message::SteamLogin => "SteamLogin",
         Message::SteamLogout => "SteamLogout",
@@ -730,21 +767,22 @@ impl cosmic::Application for AppModel {
             .icon(icon::from_name("applications-graphics-symbolic"));
 
         nav.insert()
-            .text("发现")
-            .data::<Page>(Page::Discover)
-            .icon(icon::from_name("system-search-symbolic"));
+            .text("创意工坊")
+            .data::<Page>(Page::Workshop)
+            .icon(icon::from_name("folder-download-symbolic"));
+
+        nav.insert()
+            .text("下载")
+            .data::<Page>(Page::Downloads)
+            .icon(icon::from_name("cloud-download-symbolic"));
 
         nav.insert()
             .text("设置")
             .data::<Page>(Page::Settings)
             .icon(icon::from_name("preferences-system-symbolic"));
 
-        nav.insert()
-            .text("创意工坊")
-            .data::<Page>(Page::Workshop)
-            .icon(icon::from_name("folder-download-symbolic"));
-
-        // --page <名字> 直接切到指定页。位置：0 已安装 / 1 发现 / 2 设置 / 3 创意工坊
+        // --page <名字> 直接切到指定页。
+        // 位置：0 已安装 / 1 创意工坊 / 2 下载 / 3 设置
         let args: Vec<&str> = flags.split_whitespace().collect();
         let page = args
             .iter()
@@ -753,10 +791,11 @@ impl cosmic::Application for AppModel {
             .copied()
             .unwrap_or("");
         let position = match page {
-            "discover" => 1,
-            "workshop" => 3,
+            // `discover` 是旧名字，发现页已删除 ⇒ 落到创意工坊。
+            "workshop" | "discover" => 1,
+            "downloads" | "download" => 2,
             // 兼容旧名字：行为/显示器/状态/参数 都落到设置页
-            "settings" | "behavior" | "displays" | "status" | "props" => 2,
+            "settings" | "behavior" | "displays" | "status" | "props" => 3,
             _ => 0,
         };
         nav.activate_position(position);
@@ -986,6 +1025,7 @@ impl cosmic::Application for AppModel {
             known_types: Vec::new(),
             known_tags: Vec::new(),
             discover_items: Vec::new(),
+            discover_generation: 0,
             discover_links: 0,
             discover_dedup: 0,
             discover_thumbs: HashMap::new(),
@@ -1023,7 +1063,7 @@ impl cosmic::Application for AppModel {
             drag,
             time_scale: 1.0,
             music_vol: Some(SCENE_VOLUME_DEFAULT),
-            // --workshop-select <工坊id>：发现页结果一到就选中这条（截图用，等价于点缩略图）
+            // --workshop-select <工坊id>：工坊页结果一到就选中这条（截图用，等价于点缩略图）
             pending_workshop_select: args
                 .iter()
                 .position(|a| *a == "--workshop-select")
@@ -1044,11 +1084,12 @@ impl cosmic::Application for AppModel {
             browse_filter_open: false,
             mini: false,
             mini_layer: None,
-            download: None,
+            downloads: Vec::new(),
+            download_history: Vec::new(),
             steam_note: None,
             steam_account: steam::saved_account(),
             steam_login: None,
-            pending_download: None,
+            pending_downloads: Vec::new(),
             // --settings-tab <0..3>：只给截图/验收用（0 性能 / 1 通用 / 2 音频 / 3 指针）
             settings_tab: args
                 .iter()
@@ -1079,6 +1120,49 @@ impl cosmic::Application for AppModel {
             promo_fetching: None,
             kernel_boot: KernelBoot::Starting,
         };
+
+        // 截图/验收用：`--demo-downloads` 注入几条假的下载状态，检查「下载」页排版。
+        // 不联网、不写盘；只给没有输入模拟工具的验收脚本用。
+        if args.contains(&"--demo-downloads") {
+            app.downloads.push(DownloadState {
+                id: "demo-1".into(),
+                title: "演示：大型视频壁纸（下载中）".into(),
+                phase: steam::Phase::Downloading,
+                bytes: 193_273_856,
+                total: 458_752_000,
+            });
+            app.downloads.push(DownloadState {
+                id: "demo-2".into(),
+                title: "演示：场景壁纸（校验中）".into(),
+                phase: steam::Phase::Verifying,
+                bytes: 84_934_656,
+                total: 84_934_656,
+            });
+            app.download_history.push(DownloadRecord {
+                id: "demo-3".into(),
+                title: "演示：已完成的壁纸".into(),
+                outcome: DownloadOutcome::Done,
+                bytes: 12_345_678,
+                total: 12_345_678,
+                note: "/home/dev/Templates/demo-3".into(),
+            });
+            app.download_history.push(DownloadRecord {
+                id: "demo-4".into(),
+                title: "演示：失败的壁纸".into(),
+                outcome: DownloadOutcome::Failed,
+                bytes: 1_048_576,
+                total: 20_000_000,
+                note: "读取工坊详情失败：disconnected".into(),
+            });
+            app.download_history.push(DownloadRecord {
+                id: "demo-5".into(),
+                title: "演示：已取消的壁纸".into(),
+                outcome: DownloadOutcome::Cancelled,
+                bytes: 4_194_304,
+                total: 80_000_000,
+                note: String::new(),
+            });
+        }
 
         // 「宣传图」**默认开**（见 `Config::show_promo`：用户要"放回来/默认展示"）。
         // 本次会话想临时改：
@@ -1181,10 +1265,10 @@ impl cosmic::Application for AppModel {
             }
             command = Task::batch(tasks);
         }
-        if (position == 1 || position == 3) && injected == 0 {
+        if position == 1 && injected == 0 {
             let search = app.update(Message::DiscoverRunSearch);
             command = Task::batch(vec![command, search]);
-        } else if (position == 1 || position == 3) && injected > 0 {
+        } else if position == 1 && injected > 0 {
             eprintln!("[--workshop-filter] 起动就带筛选：那一次搜索交给 300ms 防抖放行，不额外搜一次");
         }
 
@@ -1365,7 +1449,7 @@ impl cosmic::Application for AppModel {
             .unwrap_or(Page::Wallpapers);
 
         // 迷你模式：左侧浏览区折叠，属性栏**保持在右侧原位**（不缩窗，避免向左跳）。
-        if self.mini && page != Page::Settings {
+        if self.mini && !matches!(page, Page::Settings | Page::Downloads) {
             let top = widget::row::with_capacity(3)
                 .push(
                     widget::container(cosmic::iced::widget::space::horizontal())
@@ -1414,12 +1498,13 @@ impl cosmic::Application for AppModel {
 
         // Windows 版结构：左侧主区（来源标签 + 搜索 + 筛选/网格）+ 右侧 320px 详情栏，
         // 底部一条横跨全宽的操作条（左状态、右确认/取消）。设置页没有详情栏。
-        let detail_visible = self.show_panel && page != Page::Settings;
+        let detail_visible =
+            self.show_panel && !matches!(page, Page::Settings | Page::Downloads);
         let left_w = crate::ui::left_width(self.content_w(), detail_visible);
         let left: Element<_> = match page {
             Page::Wallpapers => self.view_wallpapers(left_w),
-            Page::Discover => self.view_discover(left_w),
             Page::Workshop => self.view_workshop(left_w),
+            Page::Downloads => self.view_downloads(),
             Page::Settings => self.view_settings(),
         };
 
@@ -2155,7 +2240,7 @@ impl cosmic::Application for AppModel {
             // ── 设置（行为页）──────────────────────────────────────────────
             // 注：`ReloadSettings` / `SaveSettings`（旧 daemon 的全局设置读写）已随 daemon 移除。
 
-            // ── 发现页（创意工坊，零登录）──────────────────────────────────
+            // ── 工坊页（创意工坊，零登录）──────────────────────────────────
             Message::DiscoverRunSearch => {
                 self.discover_loading = true;
                 self.discover_error = None;
@@ -2168,21 +2253,12 @@ impl cosmic::Application for AppModel {
                 let _ = upd_max_us_take();
                 let query = self.discover_query.clone();
                 let page = self.discover_page;
-                // **排序口径按当前页算**：发现页恒为 `trend`（热度推荐），工坊页是用户选的
-                // 那一档。抽在 `BrowseSurface::sort_key` 里 ⇒ 单测能钉住"发现页一定是 trend"。
-                let surface = self.browse_surface();
-                let sort = surface.sort_key(self.discover_sort);
-                // 筛选是**多选**的：搜索线程里要按组合各发一次 browse（组内 OR、组间 AND），
-                // 所以把 Filter 整个搬进阻塞任务（它是 Clone 的纯数据）。
-                //
-                // ⚠ **发现页（热度推荐）不带工坊页挑的筛选**：否则用户在工坊页勾的东西会
-                // 悄悄改变热度榜的内容。热度页用 `Filter::default()`（= WE 默认：排除
-                // Application / R-18 / 未指定），这既是基准口径，也不会把成人内容摊到首页。
-                let filter = if surface.shows_filter() {
-                    self.discover_filter.clone()
-                } else {
-                    workshop::Filter::default()
-                };
+                // 浏览页现在只有创意工坊：排序用用户选的那一档，筛选用保存的工坊筛选。
+                let sort = workshop::SORTS[self.discover_sort % workshop::SORTS.len()].0;
+                // 代数 +1 ⇒ 重搜后迟到的旧结果会被丢弃。
+                self.discover_generation = self.discover_generation.wrapping_add(1);
+                let generation = self.discover_generation;
+                let filter = self.discover_filter.clone();
                 return Task::perform(
                     async move {
                         // HTTP 是阻塞式，放到线程池，别卡住 UI
@@ -2194,12 +2270,16 @@ impl cosmic::Application for AppModel {
                         .await
                         .unwrap_or_else(|e| Err(format!("搜索任务失败: {e}")))
                     },
-                    |result| Message::DiscoverResult(Box::new(result)),
+                    move |result| Message::DiscoverResult(generation, Box::new(result)),
                 )
                 .map(cosmic::Action::App);
             }
 
-            Message::DiscoverResult(result) => {
+            Message::DiscoverResult(generation, result) => {
+                // 切页/重搜后迟到的旧结果不能覆盖当前页（也不能清掉新搜索的 loading）。
+                if generation != self.discover_generation {
+                    return Task::none();
+                }
                 self.discover_loading = false;
                 match *result {
                     Ok(found) => {
@@ -2235,7 +2315,7 @@ impl cosmic::Application for AppModel {
                         self.discover_dedup = dup_ids.len();
                         if !dup_ids.is_empty() {
                             eprintln!(
-                                "[discover] 上屏前按 id 折叠重复 {} 条：{}",
+                                "[工坊] 上屏前按 id 折叠重复 {} 条：{}",
                                 dup_ids.len(),
                                 dup_ids.join(", ")
                             );
@@ -2248,7 +2328,7 @@ impl cosmic::Application for AppModel {
                                 .map(|t| t.elapsed().as_millis())
                                 .unwrap_or(0);
                             eprintln!(
-                                "[discover] 条目上屏 {ms}ms（{} 条，缩略图后台补；页面链接 {} 次 → 唯一 id {}；同 id 折叠 {}）",
+                                "[工坊] 条目上屏 {ms}ms（{} 条，缩略图后台补；页面链接 {} 次 → 唯一 id {}；同 id 折叠 {}）",
                                 self.discover_items.len(),
                                 self.discover_links,
                                 self.discover_items.len(),
@@ -2291,7 +2371,7 @@ impl cosmic::Application for AppModel {
                             .discover_t0
                             .map(|t| t.elapsed().as_millis())
                             .unwrap_or(0);
-                        eprintln!("[发现] 搜索失败（{ms}ms 后放弃）：{err}");
+                        eprintln!("[工坊] 搜索失败（{ms}ms 后放弃）：{err}");
                         self.discover_items = Vec::new();
                         self.discover_links = 0;
                         self.discover_dedup = 0;
@@ -2305,7 +2385,10 @@ impl cosmic::Application for AppModel {
 
             Message::DiscoverThumb(id, bytes) => {
                 // 只收当前这一页的：翻页/重搜后迟到的旧图丢掉（不串页、不涨内存）
-                if self.discover_items.iter().any(|i| i.id == id) {
+                if self.discover_items.iter().any(|i| i.id == id)
+                    && let Some((w, h)) = dims_of_bytes(&bytes)
+                    && image_dims_ok(w, h)
+                {
                     // 原始字节留一份：按卡片尺寸做 CPU 预缩放要用（Handle::Bytes 拿不回字节）
                     self.discover_thumb_raw.insert(id.clone(), bytes.clone());
                     self.discover_thumbs
@@ -2328,7 +2411,7 @@ impl cosmic::Application for AppModel {
                         .filter(|i| self.discover_thumbs.contains_key(&i.id))
                         .count();
                     eprintln!(
-                        "[discover] 缩略图就绪 {ms}ms（自搜索开始，{}/{} 张，条目有图 {}/{}）· UI 单次 update 最长 {}µs",
+                        "[工坊] 缩略图就绪 {ms}ms（自搜索开始，{}/{} 张，条目有图 {}/{}）· UI 单次 update 最长 {}µs",
                         self.discover_thumbs.len(),
                         self.discover_items.len(),
                         with_img,
@@ -2346,7 +2429,7 @@ impl cosmic::Application for AppModel {
             }
 
             // 翻页条：三个页共用一条消息，落点由**当前活动页**决定
-            // （已安装 = 本地切片；发现/工坊 = 重新发一次 browse `p=N`）
+            // （已安装 = 本地切片；创意工坊 = 重新发一次 browse `p=N`）
             Message::PageGo(page) => {
                 let page = page.max(1);
                 match self.nav.active_data::<Page>().copied() {
@@ -2355,7 +2438,7 @@ impl cosmic::Application for AppModel {
                         self.installed_page = clamp_page(page, total);
                         return Task::none();
                     }
-                    Some(Page::Discover) | Some(Page::Workshop) => {
+                    Some(Page::Workshop) => {
                         if page == self.discover_page {
                             return Task::none();
                         }
@@ -2509,15 +2592,26 @@ impl cosmic::Application for AppModel {
 
             // ── Steam 工坊下载（手机 App 扫码登录；不经过密码/终端）────────────
             Message::SteamDownload(id) => {
+                // 已经在下：不重复起任务。
+                if self.downloads.iter().any(|d| d.id == id) {
+                    self.steam_note = Some("这个壁纸已经在下载了".into());
+                    return Task::none();
+                }
+                // 正在扫码登录：排进登录后的队列（扫码期间可以连点多条）。
                 if self.steam_login.is_some() {
-                    self.steam_note = Some("正在等待扫码登录，完成后再点下载".into());
+                    if !self.pending_downloads.contains(&id) {
+                        self.pending_downloads.push(id);
+                    }
+                    self.steam_note = Some("已加入下载队列，扫码登录完成后自动开始".into());
                     return Task::none();
                 }
                 if !steam::has_token() {
                     // 没登录：把这条记为待下载，先走扫码；登录完成自动继续。
-                    self.pending_download = Some(id);
+                    if !self.pending_downloads.contains(&id) {
+                        self.pending_downloads.push(id.clone());
+                    }
                     if let Err(e) = self.steam_begin_login() {
-                        self.pending_download = None;
+                        self.pending_downloads.retain(|p| p != &id);
                         self.error = Some(e);
                     }
                     return Task::none();
@@ -2526,14 +2620,28 @@ impl cosmic::Application for AppModel {
                     self.error = Some(e);
                 }
             }
+            Message::SteamCancel(id) => {
+                if steam::cancel_download(&id) {
+                    if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                        d.phase = steam::Phase::Cancelling;
+                    }
+                    self.steam_note = Some("正在取消下载…".into());
+                } else {
+                    self.steam_note = Some("这个下载已经结束了".into());
+                }
+            }
             Message::SteamLogin => {
-                self.pending_download = None;
+                self.pending_downloads.clear();
                 if let Err(e) = self.steam_begin_login() {
                     self.error = Some(e);
                 }
             }
             Message::SteamLogout => {
-                self.pending_download = None;
+                self.pending_downloads.clear();
+                // 退出登录前先取消正在跑的任务：它们各自持有会话，继续下载没有意义。
+                for d in &self.downloads {
+                    steam::cancel_download(&d.id);
+                }
                 self.steam_login = None;
                 match steam::logout() {
                     Ok(()) => {
@@ -2562,29 +2670,26 @@ impl cosmic::Application for AppModel {
                     self.steam_login = None;
                     self.steam_note = Some(format!("Steam 登录成功：{account}"));
                     self.error = None;
-                    if let Some(id) = self.pending_download.take()
-                        && let Err(e) = self.steam_begin_download(id)
-                    {
-                        self.error = Some(e);
+                    let pending = std::mem::take(&mut self.pending_downloads);
+                    for id in pending {
+                        if let Err(e) = self.steam_begin_download(id) {
+                            self.error = Some(e);
+                        }
                     }
                 }
                 steam::Event::LoginFailed { error } => {
                     eprintln!("[steam] 扫码登录失败：{error}");
                     self.steam_login = None;
-                    self.pending_download = None;
+                    self.pending_downloads.clear();
                     self.error = Some(format!("Steam 扫码登录失败：{error}"));
                 }
                 steam::Event::Phase { id, phase } => {
-                    if let Some(d) = self.download.as_mut()
-                        && d.id == id
-                    {
+                    if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
                         d.phase = phase;
                     }
                 }
                 steam::Event::Progress { id, bytes, total } => {
-                    if let Some(d) = self.download.as_mut()
-                        && d.id == id
-                    {
+                    if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
                         d.bytes = bytes;
                         if total > 0 {
                             d.total = total;
@@ -2592,9 +2697,11 @@ impl cosmic::Application for AppModel {
                     }
                 }
                 steam::Event::Done { id, dir } => {
-                    if self.download.as_ref().is_some_and(|d| d.id == id) {
-                        self.download = None;
-                    }
+                    self.finish_download(
+                        &id,
+                        DownloadOutcome::Done,
+                        dir.display().to_string(),
+                    );
                     self.steam_note = Some(format!("已下载并导入：{}", dir.display()));
                     self.error = None;
                     // 和「刷新」走同一条扫描路径；目标目录已经在用户库根里。
@@ -2605,19 +2712,23 @@ impl cosmic::Application for AppModel {
                 }
                 steam::Event::Failed { id, error } => {
                     eprintln!("[steam] 下载 {id} 失败：{error}");
-                    if self.download.as_ref().is_some_and(|d| d.id == id) {
-                        self.download = None;
-                    }
+                    self.finish_download(&id, DownloadOutcome::Failed, error.clone());
                     self.error = Some(format!("下载 {id} 失败：{error}"));
+                }
+                steam::Event::Cancelled { id } => {
+                    eprintln!("[steam] 下载 {id} 已取消");
+                    self.finish_download(&id, DownloadOutcome::Cancelled, String::new());
+                    self.steam_note = Some(format!("已取消下载：{id}"));
                 }
             },
 
-            // ── 详情面板·作者宣传图（后台逐张下，和发现页缩略图同一种套路）──
+            // ── 详情面板·作者宣传图（后台逐张下，和工坊页缩略图同一种套路）──
             Message::PromoImage(id, i, bytes) => {
                 // 只收**当前选中**那条的：换条后迟到的旧图丢掉（不串图、不涨内存；
                 // 磁盘缓存还在，回头再看是瞬时的）
                 if self.selected.as_deref() == Some(id.as_str())
                     && let Some((w, h)) = dims_of_bytes(&bytes)
+                    && image_dims_ok(w, h)
                 {
                     self.promo_img.entry(id).or_default().insert(
                         i,
@@ -2643,9 +2754,9 @@ impl cosmic::Application for AppModel {
             Message::GoPage(page) => {
                 self.nav.activate_position(match page {
                     Page::Wallpapers => 0,
-                    Page::Discover => 1,
-                    Page::Settings => 2,
-                    Page::Workshop => 3,
+                    Page::Workshop => 1,
+                    Page::Downloads => 2,
+                    Page::Settings => 3,
                 });
                 if page == Page::Wallpapers {
                     self.refresh_wallpapers();
@@ -2656,8 +2767,8 @@ impl cosmic::Application for AppModel {
                 if page == Page::Settings {
                     self.audio_sinks_asked = native::request_async(native::cmd_audio_sinks());
                 }
-                // 进「发现」/「创意工坊」都自动拉一页（用户第一次点进去就有东西看）
-                if matches!(page, Page::Discover | Page::Workshop)
+                // 首次进入工坊页自动拉一页（列表已有结果就不重复打网络）。
+                if page == Page::Workshop
                     && self.discover_items.is_empty()
                     && !self.discover_loading
                 {
@@ -3000,8 +3111,8 @@ impl cosmic::Application for AppModel {
     fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<cosmic::Action<Self::Message>> {
         self.nav.activate(id);
         let title = self.update_title();
-        // 首次进入发现页时自动拉一页
-        if matches!(self.nav.active_data::<Page>(), Some(Page::Discover))
+        // 首次进入工坊页自动拉一页。
+        if matches!(self.nav.active_data::<Page>(), Some(Page::Workshop))
             && self.discover_items.is_empty()
             && !self.discover_loading
         {
@@ -3453,8 +3564,40 @@ impl AppModel {
         Ok(())
     }
 
+    /// 收尾一条下载：从进行中列表移除，并记进「下载」页的最近任务（最多 20 条）。
+    fn finish_download(&mut self, id: &str, outcome: DownloadOutcome, note: String) {
+        let (title, bytes, total) = self
+            .downloads
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| (d.title.clone(), d.bytes, d.total))
+            .or_else(|| {
+                self.discover_items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .map(|i| (i.title.clone(), 0, i.size_bytes))
+            })
+            .unwrap_or_else(|| (id.to_string(), 0, 0));
+        self.downloads.retain(|d| d.id != id);
+        self.download_history.insert(
+            0,
+            DownloadRecord {
+                id: id.to_string(),
+                title,
+                outcome,
+                bytes,
+                total,
+                note,
+            },
+        );
+        self.download_history.truncate(20);
+    }
+
     /// 已登录时开始下载；二维码/登录态检查在 `steam` 模块里也会再做一遍。
     fn steam_begin_download(&mut self, id: String) -> Result<(), String> {
+        if self.downloads.iter().any(|d| d.id == id) {
+            return Err("这个壁纸已经在下载了".into());
+        }
         let Some(item) = self.discover_items.iter().find(|i| i.id == id).cloned() else {
             return Err(format!("工坊列表里没有 {id}，先重新搜索一下"));
         };
@@ -3480,7 +3623,7 @@ impl AppModel {
         steam::start_download(id.clone(), target_root)?;
         self.error = None;
         self.steam_note = Some(format!("开始下载：{}", item.title));
-        self.download = Some(DownloadState {
+        self.downloads.push(DownloadState {
             id,
             title: item.title,
             phase: steam::Phase::Starting,
@@ -3851,7 +3994,13 @@ impl AppModel {
 
         let list = dir
             .as_deref()
-            .and_then(|d| std::fs::read_to_string(d.join("project.json")).ok().map(|js| (d, js)))
+            .and_then(|d| {
+                crate::io_limits::read_string_limited(
+                    &d.join("project.json"),
+                    crate::io_limits::PROJECT_JSON_MAX,
+                )
+                .map(|js| (d, js))
+            })
             .map(|(d, js)| promo::extract(&js, d))
             .unwrap_or_default();
 
@@ -3859,11 +4008,16 @@ impl AppModel {
         let mut need_fetch = false;
         for (i, p) in list.iter().enumerate() {
             let bytes_and_dims = match &p.local {
-                Some(path) => image::image_dimensions(path)
-                    .ok()
-                    .and_then(|(w, h)| std::fs::read(path).ok().map(|b| (b, w, h))),
+                Some(path) => crate::io_limits::read_limited(
+                    path,
+                    crate::io_limits::PROMO_IMAGE_MAX,
+                )
+                .and_then(|b| dims_of_bytes(&b).map(|(w, h)| (b, w, h)))
+                .filter(|(_, w, h)| image_dims_ok(*w, *h)),
                 None => match promo::cached(&p.src) {
-                    Some(b) => dims_of_bytes(&b).map(|(w, h)| (b, w, h)),
+                    Some(b) => dims_of_bytes(&b)
+                        .filter(|(w, h)| image_dims_ok(*w, *h))
+                        .map(|(w, h)| (b, w, h)),
                     None => {
                         need_fetch = true;
                         None
@@ -3911,7 +4065,7 @@ impl AppModel {
         self.wallpapers.iter().find(|w| w.id == id)
     }
 
-    /// 当前选中的是一条**还没下载到本地**的工坊条目时，拿它在发现页结果里的那一份
+    /// 当前选中的是一条**还没下载到本地**的工坊条目时，拿它在工坊页结果里的那一份
     /// （右侧面板据此显示工坊信息、扫码下载入口和工坊页链接，**不跳网页**）。
     fn selected_workshop(&self) -> Option<&workshop::Item> {
         let id = self.selected.as_deref()?;
@@ -4279,30 +4433,15 @@ impl AppModel {
     }
 
 
-    /// 发现页 = **热度推荐**：不显示筛选面板，排序固定 Steam `browsesort=trend`
-    /// （用户 2026-10-22：「发现页去掉筛选，做成热度推荐」）。
-    fn view_discover<'a>(&'a self, left_w: f32) -> Element<'a, Message> {
-        self.view_browse(BrowseSurface::Hot, left_w)
-    }
-
     /// 创意工坊页：关键词搜索 + 排序 + **左侧筛选栏** + 底部翻页。
     fn view_workshop<'a>(&'a self, left_w: f32) -> Element<'a, Message> {
-        self.view_browse(BrowseSurface::Workshop, left_w)
+        self.view_browse(left_w)
     }
 
-    /// 两页共用的浏览视图（Windows 版结构）：
-    /// 来源标签 → 搜索行 →［280px 筛选栏 + 网格］→ 居中翻页。
-    fn view_browse<'a>(
-        &'a self,
-        surface: BrowseSurface,
-        left_w: f32,
-    ) -> Element<'a, Message> {
+    /// 浏览视图（Windows 版结构）：来源标签 → 搜索行 →［280px 筛选栏 + 网格］→ 居中翻页。
+    fn view_browse<'a>(&'a self, left_w: f32) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
-        let page = if surface == BrowseSurface::Hot {
-            Page::Discover
-        } else {
-            Page::Workshop
-        };
+        let page = Page::Workshop;
         let paused = self.native.as_ref().is_some_and(|n| n.user_paused);
         let source = crate::ui::source_bar(page, paused);
 
@@ -4331,37 +4470,33 @@ impl AppModel {
             ))
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center);
-        let filter_open = surface.shows_filter() && self.filter_panel_open();
-        if surface.shows_filter() {
-            tools = tools.push(we_ui::icon_button(
-                if filter_open {
-                    "收起筛选"
-                } else {
-                    "筛选"
-                },
-                "view-list-symbolic",
-                if filter_open {
-                    we_ui::filled_class()
-                } else {
-                    we_ui::gray_class()
-                },
-                Message::DiscoverFilterToggle,
-            ));
-        }
+        let filter_open = self.filter_panel_open();
+        tools = tools.push(we_ui::icon_button(
+            if filter_open {
+                "收起筛选"
+            } else {
+                "筛选"
+            },
+            "view-list-symbolic",
+            if filter_open {
+                we_ui::filled_class()
+            } else {
+                we_ui::gray_class()
+            },
+            Message::DiscoverFilterToggle,
+        ));
         tools = tools.push(
             widget::container(cosmic::iced::widget::space::horizontal())
                 .width(Length::Fill)
                 .height(Length::Fixed(1.0)),
         );
-        if surface.sort_editable() {
-            let sort_label = workshop::SORTS[self.discover_sort % workshop::SORTS.len()].1;
-            tools = tools.push(we_ui::icon_button(
-                format!("排序: {sort_label}"),
-                "view-sort-ascending-symbolic",
-                we_ui::gray_class(),
-                Message::DiscoverSortCycle,
-            ));
-        }
+        let sort_label = workshop::SORTS[self.discover_sort % workshop::SORTS.len()].1;
+        tools = tools.push(we_ui::icon_button(
+            format!("排序: {sort_label}"),
+            "view-sort-ascending-symbolic",
+            we_ui::gray_class(),
+            Message::DiscoverSortCycle,
+        ));
         let tools = widget::container(tools)
             .width(Length::Fill)
             .padding([6.0, 0.0, 6.0, 0.0])
@@ -4383,8 +4518,8 @@ impl AppModel {
         let mut status = vec![format!("工坊结果 {} 条", self.discover_items.len())];
         status.push(format!(
             "排序 = {}（browsesort={}）",
-            surface.sort_label(self.discover_sort),
-            surface.sort_key(self.discover_sort)
+            workshop::SORTS[self.discover_sort % workshop::SORTS.len()].1,
+            workshop::SORTS[self.discover_sort % workshop::SORTS.len()].0
         ));
         if self.discover_links > self.discover_items.len() {
             status.push(format!(
@@ -4468,11 +4603,7 @@ impl AppModel {
         // 空列表 = 还没搜 / 这个筛选下没东西：给一句人话，但**翻页条照样画**
         if self.discover_items.is_empty() && !self.discover_loading {
             let hint = widget::container(we_ui::label(
-                if surface.shows_filter() {
-                    "点「搜索」拉取创意工坊的内容（可先不填关键词）。下载后的条目会自动出现在「已安装」页。"
-                } else {
-                    "点「搜索」拉取创意工坊的热度榜（可先不填关键词）。下载后的条目会自动出现在「已安装」页。"
-                },
+                "点「搜索」拉取创意工坊的内容（可先不填关键词）。下载后的条目会自动出现在「已安装」页。",
                 12.0,
                 we_ui::ink_dim(),
             ))
@@ -4543,15 +4674,6 @@ impl AppModel {
             .spacing(2.0)
             .height(Length::Fill)
             .into()
-    }
-
-    /// 当前活动页是哪个浏览面（只有「发现」「创意工坊」会发 browse 请求；其它页按工坊页算，
-    /// 反正那两页共用同一条搜索链）。
-    fn browse_surface(&self) -> BrowseSurface {
-        match self.nav.active_data::<Page>().copied() {
-            Some(Page::Discover) => BrowseSurface::Hot,
-            _ => BrowseSurface::Workshop,
-        }
     }
 
     /// 工坊浏览的总页数：Steam 在结果页里报了总条数（`discover_total`）时按
@@ -4881,7 +5003,7 @@ impl AppModel {
             .into()
     }
 
-    /// 工坊条目：16:9 格子（发现页用，和已安装页同一种格子）
+    /// 工坊条目：16:9 格子（工坊页用，和已安装页同一种格子）
     ///
     /// `downloaded` = 本地已有这条（标题带 ✓）。列表行不放下载/登录入口 ——
     /// 下载在详情面板里（手机 App 扫码，见 `wp::steam`）。
@@ -4915,6 +5037,8 @@ impl AppModel {
             self.card_h(),
             Message::SelectWorkshop(item.id.clone()),
         );
+        // 工坊页共用这一张卡：5 星 + 足够评分数 ⇒ 左上角奖杯（去详情页也能看到）。
+        card = card.trophy(item.is_well_received());
         if downloaded {
             card = card.status("已下载", Color::from_rgb(0.30, 0.72, 0.45));
         }
@@ -5316,7 +5440,7 @@ impl AppModel {
                     .into()
             }
             None => widget::container(we_ui::label(
-                "缩略图还没下到（发现页在后台逐张补；也可以点 [重试]）",
+                "缩略图还没下到（工坊页在后台逐张补；也可以点 [重试]）",
                 11.0,
                 we_ui::ink_dim(),
             ))
@@ -5328,16 +5452,23 @@ impl AppModel {
             .into(),
         };
 
-        let mut chips = widget::row::with_capacity(7).spacing(spacing.space_xxs);
-        chips = chips.push(we_ui::chip(if downloaded { "✓ 本地已有" } else { "未下载" }));
-        for t in item.tags.iter().take(4) {
-            chips = chips.push(we_ui::chip(t.clone()));
+        // 标签用 FlexRow 按可用宽度**自动换行**：以前固定 take(4) 塞一行，
+        // 标签一多就被面板右边缘裁掉；现在全部显示，放不下就换行并居中。
+        let mut chips: Vec<Element<'_, Message>> = Vec::with_capacity(8 + item.tags.len());
+        chips.push(we_ui::chip(if downloaded { "✓ 本地已有" } else { "未下载" }));
+        for t in &item.tags {
+            chips.push(we_ui::chip(t.clone()));
         }
-        chips = chips.push(we_ui::chip(format!(
+        chips.push(we_ui::chip(format!(
             "{:.1} MB",
             item.size_bytes as f64 / 1024.0 / 1024.0
         )));
-        chips = chips.push(we_ui::chip(format!("订阅 {}", item.subscriptions)));
+        chips.push(we_ui::chip(format!("订阅 {}", item.subscriptions)));
+        let chips = widget::flex_row(chips)
+            .spacing(4)
+            .align_items(Alignment::Start)
+            .justify_content(widget::JustifyContent::Center)
+            .width(Length::Fill);
 
         let mut col = widget::column::with_capacity(9)
             .spacing(spacing.space_s)
@@ -5369,8 +5500,8 @@ impl AppModel {
         // 下载：手机 App 扫码登录 Steam（不输入密码、不启动 Steam 客户端）。
         // `application` / `web` 类型连下载都不发起 —— 自研内核不支持，而且这类内容
         // 正是恶意样本的高发区。
-        let awaiting_here =
-            self.steam_login.is_some() && self.pending_download.as_deref() == Some(id.as_str());
+        let awaiting_here = self.steam_login.is_some()
+            && self.pending_downloads.iter().any(|p| p == &id);
         if awaiting_here {
             col = col.push(we_ui::label(
                 "用 Steam 手机 App 扫码，确认后自动开始下载",
@@ -5379,7 +5510,7 @@ impl AppModel {
             ));
             col = col.push(self.view_steam_qr());
         }
-        if let Some(d) = self.download.as_ref().filter(|d| d.id == id) {
+        if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
             let mut line = format!(
                 "{} · {} · {:.1} / {:.1} MB",
                 d.title,
@@ -5394,12 +5525,20 @@ impl AppModel {
             if let Some(pct) = d.percent() {
                 col = col.push(cosmic::iced::widget::progress_bar(0.0..=100.0, pct));
             }
-        } else if let Some(other) = &self.download {
-            col = col.push(we_ui::label(
-                format!("已有下载任务：{}（{}）", other.title, other.phase.label()),
-                11.0,
-                we_ui::ink_dim(),
-            ));
+            if d.phase == steam::Phase::Cancelling {
+                col = col.push(we_ui::label(
+                    "正在取消，下载目录会在后台清理…",
+                    11.0,
+                    we_ui::ink_dim(),
+                ));
+            } else {
+                col = col.push(we_ui::wide_button(
+                    "取消下载",
+                    "process-stop-symbolic",
+                    we_ui::gray_class(),
+                    Message::SteamCancel(id.clone()),
+                ));
+            }
         } else if awaiting_here {
             col = col.push(we_ui::label(
                 "等待手机确认…（二维码过期后重新点下载）",
@@ -5433,6 +5572,7 @@ impl AppModel {
         ));
 
         let mut sc = widget::scrollable(col)
+            .direction(panel_scroll_direction())
             .id(panel_scroll_id())
             .height(Length::Fill);
         if self.panel_bottom {
@@ -5442,7 +5582,7 @@ impl AppModel {
         widget::container(sc)
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding([0.0, 12.0])
+            .padding([0.0, 4.0, 0.0, 12.0])
             .into()
     }
 
@@ -5459,7 +5599,7 @@ impl AppModel {
         let spacing = cosmic::theme::spacing();
 
         let Some(entry) = self.selected_entry() else {
-            // 选中的可能是**还没下载到本地**的工坊条目（发现页点缩略图）⇒ 在本程序内给一节
+            // 选中的可能是**还没下载到本地**的工坊条目（工坊页点缩略图）⇒ 在本程序内给一节
             // 「工坊条目」面板（用户的原始要求：浏览不用跳网页）。本地有这条时才走下面的本地面板。
             if let Some(item) = self.selected_workshop() {
                 return self.view_workshop_detail(item);
@@ -5526,7 +5666,7 @@ impl AppModel {
 
         // 1) 预览区：Windows 版固定 260px 高，图按 contain 居中，不裁切、不放大。
         let preview: Element<_> = match &src_path {
-            Some(p) => widget::image::Image::new(widget::image::Handle::from_path(p))
+            Some(p) => widget::image::Image::new(bounded_image_handle(p))
                 .content_fit(cosmic::iced::ContentFit::Contain)
                 .width(Length::Fixed(disp_w))
                 .height(Length::Fixed(disp_h))
@@ -5711,22 +5851,14 @@ impl AppModel {
                 }
             }
         }
-        // 面板的滚动条是**叠在内容上**画的 ⇒ 行内容右侧留出 `SCROLL_PAD`，
-        // 不然滑块最右边那个数字会被滚动条压掉一半。
-        col = col.push(
-            widget::container(rows)
-                .width(Length::Fill)
-                .padding([0.0, we_ui::SCROLL_PAD, 0.0, 0.0]),
-        );
+        // 滚动条现在嵌进布局（`panel_scroll_direction` 的 `spacing`）⇒ 内容右侧
+        // 已经自动让出沟槽，这里不再重复留 `SCROLL_PAD`（否则滑块离滚动条过远）。
+        col = col.push(widget::container(rows).width(Length::Fill));
 
         // 8) 「您的预设」：保存 / 加载 / 应用到所有壁纸 / 分享 JSON / 重置
         //    （参考图 7-4 底部那五连：两个半宽 + 三个通栏，最后一个是红底）
         col = col.push(we_ui::section("您的预设"));
-        col = col.push(
-            widget::container(self.view_presets(&id, &props))
-                .width(Length::Fill)
-                .padding([0.0, we_ui::SCROLL_PAD, 0.0, 0.0]),
-        );
+        col = col.push(widget::container(self.view_presets(&id, &props)).width(Length::Fill));
 
         // 诊断开关（临时）：`WPHUB_NO_PANEL_SCROLL=1` ⇒ 面板不套 scrollable。
         // 用来分辨"点不动"是 scrollable 的命中测试造成的，还是别的原因。
@@ -5736,6 +5868,7 @@ impl AppModel {
             widget::container(col).height(Length::Fill).into()
         } else {
             let mut sc = widget::scrollable(col)
+                .direction(panel_scroll_direction())
                 .id(panel_scroll_id())
                 .height(Length::Fill);
             if self.panel_bottom {
@@ -5752,7 +5885,7 @@ impl AppModel {
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding([0.0, 12.0])
+        .padding([0.0, 4.0, 0.0, 12.0])
         .into()
     }
 
@@ -6325,8 +6458,14 @@ impl AppModel {
         if let Some(login) = &self.steam_login {
             bits.push(format!("Steam 扫码登录：{}", login.status));
         }
-        if let Some(d) = &self.download {
-            let mut s = format!("下载：{} · {}", d.title, d.phase.label());
+        if !self.downloads.is_empty() {
+            let n = self.downloads.len();
+            let d = &self.downloads[0];
+            let mut s = if n == 1 {
+                format!("下载：{} · {}", d.title, d.phase.label())
+            } else {
+                format!("下载 {n} 项（{} · {} 等）", d.title, d.phase.label())
+            };
             if let Some(pct) = d.percent() {
                 s.push_str(&format!(
                     " {pct:.0}%（{:.1}/{:.1} MB）",
@@ -6431,7 +6570,7 @@ fn color_value_text(i: usize, v: f32) -> String {
     }
 }
 
-/// 发现页阶段二：后台并发下这一页的缩略图，**每下到一张就发一条 `Message::DiscoverThumb`**。
+/// 工坊页阶段二：后台并发下这一页的缩略图，**每下到一张就发一条 `Message::DiscoverThumb`**。
 ///
 /// 为什么用流（`Task::stream`）而不是一次性 `Task::perform`：一次性的 `load_thumbs`
 /// 要等这一页全部下完才返回，界面那一下只能整批刷新（30 张全好之前一张都看不到）；
@@ -6482,7 +6621,7 @@ fn discover_thumb_stream(
 /// 宣传图的后台下载流：按顺序把还没缓存的远程图下回来，**每下到一张就发一条**
 /// `Message::PromoImage`，最后一条 `Message::PromoDone`。
 ///
-/// 与发现页缩略图流同一套路：下载在线程里跑，UI 线程一字节都不碰。
+/// 与工坊页缩略图流同一套路：下载在线程里跑，UI 线程一字节都不碰。
 /// 顺序下（实测最多 7 张、单张 ≤ 680 KB），一张失败只跳过这一张。
 fn promo_stream(
     id: String,
@@ -6540,7 +6679,7 @@ const ROW_GAP: f32 = 16.0;
 /// 截图量像素见 `artifacts/ui5-20261022/`。
 const PREVIEW_GAP: f32 = 16.0;
 
-/// **一页多少条**（发现/工坊/已安装三个页共用）：与 Steam browse 页的 `numperpage=30`
+/// **一页多少条**（创意工坊/已安装三个页共用）：与 Steam browse 页的 `numperpage=30`
 /// 对齐 —— 页码 → `p=N` 才是同一个口径（工坊页翻页就是直接发 `p=N`）。
 const PAGE_SIZE: usize = 30;
 
@@ -6632,7 +6771,21 @@ const GRID_SCROLL_GUTTER: f32 = 12.0;
 /// 会被裁掉 20 px（滚动区是纵向的，横向没有滚动条可救）。
 const GRID_SCROLL_RESERVE: f32 = 8.0 + GRID_SCROLL_GUTTER;
 
-/// 壁纸网格的滚动容器 —— **三个页共用这一个口子**（已安装页 + 发现/工坊共用的
+/// 右侧属性/工坊详情面板的滚动条沟槽：滚动条**嵌进布局**（不叠在内容上），
+/// 与属性控件之间留 10 px。配合面板容器右边距从 12 减到 4，滚动条整体更靠
+/// 窗口边缘，同时离滑块/参数更远。
+const PANEL_SCROLL_GUTTER: f32 = 10.0;
+
+fn panel_scroll_direction() -> cosmic::iced::widget::scrollable::Direction {
+    cosmic::iced::widget::scrollable::Direction::Vertical(
+        cosmic::iced::widget::scrollable::Scrollbar::new()
+            .width(8.0)
+            .scroller_width(8.0)
+            .spacing(PANEL_SCROLL_GUTTER),
+    )
+}
+
+/// 壁纸网格的滚动容器 —— **三个页共用这一个口子**（已安装页 + 创意工坊共用的
 /// `view_browse`），改这里就三页同时生效，别再各写一份。
 ///
 /// ★ 为什么要显式给 `Scrollbar`：cosmic 的 `widget::scrollable` 默认是
@@ -6768,46 +6921,6 @@ fn page_button(
         .into()
 }
 
-/// 两个浏览页的差别（收在一处，免得"发现页偷偷也出筛选"这种回退）。
-///
-/// 用户 2026-10-22：**发现页 = 热度推荐、不筛选**；**工坊页 = 搜索 + 筛选**。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum BrowseSurface {
-    /// 发现页：固定 `browsesort=trend`，无筛选面板
-    Hot,
-    /// 创意工坊页：可搜索、可改排序、有筛选面板
-    Workshop,
-}
-
-impl BrowseSurface {
-    /// 标题 + 副标题（"热度推荐"必须写在界面上 —— 用户就是因为看不到文字才以为标题错了）
-    /// 出不出筛选面板（只有工坊页出）
-    fn shows_filter(self) -> bool {
-        matches!(self, Self::Workshop)
-    }
-
-    /// 能不能改排序（发现页钉死热度 ⇒ 不出排序按钮）
-    fn sort_editable(self) -> bool {
-        matches!(self, Self::Workshop)
-    }
-
-    /// 这一页真正发出去的 `browsesort`：发现页**恒为** `trend`
-    fn sort_key(self, sort_idx: usize) -> &'static str {
-        match self {
-            Self::Hot => workshop::SORTS[0].0,
-            Self::Workshop => workshop::SORTS[sort_idx % workshop::SORTS.len()].0,
-        }
-    }
-
-    /// 上屏用的排序名（发现页写"热度推荐"，不暴露内部枚举名）
-    fn sort_label(self, sort_idx: usize) -> &'static str {
-        match self {
-            Self::Hot => "热度推荐",
-            Self::Workshop => workshop::SORTS[sort_idx % workshop::SORTS.len()].1,
-        }
-    }
-}
-
 /// 工坊筛选的**防抖判据**（纯函数，可单测）：这条定时消息该不该放行？
 ///
 /// 只有"消息带来的代数 == 当前代数"才放行。用户每点一下就把当前代数 +1，
@@ -6886,16 +6999,31 @@ fn thumb_cache_put(key: &str, w: u32, h: u32, handle: widget::image::Handle) {
     }
 }
 
-/// 从**文件路径**取一张按卡片尺寸缩好的缩略图（读不出文件 ⇒ 退回 `Handle::from_path`，
-/// 由 iced 自己解码；至少不会空一块）。
+/// 从**文件路径**取一张按卡片尺寸缩好的缩略图。
+/// 读盘和大小/尺寸校验都在这里：源文件太大或不是普通文件 ⇒ 占位图，
+/// 不再退回 `Handle::from_path`（那会让 iced 无上限地解码）。
 fn thumb_from_path(path: &str, w: u32, h: u32) -> widget::image::Handle {
     let key = format!("p:{path}");
     if let Some(hd) = thumb_cache_get(&key, w, h) {
         return hd;
     }
-    match std::fs::read(path) {
-        Ok(bytes) => thumb_from_bytes(&key, &bytes, w, h),
-        Err(_) => widget::image::Handle::from_path(path),
+    match crate::io_limits::read_limited(Path::new(path), crate::io_limits::THUMB_FILE_MAX) {
+        Some(bytes) => thumb_from_bytes(&key, &bytes, w, h),
+        None => placeholder_image_handle(),
+    }
+}
+
+/// 详情页大图：只做大小/尺寸检查，再交给 iced 解码（保留 GIF 动画）。
+fn bounded_image_handle(path: &Path) -> widget::image::Handle {
+    let Ok(md) = std::fs::metadata(path) else {
+        return placeholder_image_handle();
+    };
+    if !md.is_file() || md.len() > crate::io_limits::THUMB_FILE_MAX {
+        return placeholder_image_handle();
+    }
+    match image::image_dimensions(path) {
+        Ok((w, h)) if image_dims_ok(w, h) => widget::image::Handle::from_path(path),
+        _ => placeholder_image_handle(),
     }
 }
 
@@ -6906,16 +7034,28 @@ fn thumb_from_path(path: &str, w: u32, h: u32) -> widget::image::Handle {
 /// 不是缩放算法的问题）。
 fn thumb_from_bytes(key: &str, bytes: &[u8], w: u32, h: u32) -> widget::image::Handle {
     if w == 0 || h == 0 {
-        return widget::image::Handle::from_bytes(bytes.to_vec());
+        return if dims_of_bytes(bytes).is_some_and(|(sw, sh)| image_dims_ok(sw, sh)) {
+            widget::image::Handle::from_bytes(bytes.to_vec())
+        } else {
+            placeholder_image_handle()
+        };
     }
     if let Some(hd) = thumb_cache_get(key, w, h) {
         return hd;
     }
-    let Some(img) = image::load_from_memory(bytes).ok() else {
-        // 解不了（webp/坏文件…）⇒ 退回原字节，让 iced 自己试
-        return widget::image::Handle::from_bytes(bytes.to_vec());
+    let Some(img) = decode_image_limited(bytes) else {
+        // 解不了（坏文件/不支持的格式）⇒ 只有尺寸已知且安全才让 iced 再试；
+        // 否则给占位图，避免 iced 在无上限路径上重新解码。
+        return if dims_of_bytes(bytes).is_some_and(|(sw, sh)| image_dims_ok(sw, sh)) {
+            widget::image::Handle::from_bytes(bytes.to_vec())
+        } else {
+            placeholder_image_handle()
+        };
     };
     let (sw, sh) = (img.width().max(1), img.height().max(1));
+    if !image_dims_ok(sw, sh) {
+        return placeholder_image_handle();
+    }
     // 居中裁剪到目标比例（与 Cover 一致）
     let target = w as f32 / h as f32;
     let src = sw as f32 / sh as f32;
@@ -6959,6 +7099,38 @@ fn dims_of_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
         .ok()?
         .into_dimensions()
         .ok()
+}
+
+/// 单张图片解码的安全上限（工坊作者可控）。64MP ≈ 256MB RGBA；真实壁纸预览
+/// 最大也就 8K 左右（33MP），这个上限不会误伤正常内容。
+const MAX_IMAGE_EDGE: u32 = 16_384;
+const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+const MAX_IMAGE_ALLOC: u64 = 512 * 1024 * 1024;
+
+fn image_dims_ok(w: u32, h: u32) -> bool {
+    w > 0
+        && h > 0
+        && w <= MAX_IMAGE_EDGE
+        && h <= MAX_IMAGE_EDGE
+        && (w as u64).saturating_mul(h as u64) <= MAX_IMAGE_PIXELS
+}
+
+/// 带 `image::Limits` 的解码入口：尺寸超限直接失败，不分配大缓冲。
+fn decode_image_limited(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_EDGE);
+    limits.max_image_height = Some(MAX_IMAGE_EDGE);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
+/// 1×1 透明占位图：解码失败/文件超限时用，保证界面有东西可画且不触发 iced 解码。
+fn placeholder_image_handle() -> widget::image::Handle {
+    widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 0])
 }
 
 /// 把一张 `w × h` 的图按比例塞进 `max_w × max_h`。
@@ -7586,10 +7758,12 @@ fn overrides_path() -> std::path::PathBuf {
 
 /// 读回逐壁纸属性覆盖表（读不到就是空的，不报错）。
 fn load_overrides() -> HashMap<String, HashMap<String, serde_json::Value>> {
-    std::fs::read_to_string(overrides_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::io_limits::read_string_limited(
+        &overrides_path(),
+        crate::io_limits::CONFIG_JSON_MAX,
+    )
+    .and_then(|s| serde_json::from_str(&s).ok())
+    .unwrap_or_default()
 }
 
 /// 落盘。失败只打一行 stderr —— 属性编辑不该因为写盘失败就崩界面。
@@ -7616,10 +7790,12 @@ fn presets_path() -> std::path::PathBuf {
 }
 
 fn load_presets() -> HashMap<String, HashMap<String, serde_json::Value>> {
-    std::fs::read_to_string(presets_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::io_limits::read_string_limited(
+        &presets_path(),
+        crate::io_limits::CONFIG_JSON_MAX,
+    )
+    .and_then(|s| serde_json::from_str(&s).ok())
+    .unwrap_or_default()
 }
 
 fn save_presets(map: &HashMap<String, HashMap<String, serde_json::Value>>) {
@@ -7816,6 +7992,139 @@ fn perf_msg_from_name(name: &str) -> Option<Message> {
 impl AppModel {
     /// 设置页：**能效**（发给内核的运行时参数）+ 应用级的事。
     /// 「画面」（缩放/色彩）在右侧详情面板里，属性在「属性」分组里。
+    /// 「下载」页：进行中的任务（进度 + 取消）和本次会话的最近任务。
+    ///
+    /// 放在独立页面而不是塞进设置卡：多个任务同时跑时设置页根本放不下，
+    /// 而且用户不该为了看一眼进度先翻到设置里。
+    fn view_downloads(&self) -> Element<'_, Message> {
+        let paused = self.native.as_ref().is_some_and(|n| n.user_paused);
+        let source = crate::ui::source_bar(Page::Downloads, paused);
+        let spacing = cosmic::theme::spacing();
+
+        let mut body = widget::column::with_capacity(8)
+            .spacing(spacing.space_s)
+            .width(Length::Fill);
+
+        body = body.push(we_ui::section("正在下载"));
+        if self.downloads.is_empty() {
+            body = body.push(we_ui::label(
+                "没有正在下载的任务。去「创意工坊」里点一条壁纸的「下载到壁纸库」。",
+                12.0,
+                we_ui::ink_dim(),
+            ));
+        } else {
+            for d in &self.downloads {
+                let mut row = widget::row::with_capacity(2)
+                    .spacing(8.0)
+                    .align_y(Alignment::Center);
+                row = row.push(
+                    widget::container(we_ui::label(d.title.clone(), 14.0, we_ui::ink_text()))
+                        .width(Length::Fill),
+                );
+                if d.phase == steam::Phase::Cancelling {
+                    row = row.push(we_ui::label("取消中…", 10.5, we_ui::ink_dim()));
+                } else {
+                    row = row.push(we_ui::icon_button(
+                        "取消",
+                        "process-stop-symbolic",
+                        we_ui::ghost_class(),
+                        Message::SteamCancel(d.id.clone()),
+                    ));
+                }
+                body = body.push(row);
+
+                let mut line = format!(
+                    "{} · {:.1} / {:.1} MB",
+                    d.phase.label(),
+                    d.bytes as f64 / (1024.0 * 1024.0),
+                    d.total as f64 / (1024.0 * 1024.0)
+                );
+                if let Some(pct) = d.percent() {
+                    line.push_str(&format!("（{pct:.0}%）"));
+                }
+                body = body.push(we_ui::label(line, 11.0, we_ui::ink_dim()));
+                if let Some(pct) = d.percent() {
+                    body = body.push(cosmic::iced::widget::progress_bar(0.0..=100.0, pct));
+                }
+            }
+        }
+
+        body = body.push(we_ui::section("最近任务"));
+        if self.download_history.is_empty() {
+            body = body.push(we_ui::label(
+                "本次会话还没有完成、失败或取消的下载。",
+                12.0,
+                we_ui::ink_dim(),
+            ));
+        } else {
+            for rec in &self.download_history {
+                let color = match rec.outcome {
+                    DownloadOutcome::Done => Color::from_rgb(0.30, 0.72, 0.45),
+                    DownloadOutcome::Failed => Color::from_rgb(0.85, 0.35, 0.35),
+                    DownloadOutcome::Cancelled => we_ui::ink_dim(),
+                };
+                let mut row = widget::row::with_capacity(3)
+                    .spacing(8.0)
+                    .align_y(Alignment::Center);
+                row = row.push(
+                    widget::container(we_ui::label(rec.title.clone(), 13.0, we_ui::ink_text()))
+                        .width(Length::Fill),
+                );
+                row = row.push(we_ui::label(rec.outcome.label(), 11.0, color));
+                match rec.outcome {
+                    DownloadOutcome::Done => {
+                        if self.wallpapers.iter().any(|w| w.id == rec.id) {
+                            row = row.push(we_ui::icon_button(
+                                "查看",
+                                "media-playback-start-symbolic",
+                                we_ui::gray_class(),
+                                Message::Select(rec.id.clone()),
+                            ));
+                        }
+                    }
+                    DownloadOutcome::Failed | DownloadOutcome::Cancelled => {
+                        row = row.push(we_ui::icon_button(
+                            "重试",
+                            "view-refresh-symbolic",
+                            we_ui::gray_class(),
+                            Message::SteamDownload(rec.id.clone()),
+                        ));
+                    }
+                }
+                body = body.push(row);
+                if rec.bytes > 0 || rec.total > 0 {
+                    body = body.push(we_ui::label(
+                        format!(
+                            "{:.1} / {:.1} MB",
+                            rec.bytes as f64 / (1024.0 * 1024.0),
+                            rec.total as f64 / (1024.0 * 1024.0)
+                        ),
+                        10.5,
+                        we_ui::ink_dim(),
+                    ));
+                }
+                if !rec.note.is_empty() {
+                    let note: String = rec.note.chars().take(200).collect();
+                    body = body.push(we_ui::label(note, 10.5, we_ui::ink_dim()));
+                }
+            }
+        }
+
+        let sc = widget::scrollable(
+            widget::container(body)
+                .width(Length::Fill)
+                .padding([10.0, 0.0, 0.0, 0.0]),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill);
+        widget::column::with_capacity(2)
+            .push(source)
+            .push(widget::container(sc).width(Length::Fill).height(Length::Fill))
+            .spacing(8.0)
+            .height(Length::Fill)
+            .into()
+    }
+
     fn view_settings(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let (scale, effects, sleep) = config::effective(&self.config);
@@ -8053,19 +8362,20 @@ impl AppModel {
             11.0,
             we_ui::ink_dim(),
         ));
-        if let Some(d) = &self.download {
-            let pct = d.percent().map(|p| format!("（{p:.0}%）")).unwrap_or_default();
-            dl = dl.push(we_ui::label(
-                format!(
-                    "{}：{} · {:.1} / {:.1} MB{}",
-                    d.title,
-                    d.phase.label(),
-                    d.bytes as f64 / (1024.0 * 1024.0),
-                    d.total as f64 / (1024.0 * 1024.0),
-                    pct
-                ),
-                11.0,
-                we_ui::ink_text(),
+        // 下载任务有独立页面：设置卡只留一个入口，别在这里重复画进度条。
+        if !self.downloads.is_empty() {
+            dl = dl.push(we_ui::icon_button(
+                format!("{} 个下载任务进行中 · 打开下载页", self.downloads.len()),
+                "cloud-download-symbolic",
+                we_ui::gray_class(),
+                Message::GoPage(Page::Downloads),
+            ));
+        } else if !self.download_history.is_empty() {
+            dl = dl.push(we_ui::icon_button(
+                "查看本次会话的下载记录",
+                "cloud-download-symbolic",
+                we_ui::gray_class(),
+                Message::GoPage(Page::Downloads),
             ));
         }
         if let Some(note) = &self.steam_note {
@@ -8465,7 +8775,7 @@ mod layout_tests {
         assert!(ROW_GAP >= 12.0, "行距 {ROW_GAP} 太小");
     }
 
-    /// 发现/工坊详情页的大图 = **面板内容区全宽**，1400 宽窗口下 ≥ 500 px，且高按 16:9。
+    /// 创意工坊详情页的大图 = **面板内容区全宽**，1400 宽窗口下 ≥ 500 px，且高按 16:9。
     /// （已安装壁纸的详情页不走这个函数，仍是 `PREVIEW_MAX_W` 那套，按用户要求不改。）
     #[test]
     fn workshop_detail_preview_is_280x260() {
@@ -8511,6 +8821,41 @@ mod layout_tests {
         let a = thumb_from_bytes("test:big", png.get_ref(), 220, 124);
         let b = thumb_from_bytes("test:big", png.get_ref(), 220, 124);
         assert_eq!(a, b, "同参数必须命中缓存");
+    }
+
+    /// 解码前的尺寸闸门：8K 放行，超过单边/总像素上限的拒绝。
+    #[test]
+    fn image_limits_reject_giant_dimensions() {
+        assert!(image_dims_ok(1920, 1080));
+        assert!(image_dims_ok(7680, 4320), "8K 预览要放行");
+        assert!(!image_dims_ok(0, 100));
+        assert!(!image_dims_ok(MAX_IMAGE_EDGE + 1, 10));
+        assert!(!image_dims_ok(10_000, 10_000), "100MP 超过总像素上限");
+        assert!(!image_dims_ok(16_384, 16_384), "单边到顶但总像素超限");
+    }
+
+    #[test]
+    fn decode_image_limited_accepts_small_png_and_rejects_bad_bytes() {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 4]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let out = decode_image_limited(png.get_ref()).expect("小图应能解码");
+        assert_eq!((out.width(), out.height()), (4, 4));
+        assert!(decode_image_limited(b"not an image").is_none());
+    }
+
+    /// 坏图/尺寸未知时 thumb_from_bytes 必须给 1×1 占位图，
+    /// 不能把原始字节再交给 iced 走无上限解码。
+    #[test]
+    fn broken_thumb_returns_placeholder_instead_of_raw_bytes() {
+        match thumb_from_bytes("test:bad", b"not an image", 100, 100) {
+            widget::image::Handle::Rgba { width, height, .. } => {
+                assert_eq!((width, height), (1, 1));
+            }
+            other => panic!("期望 1×1 占位图，得到 {other:?}"),
+        }
     }
 
     /// 场景音频滑杆默认 = **100%**，且**不再**去读系统 sink 的音量（那会把 PC 音量拖进来）。
@@ -8848,8 +9193,8 @@ mod color_slot_tests {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Page {
     Wallpapers,
-    Discover,
     Workshop,
+    Downloads,
     Settings,
 }
 
@@ -9640,7 +9985,7 @@ impl menu::action::MenuAction for MenuAction {
     }
 }
 
-// ── 2026-10-22 UI 五件事的单测（默认展开 / 发现页=热度 / 翻页条 / 间距）──────────
+// ── 2026-10-22 UI 五件事的单测（默认展开 / 翻页条 / 间距）──────────
 //
 // 这些都是**纯函数**判据（界面只负责把它们画出来），所以不需要开窗口就能断言；
 // 界面上量像素的证据另存 `artifacts/ui5-20261022/`（截图 + 量尺脚本）。
@@ -9708,23 +10053,6 @@ mod ui5_tests {
         assert_eq!(fold.len(), 2, "只留 panel/tags：{fold:?}");
         assert_eq!(fold.get("panel"), Some(&false));
         assert_eq!(fold.get("tags"), Some(&true));
-    }
-
-    /// ② **发现页 = 热度推荐**：`browsesort` 恒为 trend（不管用户在工作坊页选了什么），
-    /// 而且发现页**不出筛选面板**；工坊页相反。
-    #[test]
-    fn discover_surface_is_always_trend_and_has_no_filter() {
-        let hot = BrowseSurface::Hot;
-        let shop = BrowseSurface::Workshop;
-        for idx in 0..workshop::SORTS.len() {
-            assert_eq!(hot.sort_key(idx), "trend", "发现页必须钉死 trend（idx={idx}）");
-        }
-        assert_eq!(hot.sort_key(0), workshop::SORTS[0].0);
-        assert!(!hot.shows_filter(), "发现页不许有筛选面板");
-        assert!(!hot.sort_editable(), "发现页排序不可改");
-        assert!(shop.shows_filter(), "工坊页保留筛选面板");
-        assert!(shop.sort_editable(), "工坊页可改排序");
-        // 发现页的状态行会把 `browsesort=trend` 印在界面上（不是只写在测试里）
     }
 
     /// ③ **工坊页没有「来源」组**：组表里没有，词表也不再有 Official/Workshop/Local。
@@ -9797,7 +10125,7 @@ mod ui5_tests {
         let src = include_str!("app.rs");
         let code = src.split("mod ui5_tests {").next().unwrap_or("");
         let calls = code.matches("self.view_page_bar(").count();
-        assert_eq!(calls, 2, "已安装页 + 浏览页各一处调用（工坊/发现共用浏览页）");
+        assert_eq!(calls, 2, "已安装页 + 工坊浏览页各一处调用");
         assert!(
             !code.contains("page_txt"),
             "工具栏里那个「第 N 页 →」按钮必须已经删掉（翻页只在底部那一行）"

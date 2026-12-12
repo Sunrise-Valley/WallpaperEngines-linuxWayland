@@ -285,6 +285,13 @@ impl NumScript {
         init_value: f32,
         scriptproperties: Option<&serde_json::Value>,
     ) -> Result<Self, String> {
+        if script.len() > crate::text::MAX_SCRIPT_SOURCE {
+            return Err(format!(
+                "属性脚本源码超过 {} KB（{} 字节）",
+                crate::text::MAX_SCRIPT_SOURCE / 1024,
+                script.len()
+            ));
+        }
         // 带循环上限的上下文（作者脚本不可信；见 `text::limited_context`）。
         let mut ctx = crate::text::limited_context();
         // ① `createScriptProperties`（与文字脚本共用同一份实现）
@@ -487,6 +494,16 @@ export function init(value) {
         s.bands[0] = band0;
         s.level = band0 / BANDS as f32;
         s
+    }
+
+    #[test]
+    fn oversized_script_source_is_rejected() {
+        let big = "x".repeat(crate::text::MAX_SCRIPT_SOURCE + 1);
+        let err = match NumScript::new(&big, 0.0, None) {
+            Ok(_) => panic!("应当拒绝超大脚本源码"),
+            Err(e) => e,
+        };
+        assert!(err.contains("属性脚本源码超过"), "{err}");
     }
 
     #[test]

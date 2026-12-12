@@ -23,6 +23,7 @@ pub mod scene;
 pub mod tex;
 
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -106,13 +107,37 @@ pub struct Project {
     pub preview: String,
 }
 
+/// `project.json` 的读取上限。真实工程只有几 KB；损坏/恶意工程不能靠
+/// 一个超大文件把内核 OOM。
+const MAX_PROJECT_JSON_BYTES: u64 = 4 * 1024 * 1024;
+
+/// 读一个文件，最多 `max` 字节；只接受普通文件。
+fn read_text_limited(path: &Path, max: u64) -> Option<String> {
+    let md = std::fs::metadata(path).ok()?;
+    if !md.is_file() || md.len() > max {
+        return None;
+    }
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(md.len() as usize);
+    f.take(max.saturating_add(1)).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > max {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 impl Project {
     /// 读一个条目目录里的 `project.json`
     pub fn read_dir(dir: impl AsRef<Path>) -> Result<Project> {
         let dir = dir.as_ref().to_path_buf();
         let pj = dir.join("project.json");
-        let text = std::fs::read_to_string(&pj)
-            .map_err(|e| Error::Io(format!("读不了 {}: {e}", pj.display())))?;
+        let text = read_text_limited(&pj, MAX_PROJECT_JSON_BYTES).ok_or_else(|| {
+            Error::Io(format!(
+                "读不了 {}（不存在、不是普通文件或超过 {} MB）",
+                pj.display(),
+                MAX_PROJECT_JSON_BYTES / (1024 * 1024)
+            ))
+        })?;
         let doc: serde_json::Value =
             serde_json::from_str(&text).map_err(|e| Error::Json(e.to_string()))?;
         let get = |k: &str| doc.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -128,5 +153,56 @@ impl Project {
     /// 场景包路径（`file` 通常是 `scene.json`，包名固定 `scene.pkg`）
     pub fn scene_pkg(&self) -> PathBuf {
         self.dir.join("scene.pkg")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "we-scene-read-limit-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn project_json_is_size_limited() {
+        let d = tmpdir("small");
+        std::fs::write(
+            d.join("project.json"),
+            br#"{"type":"scene","file":"scene.pkg","title":"t"}"#,
+        )
+        .unwrap();
+        let p = Project::read_dir(&d).unwrap();
+        assert_eq!(p.kind, Kind::Scene);
+        assert_eq!(p.title, "t");
+
+        let big = tmpdir("big");
+        std::fs::write(
+            big.join("project.json"),
+            vec![b' '; MAX_PROJECT_JSON_BYTES as usize + 1],
+        )
+        .unwrap();
+        let err = Project::read_dir(&big).unwrap_err();
+        assert!(format!("{err}").contains("超过 4 MB"), "{err:?}");
+
+        std::fs::remove_dir_all(d).ok();
+        std::fs::remove_dir_all(big).ok();
+    }
+
+    #[test]
+    fn non_regular_files_are_not_read() {
+        assert!(read_text_limited(Path::new("/dev/zero"), 16).is_none());
+        let d = tmpdir("dir");
+        assert!(read_text_limited(&d, 16).is_none());
+        std::fs::remove_dir_all(d).ok();
     }
 }

@@ -34,6 +34,7 @@ pub mod propscript;
 pub mod fuse;
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use gl_ctx::Value;
@@ -3794,7 +3795,84 @@ pub(crate) fn safe_asset_rel(rel: &str) -> Option<&str> {
 /// `safe_asset_rel` + 读文件；越界/不存在都返回 `None`。
 pub(crate) fn safe_asset_read(assets: &std::path::Path, rel: &str) -> Option<Vec<u8>> {
     let rel = safe_asset_rel(rel)?;
-    std::fs::read(assets.join(rel)).ok()
+    read_file_limited(&assets.join(rel), MAX_ASSET_BYTES, "资源").ok()
+}
+
+/// 材质/贴图的相对路径：只允许 `materials/<安全相对路径>.<ext>`。
+fn material_rel(name: &str, ext: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    let rel = format!("materials/{name}.{ext}");
+    safe_asset_rel(&rel)?;
+    Some(rel)
+}
+
+/// `workshop/<id>/<sub>`：id 必须是十进制工坊 id，sub 必须是安全相对路径。
+fn cross_item_parts(name: &str) -> Option<(&str, &str)> {
+    let rest = name.strip_prefix("workshop/")?;
+    let (id, sub) = rest.split_once('/')?;
+    if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let sub = safe_asset_rel(sub)?;
+    if sub.is_empty() {
+        return None;
+    }
+    Some((id, sub))
+}
+
+/// `scene.pkg` 的读取上限。本机真实最大约 132MB；1GiB 留足余量，
+/// 同时避免损坏/恶意包一次性把内核内存吃光。
+const MAX_SCENE_PKG_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// 单个资源文件（模型/材质/贴图）的读取上限。真实素材远小于此；
+/// 在 TEX 解码之前也不能先把整个超大文件读进内存。
+const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
+/// `.tex-json` 旁注（精灵表/通道格式）只有几十字节，上限给足即可。
+const MAX_TEX_JSON_BYTES: u64 = 4 * 1024 * 1024;
+/// TEX 内嵌 PNG/JPEG 解码的尺寸/分配上限（64MP RGBA ≈ 256MB）。
+const MAX_TEX_IMAGE_EDGE: u32 = 16_384;
+const MAX_TEX_IMAGE_ALLOC: u64 = 320 * 1024 * 1024;
+
+/// 带 `image::Limits` 的贴图解码入口：TEX 里的 PNG/JPEG 也是作者可控的。
+fn decode_tex_image(data: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_TEX_IMAGE_EDGE);
+    limits.max_image_height = Some(MAX_TEX_IMAGE_EDGE);
+    limits.max_alloc = Some(MAX_TEX_IMAGE_ALLOC);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
+/// 读一个文件，最多 `max` 字节；只接受普通文件（设备文件/FIFO/目录一律拒绝）。
+fn read_file_limited(path: &Path, max: u64, what: &str) -> Result<Vec<u8>, String> {
+    let md = std::fs::metadata(path)
+        .map_err(|e| format!("读不了 {what} {}：{e}", path.display()))?;
+    if !md.is_file() || md.len() > max {
+        return Err(format!(
+            "{what} 超过 {} MB 或不是普通文件：{}",
+            max / (1024 * 1024),
+            path.display()
+        ));
+    }
+    let f = std::fs::File::open(path)
+        .map_err(|e| format!("打不开 {what} {}：{e}", path.display()))?;
+    let mut buf = Vec::with_capacity(md.len() as usize);
+    f.take(max.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读 {what} {} 失败：{e}", path.display()))?;
+    if buf.len() as u64 > max {
+        return Err(format!(
+            "{what} 超过 {} MB：{}",
+            max / (1024 * 1024),
+            path.display()
+        ));
+    }
+    Ok(buf)
 }
 
 pub struct SceneRenderer {
@@ -4376,7 +4454,11 @@ impl SceneRenderer {
         // 音频频谱（默认关）：`WE_AUDIO_SPECTRUM=1` 时起采集线程 / 读静态频谱。
         // 放在这里 = 内核与离线 CLI **同一入口**；没设环境变量时一行都不做。
         audio::autostart();
-        let pkg_bytes = std::fs::read(project.scene_pkg()).map_err(|e| e.to_string())?;
+        let pkg_bytes = read_file_limited(
+            &project.scene_pkg(),
+            MAX_SCENE_PKG_BYTES,
+            "scene.pkg",
+        )?;
         let pkg = we_scene::pkg::Pkg::parse(&pkg_bytes).map_err(|e| e.to_string())?;
         let scene_entry = pkg.scene_json_entry().ok_or("包里没有 scene.json")?;
         let scene_bytes = pkg.slice(&pkg_bytes, scene_entry).ok_or("scene.json 越界")?;
@@ -4637,6 +4719,16 @@ impl SceneRenderer {
         r.pass_count = r.passes.len();
         r.rt_count = r.rts.len();
         r.particle_count = r.particle_systems.len();
+        if std::env::var_os("WE_TEX_BUDGET_DEBUG").is_some() {
+            let (tb, tl, rb, rl) = r.gl.tex_budget_usage();
+            eprintln!(
+                "[预算] 贴图 {:.1}/{:.1} MiB，RT {:.1}/{:.1} MiB",
+                tb as f64 / (1024.0 * 1024.0),
+                tl as f64 / (1024.0 * 1024.0),
+                rb as f64 / (1024.0 * 1024.0),
+                rl as f64 / (1024.0 * 1024.0)
+            );
+        }
         // 离线验证钩子：`WE_FADE_TEST=<png 路径>:<alpha>` ⇒ 每帧按固定 alpha 把这张图叠在画面上。
         // 用途只有一个：**逐像素证明过渡覆盖层的几何/朝向**（α=1 时输出应逐字节等于那张图；
         // α=0 时必须与不带该变量的输出逐字节相同）。不设它 ⇒ 什么也不做、零开销。
@@ -4794,8 +4886,12 @@ impl SceneRenderer {
         let ipath = img_obj.image.as_deref()?;
         let read = |path: &str| -> Option<Vec<u8>> {
             pkg.get(pkg_bytes, path)
+                .filter(|b| b.len() as u64 <= MAX_ASSET_BYTES)
                 .map(|b| b.to_vec())
-                .or_else(|| std::fs::read(assets.join(path)).ok())
+                .or_else(|| {
+                    let rel = safe_asset_rel(path)?;
+                    read_file_limited(&assets.join(rel), MAX_ASSET_BYTES, "资源").ok()
+                })
         };
         // image 可能是模型 json（material → texture）或直接是 .tex。
         let tex_name = if let Some(rest) = ipath.strip_suffix(".tex") {
@@ -4809,9 +4905,7 @@ impl SceneRenderer {
             mat.passes.into_iter().next()?.textures.first().cloned()?
         };
         let tex_path = format!("materials/{tex_name}.tex");
-        let bytes = read(&tex_path).or_else(|| {
-            std::fs::read(assets.join("materials").join(format!("{tex_name}.tex"))).ok()
-        })?;
+        let bytes = read(&tex_path)?;
         let img = self.tex_to_rgba(&tex_name, &bytes)?;
         let (tw, th) = (img.width().max(1), img.height().max(1));
         let size = we_scene::scene::parse_vec2(&img_obj.size).unwrap_or([0.0, 0.0]);
@@ -6484,7 +6578,7 @@ void main() {
                                                     Some((p.width, p.height, p.rgba))
                                                 }
                                                 we_scene::tex::Decoded::Container(_, data) => {
-                                                    let img = image::load_from_memory(&data).ok()?;
+                                                    let img = decode_tex_image(&data)?;
                                                     Some((img.width(), img.height(), img.to_rgba8().into_raw()))
                                                 }
                                             }
@@ -9568,7 +9662,13 @@ void main() {
                 // 该特效用到的离屏目标（scale=4 ⇒ 四分之一分辨率）。**相对图层尺寸**（WE 的
                 // FBOProvider 就是按图层 FBO 的比例建），不是画布。
                 for f in &ef.fbos {
-                    let sc = if f.scale > 0.0 { f.scale } else { 1.0 };
+                    // scale=4 ⇒ 四分之一分辨率。作者数据不可信：NaN/∞/0/负数按 1，
+                    // 极小值夹到 1/16（否则 RT 尺寸 = 图层×16 倍，直接打爆显存）。
+                    let sc = if f.scale.is_finite() && f.scale > 0.0 {
+                        f.scale.clamp(1.0 / 16.0, 16.0)
+                    } else {
+                        1.0
+                    };
                     // 调试旋钮 `WE_QSSCALE`：把这些命名中间缓冲整体放大/缩小（判"降采样倍数对不对"）。
                     let qs: f32 = std::env::var("WE_QSSCALE")
                         .ok()
@@ -12727,11 +12827,12 @@ void main() {
     /// `width`/`height` 是**单帧**尺寸（leaves5 = 102.5×128）：网格要按它算，
     /// 不能用 `sqrt(frames)`（见 `build_particle_layer` 的 `WE_PARTICLE_SHEET_LAYOUT`）。
     fn sprite_sheet(assets: &Path, tex_name: &str) -> (u32, f32, f32, f32) {
-        let p = assets
-            .join("materials")
-            .join(format!("{tex_name}.tex-json"));
-        if let Ok(t) = std::fs::read_to_string(&p) {
-            if let Ok(v) = we_scene::json::from_slice::<serde_json::Value>(t.as_bytes()) {
+        let Some(rel) = material_rel(tex_name, "tex-json") else {
+            return (1, 0.0, 0.0, 0.0);
+        };
+        let p = assets.join(rel);
+        if let Ok(t) = read_file_limited(&p, MAX_TEX_JSON_BYTES, "tex-json") {
+            if let Ok(v) = we_scene::json::from_slice::<serde_json::Value>(&t) {
                 if let Some(s) = v
                     .get("spritesheetsequences")
                     .and_then(|s| s.as_array())
@@ -12763,11 +12864,12 @@ void main() {
     /// 不喂 ⇒ 转换被跳过 ⇒ alpha 恒为 1 ⇒ **硬边实心色块**（用户问的"红块"就是这个：
     /// `Light shafts 0` 850~1000 单位的大四边形 × additive × 不透明 = 整屏红带）。
     fn tex_format(assets: &Path, tex_name: &str) -> i32 {
-        let p = assets
-            .join("materials")
-            .join(format!("{tex_name}.tex-json"));
-        if let Ok(t) = std::fs::read_to_string(&p) {
-            if let Ok(v) = we_scene::json::from_slice::<serde_json::Value>(t.as_bytes()) {
+        let Some(rel) = material_rel(tex_name, "tex-json") else {
+            return 0;
+        };
+        let p = assets.join(rel);
+        if let Ok(t) = read_file_limited(&p, MAX_TEX_JSON_BYTES, "tex-json") {
+            if let Ok(v) = we_scene::json::from_slice::<serde_json::Value>(&t) {
                 if let Some(f) = v.get("format").and_then(|f| f.as_str()) {
                     return match f.to_ascii_lowercase().as_str() {
                         "rgba8888" => 0,
@@ -12883,7 +12985,7 @@ void main() {
                 Some(img)
             }
             Ok(we_scene::tex::Decoded::Container(_payload, data)) => {
-                let mut img = image::load_from_memory(&data).ok()?.to_rgba8();
+                let mut img = decode_tex_image(&data)?.to_rgba8();
                 // `WE_TEX_FLIP=1` 全部翻转；`WE_TEX_FLIP_EXCEPT=甲,乙` 让名字含甲/乙的跳过翻转
                 if std::env::var_os("WE_TEX_FLIP").is_some() {
                     let skip = std::env::var("WE_TEX_FLIP_EXCEPT").unwrap_or_default();
@@ -13034,36 +13136,43 @@ void main() {
                 return self.texs[i];
             }
             // assets 里的 .tex（内置粒子贴图大多是这种；解不开就往下走）
-            let tex_path = assets.join("materials").join(format!("{name}.tex"));
-            if let Ok(bytes) = std::fs::read(&tex_path) {
-                if let Some(rgba) = self.tex_to_rgba(name, &bytes) {
-                    let mut rgba = rgba;
-                    // 粒子 albedo = 材质的 `g_Texture0`：由 CPU **补位**按 WE
-                    // `ConvertTexture0Format` 改写通道语义（RG88/）。
-                    // ⚠ 只有 shader 这趟不做转换（`cpu_fmt`）才补 —— 见 `particle_tex0_format`。
-                    if let Some(f) = Self::apply_channel_fmt_from_tex(&bytes, &mut rgba, cpu_fmt) {
-                        if std::env::var("WE_DEBUG_PARTICLES").is_ok()
-                            || std::env::var("WE_DEBUG_TEX").is_ok()
+            if let Some(rel) = material_rel(name, "tex") {
+                let tex_path = assets.join(rel);
+                if let Ok(bytes) = read_file_limited(&tex_path, MAX_ASSET_BYTES, "粒子贴图") {
+                    if let Some(mut rgba) = self.tex_to_rgba(name, &bytes) {
+                        // 粒子 albedo = 材质的 `g_Texture0`：由 CPU **补位**按 WE
+                        // `ConvertTexture0Format` 改写通道语义（RG88/）。
+                        // ⚠ 只有 shader 这趟不做转换（`cpu_fmt`）才补 —— 见 `particle_tex0_format`。
+                        if let Some(f) = Self::apply_channel_fmt_from_tex(&bytes, &mut rgba, cpu_fmt)
                         {
+                            if std::env::var("WE_DEBUG_PARTICLES").is_ok()
+                                || std::env::var("WE_DEBUG_TEX").is_ok()
+                            {
+                                eprintln!(
+                                    "[粒子贴图] {name} 通道格式 {f} ⇒ CPU 侧按 WE ConvertTexture0Format 改写"
+                                );
+                            }
+                        }
+                        if std::env::var("WE_DEBUG_PARTICLES").is_ok() {
+                            let raw = rgba.as_raw();
+                            let n = (raw.len() / 4) as f32;
+                            let ma: f32 =
+                                raw.chunks_exact(4).map(|p| p[3] as f32).sum::<f32>() / n;
+                            let mr: f32 =
+                                raw.chunks_exact(4).map(|p| p[0] as f32).sum::<f32>() / n;
                             eprintln!(
-                                "[粒子贴图] {name} 通道格式 {f} ⇒ CPU 侧按 WE ConvertTexture0Format 改写"
+                                "[粒子贴图] {name} {}x{} 平均 alpha={ma:.1} 平均 r={mr:.1}",
+                                rgba.width(),
+                                rgba.height()
                             );
                         }
-                    }
-                    if std::env::var("WE_DEBUG_PARTICLES").is_ok() {
-                        let raw = rgba.as_raw();
-                        let n = (raw.len() / 4) as f32;
-                        let ma: f32 = raw.chunks_exact(4).map(|p| p[3] as f32).sum::<f32>() / n;
-                        let mr: f32 = raw.chunks_exact(4).map(|p| p[0] as f32).sum::<f32>() / n;
-                        eprintln!(
-                            "[粒子贴图] {name} {}x{} 平均 alpha={ma:.1} 平均 r={mr:.1}",
-                            rgba.width(),
-                            rgba.height()
-                        );
-                    }
-                    if let Ok(t) = self.gl.make_texture(rgba.as_raw(), rgba.width(), rgba.height()) {
-                        self.texs.push(t);
-                        return t;
+                        if let Ok(t) = self
+                            .gl
+                            .make_texture(rgba.as_raw(), rgba.width(), rgba.height())
+                        {
+                            self.texs.push(t);
+                            return t;
+                        }
                     }
                 }
             }
@@ -13163,7 +13272,7 @@ void main() {
     fn load_resource(&mut self, assets: &Path, name: &str, cpu_fmt: bool) -> Option<Src> {
         // 作者给的名字不可信：绝对路径 / `..` 越界直接当"没有这张贴图"（见 safe_asset_rel）。
         if let Some(bytes) = safe_asset_read(assets, &format!("materials/{name}.png")) {
-            if let Ok(img) = image::load_from_memory(&bytes) {
+            if let Some(img) = decode_tex_image(&bytes) {
                 let mut rgba = cap_texture(img.to_rgba8(), self.tex_cap, name);
                 // 链趟里的打包贴图按数据规则定 V 方向（见 `FxTexVFlip`；RT 槽不走这里）。
                 if self.fx_slot_flip {
@@ -13235,8 +13344,7 @@ void main() {
     /// 静默失败、那个对象整个消失。这里按 Steam 的标准工坊布局去那个作品里找：
     /// 先找它包内的 `materials/<rest>.tex`，再试散文件。
     fn cross_item_texture(&mut self, name: &str) -> Option<usize> {
-        let rest = name.strip_prefix("workshop/")?;
-        let (id, sub) = rest.split_once('/')?;
+        let (id, sub) = cross_item_parts(name)?;
         let home = std::env::var("HOME").ok()?;
         let dir = std::path::PathBuf::from(home)
             .join(".local/share/Steam/steamapps/workshop/content/431960")
@@ -13249,7 +13357,11 @@ void main() {
             }
         };
         // ① 对方包内
-        if let Ok(bytes) = std::fs::read(dir.join("scene.pkg")) {
+        if let Ok(bytes) = read_file_limited(
+            &dir.join("scene.pkg"),
+            MAX_SCENE_PKG_BYTES,
+            "跨件 scene.pkg",
+        ) {
             if let Ok(op) = we_scene::pkg::Pkg::parse(&bytes) {
                 let e = op
                     .find(&format!("materials/{sub}.tex"))
@@ -13276,7 +13388,7 @@ void main() {
             dir.join(sub),
             dir.join(format!("{sub}.tex")),
         ] {
-            if let Ok(b) = std::fs::read(&cand) {
+            if let Ok(b) = read_file_limited(&cand, MAX_ASSET_BYTES, "跨件素材") {
                 if let Some(mut rgba) = self.tex_to_rgba(sub, &b) {
                     maybe_flip(&mut rgba);
                     if let Ok(t) = self
@@ -13727,7 +13839,9 @@ void main() {
         } else {
             1.0
         };
-        let pts = (text::pointsize_to_px(obj.pointsize.unwrap_or(24.0))) * k * em_fit;
+        let pts = text::clamp_font_px(
+            (text::pointsize_to_px(obj.pointsize.unwrap_or(24.0))) * k * em_fit,
+        );
         // ── 白色填充底板（Windows 版行为，）──────────────────────────
         // 用户对 Windows 版的实测判据：「自定义文本是填充白色方块背景的 ⇒ 字体仅比白色边框
         // 小两个像素，上下左右」。⇒ 底板 = 字形墨迹 bbox **各边外扩 2 个最终屏幕像素**。
@@ -13809,7 +13923,7 @@ void main() {
             ascent_box: layout_scene,
             dy_canvas,
         };
-        let pts_legacy = obj.pointsize.unwrap_or(24.0) * k;
+        let pts_legacy = text::clamp_font_px(obj.pointsize.unwrap_or(24.0) * k);
         let (mut rgba, mut tw, mut th) = if legacy {
             text::rasterize_legacy(&font_data, &s, pts_legacy, w, h, pad, &halign, rgb)?
         } else {
@@ -18220,6 +18334,30 @@ fn mesh_bbox_norm(m: &mdl::PuppetMesh, size: [f32; 2], dy: f32, flip_y: bool) ->
 mod tests {
     use super::*;
 
+    /// `scene.pkg` 的读取闸门：普通文件按字节上限，设备文件/目录直接拒绝。
+    #[test]
+    fn scene_pkg_reader_is_size_limited() {
+        let d = std::env::temp_dir().join(format!(
+            "we-pkg-limit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("scene.pkg");
+        std::fs::write(&p, b"12345678").unwrap();
+        assert_eq!(read_file_limited(&p, 8, "scene.pkg").unwrap(), b"12345678");
+        assert!(read_file_limited(&p, 7, "scene.pkg").is_err());
+        assert!(read_file_limited(&d, 1024, "scene.pkg").is_err(), "目录要拒绝");
+        assert!(
+            read_file_limited(Path::new("/dev/zero"), 1024, "scene.pkg").is_err(),
+            "设备文件要拒绝"
+        );
+        std::fs::remove_dir_all(d).ok();
+    }
+
     // ════════════ ：负 scale 的镜像轴语义（`WE_NEG_SCALE`）════════════
     // 五个候选的**矩阵代数**必须逐条钉死 —— 它们之间的差别就是"哪个量被翻"：
     // signed/uv：世界矩阵原样（`S(sx<0)` ⇒ 绕自身中心镜像）
@@ -20098,6 +20236,38 @@ mod setprop_fast_tests {
         assert_eq!(safe_asset_rel("../../secret"), None);
         assert_eq!(safe_asset_rel("materials/../../secret"), None);
         assert_eq!(safe_asset_rel("C:\\Windows\\x"), Some("C:\\Windows\\x")); // Unix 上只是文件名
+    }
+
+    /// 粒子/材质贴图名只能落在 `assets/materials/` 内。
+    #[test]
+    fn material_paths_cannot_escape_assets() {
+        assert_eq!(
+            material_rel("particle/smoke/smoke2", "tex").as_deref(),
+            Some("materials/particle/smoke/smoke2.tex")
+        );
+        assert!(material_rel("../secret", "tex").is_none());
+        assert!(material_rel("a/../../secret", "tex").is_none());
+        assert!(material_rel("", "tex").is_none());
+        // 绝对路径会被 `materials/` 前缀中和，仍是 assets 内的相对路径。
+        assert_eq!(
+            material_rel("/etc/passwd", "tex").as_deref(),
+            Some("materials//etc/passwd.tex")
+        );
+    }
+
+    /// 跨工坊引用：id 必须是十进制 id，sub 必须是安全相对路径。
+    #[test]
+    fn cross_item_refs_require_numeric_id_and_safe_subpath() {
+        assert_eq!(
+            cross_item_parts("workshop/3661184966/footagecrate-birds/x"),
+            Some(("3661184966", "footagecrate-birds/x"))
+        );
+        assert!(cross_item_parts("workshop/../x/y").is_none());
+        assert!(cross_item_parts("workshop/123/../../etc/passwd").is_none());
+        assert!(cross_item_parts("workshop/123//etc/passwd").is_none());
+        assert!(cross_item_parts("workshop/abc/x").is_none());
+        assert!(cross_item_parts("workshop/123/").is_none());
+        assert!(cross_item_parts("other/123/x").is_none());
     }
 
     fn style<'a>(halign: &'a str, color: [f32; 3]) -> crate::text::TextStyle<'a> {

@@ -9,6 +9,7 @@
 //! 3. **补前导块**：WE 自己在 `.h` 里**只使用不定义** `mul`/`saturate`/`texSample2D`/`CAST3` ——
 //! 引擎在编译前注入这段兼容代码（换后端就换它）。这里我们自己写。
 
+use std::io::Read;
 use std::path::Path;
 
 #[derive(serde::Deserialize, Debug, Default)]
@@ -261,6 +262,53 @@ pub fn resolve_requires(src: &str) -> String {
     out
 }
 
+/// 单个 shader / include 文件的读取上限。真实 shader 只有几 KB；
+/// 设上限是为了拒绝设备文件（`/dev/zero`）、FIFO 和异常大文件。
+const MAX_SHADER_FILE_BYTES: usize = 4 * 1024 * 1024;
+/// 一次 include 展开的总输出上限（含所有递归 include 的文本）。
+const MAX_INCLUDE_EXPANDED_BYTES: usize = 16 * 1024 * 1024;
+/// 一次 include 展开最多处理多少个 include 指令。
+const MAX_INCLUDE_COUNT: usize = 512;
+
+struct IncludeBudget {
+    bytes_left: usize,
+    includes_left: usize,
+    exhausted: bool,
+}
+
+impl IncludeBudget {
+    fn new() -> Self {
+        Self {
+            bytes_left: MAX_INCLUDE_EXPANDED_BYTES,
+            includes_left: MAX_INCLUDE_COUNT,
+            exhausted: false,
+        }
+    }
+
+    fn take_bytes(&mut self, n: usize) -> bool {
+        if self.exhausted || n > self.bytes_left {
+            self.exhausted = true;
+            return false;
+        }
+        self.bytes_left -= n;
+        true
+    }
+
+    fn take_include(&mut self) -> bool {
+        if self.exhausted || self.includes_left == 0 {
+            self.exhausted = true;
+            return false;
+        }
+        self.includes_left -= 1;
+        true
+    }
+}
+
+/// include 名必须是安全的相对路径：绝对路径、`..`、NUL 一律拒绝。
+fn safe_include_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('\0') && crate::safe_asset_rel(name).is_some()
+}
+
 /// 把 `#include "x.h"` 递归展开（先查包里，再查 WE assets 的 shaders/）
 pub fn resolve_includes(
     src: &str,
@@ -269,27 +317,79 @@ pub fn resolve_includes(
     assets: &Path,
     depth: usize,
 ) -> String {
+    let mut budget = IncludeBudget::new();
+    resolve_includes_budgeted(src, pkg, pkg_bytes, assets, depth, &mut budget)
+}
+
+fn resolve_includes_budgeted(
+    src: &str,
+    pkg: &we_scene::pkg::Pkg,
+    pkg_bytes: &[u8],
+    assets: &Path,
+    depth: usize,
+    budget: &mut IncludeBudget,
+) -> String {
+    if budget.exhausted {
+        return "// ⚠ include 展开超限，已截断\n".to_string();
+    }
     if depth > 8 {
-        return src.to_string(); // 防相互包含
+        return "// ⚠ include 嵌套超过 8 层，已截断\n".to_string();
     }
     // WE 专有标记先换掉（include 进来的文本在递归里同样会走到这一步）
     let src = resolve_requires(src);
     let src = src.as_str();
-    let mut out = String::with_capacity(src.len());
+    let mut out = String::with_capacity(src.len().min(64 * 1024));
     for line in src.lines() {
+        if budget.exhausted {
+            out.push_str("// ⚠ include 展开超限，后续内容已截断\n");
+            break;
+        }
         let t = line.trim_start();
         if let Some(rest) = t.strip_prefix("#include") {
             let name = rest.trim().trim_matches('"').trim_matches('<').trim_matches('>');
-            let text = lookup(name, pkg, pkg_bytes, assets);
-            match text {
+            if !safe_include_name(name) {
+                let msg = format!("\n// ⚠ 拒绝不安全的 include 路径 {name:?}\n");
+                if !budget.take_bytes(msg.len()) {
+                    out.push_str("// ⚠ include 展开超限\n");
+                    break;
+                }
+                out.push_str(&msg);
+                continue;
+            }
+            if !budget.take_include() {
+                out.push_str("\n// ⚠ include 数量超限，后续内容已截断\n");
+                break;
+            }
+            match lookup(name, pkg, pkg_bytes, assets) {
                 Some(txt) => {
-                    out.push_str(&format!("\n// ── include {name} ──\n"));
-                    out.push_str(&resolve_includes(&txt, pkg, pkg_bytes, assets, depth + 1));
+                    let header = format!("\n// ── include {name} ──\n");
+                    if !budget.take_bytes(header.len()) {
+                        out.push_str("// ⚠ include 展开超限\n");
+                        break;
+                    }
+                    out.push_str(&header);
+                    let expanded =
+                        resolve_includes_budgeted(&txt, pkg, pkg_bytes, assets, depth + 1, budget);
+                    out.push_str(&expanded);
+                    if !budget.take_bytes(1) {
+                        break;
+                    }
                     out.push('\n');
                 }
-                None => out.push_str(&format!("\n// ⚠ 找不到 include {name}\n")),
+                None => {
+                    let msg = format!("\n// ⚠ 找不到 include {name}\n");
+                    if !budget.take_bytes(msg.len()) {
+                        out.push_str("// ⚠ include 展开超限\n");
+                        break;
+                    }
+                    out.push_str(&msg);
+                }
             }
         } else {
+            if !budget.take_bytes(line.len() + 1) {
+                out.push_str("// ⚠ include 展开超限，后续内容已截断\n");
+                break;
+            }
             out.push_str(line);
             out.push('\n');
         }
@@ -298,20 +398,43 @@ pub fn resolve_includes(
 }
 
 fn lookup(name: &str, pkg: &we_scene::pkg::Pkg, pkg_bytes: &[u8], assets: &Path) -> Option<String> {
+    // 包内路径和文件系统路径都先过安全相对路径检查：`Path::join` 遇到绝对路径
+    // 会丢掉 base，`..` 能一路走到 assets 外（`/dev/zero`、`/etc/passwd` 等）。
+    let name = crate::safe_asset_rel(name)?;
+    if name.is_empty() || name.contains('\0') {
+        return None;
+    }
     for cand in [format!("shaders/{name}"), name.to_string()] {
         if let Some(b) = pkg.get(pkg_bytes, &cand) {
-            return Some(String::from_utf8_lossy(b).to_string());
+            if b.len() <= MAX_SHADER_FILE_BYTES {
+                return Some(String::from_utf8_lossy(b).to_string());
+            }
         }
     }
-    for cand in [
-        assets.join("shaders").join(name),
-        assets.join(name),
-    ] {
-        if let Ok(t) = std::fs::read_to_string(&cand) {
+    for cand in [assets.join("shaders").join(name), assets.join(name)] {
+        if let Some(t) = read_shader_file(&cand) {
             return Some(t);
         }
     }
     None
+}
+
+/// 读文件形式的 include / shader：只接受普通文件，限制大小，避免 `/dev/zero`、
+/// FIFO 或超大文件把读取卡死/吃满内存。
+fn read_shader_file(path: &Path) -> Option<String> {
+    let md = std::fs::symlink_metadata(path).ok()?;
+    if !md.file_type().is_file() || md.len() > MAX_SHADER_FILE_BYTES as u64 {
+        return None;
+    }
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(md.len() as usize);
+    f.take(MAX_SHADER_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > MAX_SHADER_FILE_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 /// 读一个 shader 源（包内优先，否则 WE 内置），并展开 include
@@ -2182,6 +2305,143 @@ void main() { }
         let out = resolve_includes(src, &pkg, &[], assets, 0);
         assert!(out.contains("找不到 include"), "{out}");
         assert!(out.contains("void main()"), "{out}");
+    }
+
+    fn tmp_assets(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "we-shader-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn empty_pkg() -> we_scene::pkg::Pkg {
+        we_scene::pkg::Pkg {
+            magic: "PKGV0002".into(),
+            header_end: 0,
+            entries: vec![],
+        }
+    }
+
+    /// include 名是工坊作者可控的：绝对路径和 `..` 不能读到 assets 外。
+    #[test]
+    fn unsafe_include_paths_are_rejected() {
+        let root = tmp_assets("unsafe");
+        let assets = root.join("assets");
+        std::fs::create_dir_all(assets.join("shaders")).unwrap();
+        // assets 外的"秘密"文件：任何越界 include 都不该把它读进来
+        std::fs::write(root.join("secret.h"), "TOP_SECRET").unwrap();
+        let pkg = empty_pkg();
+        for bad in [
+            "#include \"../secret.h\"\nvoid main() {}",
+            "#include \"shaders/../../secret.h\"\nvoid main() {}",
+            "#include \"/etc/passwd\"\nvoid main() {}",
+        ] {
+            let out = resolve_includes(bad, &pkg, &[], &assets, 0);
+            assert!(out.contains("拒绝不安全的 include"), "{bad:?} => {out}");
+            assert!(!out.contains("TOP_SECRET"), "越界文件不能被读入：{out}");
+            assert!(out.contains("void main()"), "正文不能丢：{out}");
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// 正常 include 仍要工作；顶层 shader 名也不能带 `..`/绝对路径。
+    #[test]
+    fn lookup_only_reads_inside_assets() {
+        let root = tmp_assets("lookup");
+        let assets = root.join("assets");
+        std::fs::create_dir_all(assets.join("shaders")).unwrap();
+        std::fs::write(assets.join("shaders").join("ok.h"), "OK_BODY").unwrap();
+        std::fs::write(root.join("secret.h"), "TOP_SECRET").unwrap();
+        let pkg = empty_pkg();
+
+        assert_eq!(lookup("ok.h", &pkg, &[], &assets).as_deref(), Some("OK_BODY"));
+        assert!(lookup("../secret.h", &pkg, &[], &assets).is_none());
+        assert!(lookup("/etc/passwd", &pkg, &[], &assets).is_none());
+        assert!(
+            load_shader(&pkg, &[], &assets, "../../../etc/passwd", "frag").is_err(),
+            "顶层 shader 名也必须走同一道闸门"
+        );
+
+        let out = resolve_includes("#include \"ok.h\"\nvoid main() {}", &pkg, &[], &assets, 0);
+        assert!(out.contains("OK_BODY"), "{out}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `/dev/zero` 这类设备文件不能当 include 读（否则 read_to_string 永不返回）。
+    #[cfg(unix)]
+    #[test]
+    fn device_files_are_not_read_as_includes() {
+        let pkg = empty_pkg();
+        let assets = std::path::Path::new("/nonexistent-assets");
+        let out = resolve_includes("#include \"/dev/zero\"\n", &pkg, &[], assets, 0);
+        assert!(out.contains("拒绝不安全的 include"), "{out}");
+        assert!(
+            read_shader_file(std::path::Path::new("/dev/zero")).is_none(),
+            "即使名字安全，非普通文件也必须拒绝"
+        );
+    }
+
+    /// 超大文件按 metadata 直接拒绝，不读进内存。
+    #[test]
+    fn oversized_include_files_are_rejected() {
+        let root = tmp_assets("oversize");
+        let path = root.join("big.h");
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(MAX_SHADER_FILE_BYTES as u64 + 1).unwrap();
+        drop(f);
+        assert!(read_shader_file(&path).is_none());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// 展开总量有预算：重复 include 大文件不能把内存放大到无界。
+    #[test]
+    fn include_expansion_is_budgeted() {
+        let root = tmp_assets("budget");
+        let assets = root.join("assets");
+        std::fs::create_dir_all(assets.join("shaders")).unwrap();
+        std::fs::write(assets.join("shaders").join("big.h"), "x".repeat(256)).unwrap();
+        let pkg = empty_pkg();
+        let src = "#include \"big.h\"\n#include \"big.h\"\n#include \"big.h\"\nvoid main() {}";
+        let mut budget = IncludeBudget {
+            bytes_left: 300,
+            includes_left: 8,
+            exhausted: false,
+        };
+        let out = resolve_includes_budgeted(src, &pkg, &[], &assets, 0, &mut budget);
+        assert!(budget.exhausted, "预算应当被耗尽");
+        assert!(
+            out.len() <= 300 + 128,
+            "输出必须被预算截断，实得 {} 字节：{out}",
+            out.len()
+        );
+        assert!(out.contains("超限"), "{out}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// include 指令数量也有上限，防止用一个文件里几百条 include 拖死展开。
+    #[test]
+    fn include_count_is_bounded() {
+        let root = tmp_assets("count");
+        let assets = root.join("assets");
+        std::fs::create_dir_all(assets.join("shaders")).unwrap();
+        std::fs::write(assets.join("shaders").join("a.h"), "").unwrap();
+        let pkg = empty_pkg();
+        let src = "#include \"a.h\"\n#include \"a.h\"\n#include \"a.h\"\n#include \"a.h\"\n";
+        let mut budget = IncludeBudget {
+            bytes_left: 1_000_000,
+            includes_left: 2,
+            exhausted: false,
+        };
+        let out = resolve_includes_budgeted(src, &pkg, &[], &assets, 0, &mut budget);
+        assert!(budget.exhausted, "{out}");
+        assert!(out.contains("数量超限"), "{out}");
+        std::fs::remove_dir_all(root).ok();
     }
 
     /// `#require` 是 WE 专有标记：GL 原样吃会报 `Illegal non-directive after #`

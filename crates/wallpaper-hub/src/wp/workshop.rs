@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
-//! Wallpaper Engine 创意工坊「发现页」的后端：搜索 + 元数据 + 缩略图。
+//! Wallpaper Engine 创意工坊的后端：搜索 + 元数据 + 缩略图。
 //!
 //! **全程零登录**：
 //!   * 搜索/翻页 → 抓公开的 workshop browse 页面（拿 ID）
@@ -793,9 +793,36 @@ pub struct Item {
     pub size_bytes: u64,
     pub tags: Vec<String>,
     pub subscriptions: u64,
+    /// Steam 星级（1..5；-1 = 评分不足/没有评分）。来自 browse 页内嵌的 SSR 数据，
+    /// 不在详情接口里（`ISteamRemoteStorage/GetPublishedFileDetails` 不返回投票）。
+    pub star_rating: i32,
+    /// 评分总人数（同样来自 browse 页的 SSR 数据）。
+    pub total_votes: u64,
     /// 工坊物品说明（HTML 很重，界面暂不展示，先留着备查）
     #[allow(dead_code)]
     pub description: String,
+}
+
+/// 「广受好评」默认至少要有多少个评分：Steam 的 5 星（`star_rating == 5`）本身
+/// 是平均分档位，再加一个评分数下限，避免"两个人打 5 星"也戴奖杯。
+pub const PRAISE_MIN_VOTES: u64 = 200;
+
+/// 评分数下限（可用 `WPHUB_PRAISE_MIN_VOTES` 调，便于按页面密度微调）。
+fn praise_min_votes() -> u64 {
+    std::env::var("WPHUB_PRAISE_MIN_VOTES")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(PRAISE_MIN_VOTES)
+}
+
+impl Item {
+    /// 是否算「广受好评」：Steam 5 星 + 评分数达到下限。
+    ///
+    /// 星级来自 browse 页内嵌数据的 `star_rating`（-1 = 评分不足）；
+    /// 详情接口没有投票字段，所以只有列表页加载过的条目才有这个标记。
+    pub fn is_well_received(&self) -> bool {
+        self.star_rating >= 5 && self.total_votes >= praise_min_votes()
+    }
 }
 
 /// 一次加载的**计数与耗时**：界面可以直接显示「30 条里跳过了 2 条」，
@@ -897,13 +924,14 @@ pub fn search(
         ..Stats::default()
     };
 
-    let ids = ids_for(query, page, sort_key, filter, &mut stats)?;
+    let (ids, ratings) = ids_for(query, page, sort_key, filter, &mut stats)?;
     if ids.is_empty() {
         stats.total_ms = ms_since(t0);
         wtrace(&format!("total {}（搜索页没有解析到条目）", describe_stats(&stats)));
         return Ok(SearchResult::default());
     }
-    let items = finish_items(details_cached(&ids, &mut stats), &mut stats);
+    let mut items = finish_items(details_cached(&ids, &mut stats), &mut stats);
+    apply_ratings(&mut items, &ratings);
     let thumbs = thumbs_cached(&items, want_thumbs, &mut stats);
     stats.thumbs = thumbs.len();
     stats.total_ms = ms_since(t0);
@@ -918,7 +946,7 @@ pub fn search(
 /// 阶段一：**只要条目**（搜索页 + 详情），不碰缩略图 —— 冷启动约 4s、缓存命中时几十毫秒出内容。
 ///
 /// 配 [`load_thumbs`] / [`load_thumbs_streaming`] 用，才能做到"先出条目、再补图"。
-/// app.rs 的发现页/创意工坊页走的就是这条路（详见模块头）。
+/// app.rs 的创意工坊页走的就是这条路（详见模块头）。
 pub fn search_entries(
     query: &str,
     page: u32,
@@ -931,13 +959,14 @@ pub fn search_entries(
         concurrency: cfg::WS_THUMB_CONCURRENCY,
         ..Stats::default()
     };
-    let ids = ids_for(query, page, sort_key, filter, &mut stats)?;
-    let items = if ids.is_empty() {
+    let (ids, ratings) = ids_for(query, page, sort_key, filter, &mut stats)?;
+    let mut items = if ids.is_empty() {
         Vec::new()
     } else {
         // 上屏前**按 id 折叠**：同一 id 只留一条（判据/留谁见 `dedupe_by_id`）
         finish_items(details_cached(&ids, &mut stats), &mut stats)
     };
+    apply_ratings(&mut items, &ratings);
     stats.total_ms = ms_since(t0);
     Ok(SearchResult {
         items,
@@ -950,7 +979,7 @@ pub fn search_entries(
 /// 缺图/失败都只跳过并计数，返回的是"能拿到的那部分"。
 ///
 /// ⚠ 这是**一次性**接口：要等这一批全部下完才返回。要做"边下边显示"用
-/// [`load_thumbs_streaming`]（发现页用的就是它）。
+/// [`load_thumbs_streaming`]（工坊页用的就是它）。
 #[allow(dead_code)] // 一次性接口：渐进式路径（app.rs）用 load_thumbs_streaming，本函数保留给"就要一批全拿"的调用方
 pub fn load_thumbs(items: &[Item], want: usize, stats: &mut Stats) -> Vec<(String, Vec<u8>)> {
     thumbs_cached(items, want, stats)
@@ -959,7 +988,7 @@ pub fn load_thumbs(items: &[Item], want: usize, stats: &mut Stats) -> Vec<(Strin
 /// 阶段三（渐进式）：并发下载这批条目的缩略图，**每拿到一张就回调一次** `on_thumb(id, bytes)`。
 ///
 /// 与 [`load_thumbs`] 的区别：后者要等这一批**全部**下完才返回（界面那一下只能整批刷新），
-/// 本函数边下边回调 ⇒ 界面可以一张一张地补图（发现页用的就是它）。
+/// 本函数边下边回调 ⇒ 界面可以一张一张地补图（工坊页用的就是它）。
 /// 回调从工作线程调用、必须轻量且非阻塞；`want` 一般传 `items.len()`（全部都要）。
 /// **阻塞式**：调用方要放在后台线程里（app.rs 用 `Task::stream` + 一个后台线程包住它）。
 pub fn load_thumbs_streaming(
@@ -976,10 +1005,10 @@ pub fn load_thumbs_streaming(
 }
 
 /// 后台预热：把缩略图灌进磁盘缓存，**立刻返回**（下载在线程里跑）。
-/// 供"先出条目、稍后补图"用；也可在别的页面空闲时提前给发现页铺路。
+/// 供"先出条目、稍后补图"用；也可在别的页面空闲时提前给工坊页铺路。
 ///
 /// 与 [`load_thumbs_streaming`] 的分工：本函数只灌缓存、不回传结果（界面要等下一次读缓存
-/// 才知道）；发现页要"逐张上屏"用的是 [`load_thumbs_streaming`]。本入口留给
+/// 才知道）；工坊页要"逐张上屏"用的是 [`load_thumbs_streaming`]。本入口留给
 /// "别处空闲时提前铺路"（目前没有调用者）。
 #[allow(dead_code)]
 pub fn prefetch_thumbs(items: Vec<Item>, want: usize) {
@@ -1274,6 +1303,8 @@ static BROWSE_FETCHES: AtomicU64 = AtomicU64::new(0);
 /// 一页 browse 的解析结果（每个筛选组合一份）。
 struct BrowsePage {
     ids: Vec<String>,
+    /// id → (star_rating, total_votes)，从同一页内嵌数据解析；解析不到就是空表。
+    ratings: HashMap<String, (i32, u64)>,
     occurrences: usize,
     /// 页面上报的工坊总条数（`total_count`）；解析不到 = None
     total: Option<u64>,
@@ -1312,14 +1343,109 @@ fn fetch_browse_page(url: &str) -> Result<BrowsePage, String> {
     };
     let html = String::from_utf8_lossy(&body);
     let (ids, occurrences) = extract_ids_counted(&html);
+    let ratings = extract_ratings(&html);
     Ok(BrowsePage {
         ids,
+        ratings,
         occurrences,
         total: parse_total_count(&html),
         cached,
         stale,
         c,
     })
+}
+
+/// 从 browse 页抽 `id → (star_rating, total_votes)`。
+///
+/// 页面把条目对象嵌在 SSR 的 hydration JSON 里，引号常被转义成 `\"`；不整页反序列化
+/// （页面还有多层转义和别的 JSON），而是按 `publishedfileid` 的每个出现位置切一段，
+/// 只在**这一段**里找 `star_rating` / `total_votes`。解析不到就跳过 —— 页面结构变了
+/// 只会导致不显示「广受好评」奖杯，不影响搜索/详情。
+pub fn extract_ratings(html: &str) -> HashMap<String, (i32, u64)> {
+    const KEY: &str = "publishedfileid";
+    let mut out = HashMap::new();
+    let mut pos = 0;
+    while let Some(rel) = html[pos..].find(KEY) {
+        let at = pos + rel;
+        let after_key = at + KEY.len();
+        if let Some(id) = parse_published_id(&html[after_key..]) {
+            let next = html[after_key..]
+                .find(KEY)
+                .map(|r| after_key + r)
+                .unwrap_or(html.len());
+            let end = next.min(after_key + 12_000);
+            let seg = &html[at..end];
+            if let (Some(star), Some(votes)) =
+                (find_int_field(seg, "star_rating"), find_int_field(seg, "total_votes"))
+                && star >= 0
+            {
+                out.entry(id).or_insert((star as i32, votes.max(0) as u64));
+            }
+        }
+        pos = after_key;
+    }
+    out
+}
+
+/// `publishedfileid` 之后（允许 `\"` 转义）读十进制 id；前缀只能是引号/转义/空白。
+fn parse_published_id(after: &str) -> Option<String> {
+    let colon = after.find(':')?;
+    if colon > 8 {
+        return None;
+    }
+    let rest = &after[colon + 1..];
+    let start = rest.find(|c: char| c.is_ascii_digit())?;
+    let prefix = &rest[..start];
+    if prefix.len() > 8
+        || prefix
+            .chars()
+            .any(|c| !matches!(c, '\\' | '"' | ' ' | '\t' | '\r' | '\n'))
+    {
+        return None;
+    }
+    let digits: String = rest[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    (!digits.is_empty() && digits.len() <= 20).then_some(digits)
+}
+
+/// 在对象片段里找 `"key": 123`（允许引号和冒号被 `\` 转义）；只接受数字/负号。
+fn find_int_field(seg: &str, key: &str) -> Option<i64> {
+    let at = seg.find(key)?;
+    let after = &seg[at + key.len()..];
+    let colon = after.find(':')?;
+    if colon > 8 {
+        return None;
+    }
+    let rest = &after[colon + 1..];
+    let start = rest.find(|c: char| c.is_ascii_digit() || c == '-')?;
+    let prefix = &rest[..start];
+    if prefix
+        .chars()
+        .any(|c| !matches!(c, '\\' | '"' | ' ' | '\t' | '\r' | '\n'))
+    {
+        return None;
+    }
+    let mut n = String::new();
+    for (i, c) in rest[start..].char_indices() {
+        if c.is_ascii_digit() || (i == 0 && c == '-') {
+            n.push(c);
+        } else {
+            break;
+        }
+    }
+    n.parse().ok()
+}
+
+/// 把 browse 页解析出的星级/评分数合并进详情接口返回的条目。
+fn apply_ratings(items: &mut [Item], ratings: &HashMap<String, (i32, u64)>) {
+    for item in items {
+        if let Some((star, votes)) = ratings.get(&item.id) {
+            item.star_rating = *star;
+            item.total_votes = *votes;
+        }
+    }
 }
 
 /// 从 browse 页里读 `total_count`（工坊总条数）。
@@ -1349,7 +1475,7 @@ fn ids_for(
     sort_key: &str,
     filter: &Filter,
     stats: &mut Stats,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, HashMap<String, (i32, u64)>), String> {
     let t0 = Instant::now();
     let q = filter.query();
     let url = browse_url(query, page, sort_key, &q);
@@ -1378,7 +1504,7 @@ fn ids_for(
     ));
     // 真实 URL 打一行进日志（排查"筛选到底发了什么"不用猜；验收脚本也读这一行）
     wtrace(&format!("browse URL {url}"));
-    Ok(p.ids)
+    Ok((p.ids, p.ratings))
 }
 
 /// 从搜索页 HTML 里抽出工坊条目 ID（保持页面顺序、去重），回 `(唯一 id, 链接出现次数)`。
@@ -1632,6 +1758,9 @@ fn parse_entry(entry: &Value) -> Option<Item> {
             .get("subscriptions")
             .and_then(|x| x.as_u64())
             .unwrap_or(0),
+        // 详情接口没有投票字段；星级/评分数在 browse 页解析后由 `apply_ratings` 补上。
+        star_rating: -1,
+        total_votes: 0,
         description: s("description"),
     })
 }
@@ -1643,7 +1772,7 @@ fn thumbs_cached(items: &[Item], want: usize, stats: &mut Stats) -> Vec<(String,
 }
 
 /// 和 [`thumbs_cached`] 同一套并发/缓存/超时逻辑，额外支持**每拿到一张就回调一次**
-/// `on_thumb(id, bytes)`：发现页靠它做「先出条目、缩略图逐张补」的渐进式填充。
+/// `on_thumb(id, bytes)`：工坊页靠它做「先出条目、缩略图逐张补」的渐进式填充。
 ///
 /// 回调是从 `parallel_map` 的**工作线程**里调的（谁下完谁调），所以必须轻量、非阻塞
 /// ——典型的用法是往一个 channel 里 `send`，由 UI 侧把这条消息交给 update。
@@ -1774,7 +1903,14 @@ fn cache_read_at(root: &Path, kind: &str, key: &str, ttl_secs: u64) -> Option<Ve
     if !fresh(&path, ttl_secs) {
         return None;
     }
-    let bytes = std::fs::read(&path).ok()?;
+    // 缓存文件虽然由我们自己写，但可能被替换/损坏；按类型套用写入时的上限。
+    let max = match kind {
+        "thumbs" => cfg::WS_THUMB_MAX_BYTES,
+        "browse" => BROWSE_MAX_BYTES,
+        "details" => DETAILS_MAX_BYTES,
+        _ => 16 * 1024 * 1024,
+    };
+    let bytes = crate::io_limits::read_limited(&path, max)?;
     if bytes.is_empty() { None } else { Some(bytes) }
 }
 
@@ -2020,6 +2156,8 @@ mod tests {
             size_bytes: 1024,
             tags: vec!["Scene".into()],
             subscriptions: 1,
+            star_rating: -1,
+            total_votes: 0,
             description: "x".into(),
         }
     }
@@ -2090,6 +2228,8 @@ mod tests {
             size_bytes: 0,
             tags: Vec::new(),
             subscriptions: 0,
+            star_rating: -1,
+            total_votes: 0,
             description: String::new(),
         };
         let rich = item_of("42", "完整的一条");
@@ -2140,6 +2280,8 @@ mod tests {
             size_bytes: 0,
             tags: Vec::new(),
             subscriptions: 0,
+            star_rating: -1,
+            total_votes: 0,
             description: String::new(),
         };
         let before: Vec<Item> = vec![
@@ -3125,6 +3267,8 @@ mod tests {
                 size_bytes: 0,
                 tags: Vec::new(),
                 subscriptions: 0,
+                star_rating: -1,
+                total_votes: 0,
                 description: String::new(),
             })
             .collect();
@@ -3150,6 +3294,8 @@ mod tests {
             size_bytes: 0,
             tags: Vec::new(),
             subscriptions: 0,
+            star_rating: -1,
+            total_votes: 0,
             description: String::new(),
         };
         let items = vec![mk("s-1"), mk("s-2")];
@@ -3192,6 +3338,8 @@ mod tests {
                 size_bytes: 0,
                 tags: Vec::new(),
                 subscriptions: 0,
+                star_rating: -1,
+                total_votes: 0,
                 description: String::new(),
             })
             .chain((0..3u8).map(|i| Item {
@@ -3201,6 +3349,8 @@ mod tests {
                 size_bytes: 0,
                 tags: Vec::new(),
                 subscriptions: 0,
+                star_rating: -1,
+                total_votes: 0,
                 description: String::new(),
             }))
             .collect();
@@ -3330,5 +3480,36 @@ mod tests {
             "没超上限就不该删"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// browse 页里两种转义形式都要能读出 `(star_rating, total_votes)`；
+    /// `star_rating = -1`（评分不足）不进表。
+    #[test]
+    fn browse_ratings_parse_escaped_and_plain_json() {
+        let html = concat!(
+            r#"xx{\"publishedfileid\":\"111\",\"star_rating\":5,\"total_votes\":250}yy"#,
+            r#"{\"publishedfileid\":\"222\",\"star_rating\":-1,\"total_votes\":2}zz"#,
+            r#"{"publishedfileid":"333","star_rating":4,"total_votes":900}"#,
+        );
+        let m = extract_ratings(html);
+        assert_eq!(m.get("111"), Some(&(5, 250)));
+        assert!(!m.contains_key("222"), "评分不足不戴奖杯");
+        assert_eq!(m.get("333"), Some(&(4, 900)));
+    }
+
+    /// 「广受好评」= Steam 5 星 + 评分数达到下限（默认 200；这里用远离阈值
+    /// 的两组值，避免本机 WPHUB_PRAISE_MIN_VOTES 影响测试）。
+    #[test]
+    fn well_received_needs_five_stars_and_votes() {
+        let mk = |stars: i32, votes: u64| {
+            let mut it = item_of("x", "t");
+            it.star_rating = stars;
+            it.total_votes = votes;
+            it
+        };
+        assert!(mk(5, 100_000).is_well_received());
+        assert!(!mk(5, 0).is_well_received());
+        assert!(!mk(4, 100_000).is_well_received());
+        assert!(!mk(-1, 100_000).is_well_received());
     }
 }

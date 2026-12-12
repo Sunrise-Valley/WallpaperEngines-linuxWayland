@@ -10,7 +10,7 @@ use khronos_egl as egl;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 thread_local! {
     /// `update_layer_mesh` 的复用缓冲：每帧每网格层的顶点装配结果（`[x,y,z,u,v]` × N）。
@@ -298,6 +298,113 @@ fn commit_loop(slot: Arc<CommitSlot>, dpy: usize, surf: usize, ctx: usize) {
     }
 }
 
+/// 单场景贴图/RT 的默认总预算；可用 `WE_TEX_BUDGET_MB` / `WE_RT_BUDGET_MB` 覆盖。
+/// 实测：本机最重的 27 层场景在 4K 输出下贴图 ~265MB、RT ~499MB ⇒ 512MB 的 RT
+/// 预算会误伤 4K；默认给到 768/1024 MiB，仍然远低于"无上限"。
+const DEFAULT_TEX_BUDGET_MB: u64 = 768;
+const DEFAULT_RT_BUDGET_MB: u64 = 1024;
+/// 单张贴图/RT 的绝对上限（RGBA8 字节）。真实素材最大约 134MB（8192×4096）。
+const MAX_SINGLE_TEXTURE_BYTES: u64 = 256 * 1024 * 1024;
+/// 贴图/RT 单边上限（GL 的常见 MAX_TEXTURE_SIZE 也是 16384）。
+const MAX_TEXTURE_EDGE: u32 = 16_384;
+
+fn budget_limit_mb(var: &str, default_mb: u64) -> u64 {
+    std::env::var(var)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(default_mb)
+        .saturating_mul(1024 * 1024)
+}
+
+/// 本 `Gl`（= 本场景）的贴图/RT 总用量。纹理释放时同步扣回。
+struct TextureBudget {
+    tex_bytes: u64,
+    rt_bytes: u64,
+    tex_limit: u64,
+    rt_limit: u64,
+    /// 纹理 → (字节数, 是否 RT)
+    map: HashMap<glow::Texture, (u64, bool)>,
+}
+
+impl TextureBudget {
+    fn new() -> Self {
+        Self {
+            tex_bytes: 0,
+            rt_bytes: 0,
+            tex_limit: budget_limit_mb("WE_TEX_BUDGET_MB", DEFAULT_TEX_BUDGET_MB),
+            rt_limit: budget_limit_mb("WE_RT_BUDGET_MB", DEFAULT_RT_BUDGET_MB),
+            map: HashMap::new(),
+        }
+    }
+
+    /// 在创建 GL 对象**之前**检查尺寸/单张/总量；返回字节数。
+    fn precheck(&self, w: u32, h: u32, is_rt: bool) -> Result<u64, String> {
+        if w == 0 || h == 0 || w > MAX_TEXTURE_EDGE || h > MAX_TEXTURE_EDGE {
+            return Err(format!(
+                "{}尺寸不合法：{w}x{h}（单边上限 {MAX_TEXTURE_EDGE}）",
+                if is_rt { "RT " } else { "贴图" }
+            ));
+        }
+        let bytes = (w as u64)
+            .checked_mul(h as u64)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| format!("贴图尺寸溢出：{w}x{h}"))?;
+        if bytes > MAX_SINGLE_TEXTURE_BYTES {
+            return Err(format!(
+                "单张{} {w}x{h} = {} MiB，超过 {} MiB 上限",
+                if is_rt { " RT" } else { "贴图" },
+                bytes / (1024 * 1024),
+                MAX_SINGLE_TEXTURE_BYTES / (1024 * 1024)
+            ));
+        }
+        let limit = if is_rt { self.rt_limit } else { self.tex_limit };
+        let used = if is_rt { self.rt_bytes } else { self.tex_bytes };
+        if used.saturating_add(bytes) > limit {
+            return Err(format!(
+                "{}内存超预算：已用 {} MiB + 本次 {} MiB > {} MiB（可用 {} 调大）",
+                if is_rt { "RT " } else { "贴图" },
+                used / (1024 * 1024),
+                bytes / (1024 * 1024),
+                limit / (1024 * 1024),
+                if is_rt {
+                    "WE_RT_BUDGET_MB"
+                } else {
+                    "WE_TEX_BUDGET_MB"
+                }
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn account(
+        &mut self,
+        tex: glow::Texture,
+        w: u32,
+        h: u32,
+        is_rt: bool,
+    ) -> Result<(), String> {
+        let bytes = self.precheck(w, h, is_rt)?;
+        if is_rt {
+            self.rt_bytes += bytes;
+        } else {
+            self.tex_bytes += bytes;
+        }
+        self.map.insert(tex, (bytes, is_rt));
+        Ok(())
+    }
+
+    fn release(&mut self, tex: glow::Texture) {
+        if let Some((bytes, is_rt)) = self.map.remove(&tex) {
+            if is_rt {
+                self.rt_bytes = self.rt_bytes.saturating_sub(bytes);
+            } else {
+                self.tex_bytes = self.tex_bytes.saturating_sub(bytes);
+            }
+        }
+    }
+}
+
 pub struct Gl {
     pub gl: glow::Context,
     pub fbo: glow::Framebuffer,
@@ -331,6 +438,8 @@ pub struct Gl {
     /// 逐 pass GPU 计时查询池（`WE_PROFILE_PASSES`）。默认一个查询都不建、一次都不 begin
     /// ⇒ 对默认路径零影响（见 [`PassQ`]）。
     pt: std::sync::Mutex<PassQ>,
+    /// 本场景贴图/RT 总预算（防止恶意场景无限上传大贴图）。
+    tex_budget: Mutex<TextureBudget>,
 }
 
 /// 逐 pass 的 `GL_TIME_ELAPSED` 查询池。
@@ -477,6 +586,7 @@ impl Gl {
                 current_here: AtomicBool::new(true),
                 last_swap_ms: AtomicU64::new(0),
                 pt: std::sync::Mutex::new(PassQ::default()),
+                tex_budget: Mutex::new(TextureBudget::new()),
             })
         }
     }
@@ -1156,6 +1266,8 @@ impl Gl {
         flip: bool,
         repeat: bool,
     ) -> Result<(glow::Texture, u32, u32), String> {
+        // 先检查尺寸/预算，再翻行复制（否则一张超限大图会先复制一份才失败）。
+        self.precheck_texture(w, h, false)?;
         let flipped = if flip { flip_rows(rgba, w, h) } else { rgba.to_vec() };
         // 调试旋钮：把**真正上传的那份**（已翻行）落盘（`WE_DUMP_TEX=<目录>`）。
         // 与 `lib.rs::tex_to_rgba` 里"解码结果"的落盘区分开 —— 同一张 .tex 可能被**解码两次**
@@ -1212,6 +1324,10 @@ impl Gl {
             };
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, wrap);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, wrap);
+            if let Err(e) = self.track_texture(tex, w, h, false) {
+                gl.delete_texture(tex);
+                return Err(e);
+            }
             Ok((tex, w, h))
         }
     }
@@ -1219,6 +1335,41 @@ impl Gl {
     /// 1x1 白：贴图槽没有对应资源时的兜底（不绑会采样出黑，透明度掩膜就全废了）
     pub fn make_white_texture(&self) -> Result<(glow::Texture, u32, u32), String> {
         self.make_texture(&[255, 255, 255, 255], 1, 1)
+    }
+
+    /// 在创建 GL 对象前预检（越界/超预算直接失败，避免先分配再发现）。
+    fn precheck_texture(&self, w: u32, h: u32, is_rt: bool) -> Result<(), String> {
+        let budget = self.tex_budget.lock().unwrap_or_else(|e| e.into_inner());
+        budget.precheck(w, h, is_rt).map(|_| ())
+    }
+
+    /// 记账一张新贴图/RT；超预算返回错误（调用方负责删掉刚创建的 GL 对象）。
+    fn track_texture(
+        &self,
+        tex: glow::Texture,
+        w: u32,
+        h: u32,
+        is_rt: bool,
+    ) -> Result<(), String> {
+        let mut budget = self.tex_budget.lock().unwrap_or_else(|e| e.into_inner());
+        budget.account(tex, w, h, is_rt)
+    }
+
+    /// 主动释放一张贴图时同步扣回预算（`free_texture` 用）。
+    fn release_texture(&self, tex: glow::Texture) {
+        let mut budget = self.tex_budget.lock().unwrap_or_else(|e| e.into_inner());
+        budget.release(tex);
+    }
+
+    /// 当前场景的预算用量：`(贴图已用, 贴图上限, RT 已用, RT 上限)`，单位字节。
+    pub fn tex_budget_usage(&self) -> (u64, u64, u64, u64) {
+        let budget = self.tex_budget.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            budget.tex_bytes,
+            budget.tex_limit,
+            budget.rt_bytes,
+            budget.rt_limit,
+        )
     }
 
     /// **原地替换一张贴图的内容**（尺寸必须一致）。
@@ -1307,6 +1458,8 @@ impl Gl {
     }
 
     pub fn create_rt(&self, w: u32, h: u32) -> Result<Rt, String> {
+        // 效果 FBO 的 scale 来自作者数据，可能在换算后给出天文数字；先预检再建。
+        self.precheck_texture(w, h, true)?;
         unsafe {
             let gl = &self.gl;
             let tex = gl.create_texture().map_err(|e| e.to_string())?;
@@ -1340,6 +1493,11 @@ impl Gl {
                 return Err(format!("RT {w}x{h} FBO 不完整: 0x{st:x}"));
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            if let Err(e) = self.track_texture(tex, w, h, true) {
+                gl.delete_framebuffer(fbo);
+                gl.delete_texture(tex);
+                return Err(e);
+            }
             Ok(Rt { fbo, tex, w, h })
         }
     }
@@ -3522,11 +3680,13 @@ impl Gl {
             current_here: AtomicBool::new(true),
             last_swap_ms: AtomicU64::new(0),
             pt: std::sync::Mutex::new(PassQ::default()),
+            tex_budget: Mutex::new(TextureBudget::new()),
         })
     }
 
     /// 释放一张贴图（过渡结束后把旧帧的纹理还回去，不占显存）。纹理已删也安全。
     pub fn free_texture(&self, t: glow::Texture) {
+        self.release_texture(t);
         unsafe {
             self.gl.delete_texture(t);
         }
@@ -3909,6 +4069,50 @@ impl Drop for Gl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tex(n: u32) -> glow::Texture {
+        glow::NativeTexture(std::num::NonZeroU32::new(n).unwrap())
+    }
+
+    fn budget(tex_limit: u64, rt_limit: u64) -> TextureBudget {
+        TextureBudget {
+            tex_bytes: 0,
+            rt_bytes: 0,
+            tex_limit,
+            rt_limit,
+            map: HashMap::new(),
+        }
+    }
+
+    /// 贴图/RT 分开记账；超限拒绝；释放后额度回来。
+    #[test]
+    fn texture_budget_accounts_and_releases() {
+        let mut b = budget(100, 100);
+        b.account(tex(1), 5, 5, false).unwrap(); // 5×5×4 = 100，正好到顶
+        assert!(b.account(tex(2), 1, 1, false).is_err(), "贴图超限必须拒绝");
+        b.release(tex(1));
+        assert!(b.account(tex(2), 5, 5, false).is_ok(), "释放后额度应回来");
+
+        b.account(tex(3), 5, 5, true).unwrap();
+        assert!(b.account(tex(4), 1, 1, true).is_err(), "RT 超限必须拒绝");
+        b.release(tex(3));
+        assert!(b.account(tex(4), 5, 5, true).is_ok());
+    }
+
+    /// 单张贴图/RT 的绝对上限独立于总预算。
+    #[test]
+    fn texture_budget_rejects_single_oversized() {
+        let mut b = budget(u64::MAX / 2, u64::MAX / 2);
+        assert!(
+            b.account(tex(1), 16_384, 16_384, false).is_err(),
+            "1GiB 的 16K×16K 单张必须拒绝"
+        );
+        assert!(b.account(tex(2), 8192, 4096, false).is_ok(), "134MB 的 8K×4K 应放行");
+        assert!(
+            b.account(tex(3), 20_000, 10, false).is_err(),
+            "单边超过 16384 必须拒绝"
+        );
+    }
 
     /// the hand-off between the main loop and `we-commit` must be ordered:
     /// a `Requested` slot is picked up exactly once and the waiter sees `Finished`.

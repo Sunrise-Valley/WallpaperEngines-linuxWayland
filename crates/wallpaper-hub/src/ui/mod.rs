@@ -44,7 +44,7 @@ pub fn left_width(content_w: f32, detail: bool) -> f32 {
     (content_w - if detail { DETAIL_W } else { 0.0 }).max(240.0)
 }
 
-/// 一条来源标签（已安装 / 发现 / 创意工坊），高度与 Windows 版一致。
+/// 一条来源标签（已安装 / 创意工坊 / 下载），高度与 Windows 版一致。
 fn source_tab(
     page: Page,
     active: Page,
@@ -88,16 +88,16 @@ pub fn source_bar(active: Page, paused: bool) -> Element<'static, Message> {
             "applications-graphics-symbolic",
         ))
         .push(source_tab(
-            Page::Discover,
-            active,
-            "发现",
-            "system-search-symbolic",
-        ))
-        .push(source_tab(
             Page::Workshop,
             active,
             "创意工坊",
             "folder-download-symbolic",
+        ))
+        .push(source_tab(
+            Page::Downloads,
+            active,
+            "下载",
+            "cloud-download-symbolic",
         ))
         .width(Length::Fill);
     let controls = widget::row::with_capacity(4)
@@ -306,11 +306,25 @@ pub struct MediaCard {
     placeholder: String,
     title: String,
     status: Option<(String, Color)>,
+    /// 左上角的「广受好评」奖杯（PNG 资源，见 [`trophy_handle`]）。
+    trophy: bool,
     selected: bool,
     w: f32,
     h: f32,
     on_press: Message,
     on_double: Option<Message>,
+}
+
+/// 奖杯 PNG（64×64，Noto Color Emoji 的 🏆 渲染后裁切）——「广受好评」角标。
+/// `include_bytes!` 进二进制，运行时不依赖资源文件。
+fn trophy_handle() -> widget::image::Handle {
+    static H: std::sync::OnceLock<widget::image::Handle> = std::sync::OnceLock::new();
+    H.get_or_init(|| {
+        widget::image::Handle::from_bytes(
+            include_bytes!("../../resources/icons/trophy.png").to_vec(),
+        )
+    })
+    .clone()
 }
 
 impl MediaCard {
@@ -327,6 +341,7 @@ impl MediaCard {
             placeholder: placeholder.into(),
             title: title.into(),
             status: None,
+            trophy: false,
             selected: false,
             w,
             h,
@@ -338,6 +353,12 @@ impl MediaCard {
     /// 左上角状态条（播放中 / 已下载…）。
     pub fn status(mut self, text: impl Into<String>, color: Color) -> Self {
         self.status = Some((text.into(), color));
+        self
+    }
+
+    /// 左上角奖杯角标（「广受好评」）。和状态条并排显示，奖杯在最左边。
+    pub fn trophy(mut self, on: bool) -> Self {
+        self.trophy = on;
         self
     }
 
@@ -401,11 +422,36 @@ impl MediaCard {
             .width(Length::Fixed(self.w))
             .height(Length::Fixed(self.h));
 
-        if let Some((text, color)) = &self.status {
-            let pill = widget::container(we_ui::label(text.clone(), 9.0, we_ui::WHITE))
-                .padding([2.0, 5.0])
-                .style(we_ui::badge_style(Color { a: 0.9, ..*color }));
-            let layer = widget::container(pill)
+        if self.trophy || self.status.is_some() {
+            let mut badges = widget::row::with_capacity(2)
+                .spacing(4.0)
+                .align_y(Alignment::Center);
+            if self.trophy {
+                let icon = widget::image::Image::new(trophy_handle())
+                    .width(Length::Fixed(20.0))
+                    .height(Length::Fixed(20.0));
+                badges = badges.push(
+                    widget::container(icon)
+                        .padding(2.0)
+                        .style(|_t: &CTheme| ContStyle {
+                            background: Some(Background::Color(Color::from_rgba(
+                                0.0, 0.0, 0.0, 0.30,
+                            ))),
+                            border: Border {
+                                radius: 12.0.into(),
+                                ..Border::default()
+                            },
+                            ..ContStyle::default()
+                        }),
+                );
+            }
+            if let Some((text, color)) = &self.status {
+                let pill = widget::container(we_ui::label(text.clone(), 9.0, we_ui::WHITE))
+                    .padding([2.0, 5.0])
+                    .style(we_ui::badge_style(Color { a: 0.9, ..*color }));
+                badges = badges.push(pill);
+            }
+            let layer = widget::container(badges)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Alignment::Start)

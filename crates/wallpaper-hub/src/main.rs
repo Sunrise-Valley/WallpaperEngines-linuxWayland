@@ -4,6 +4,7 @@ mod app;
 mod color_wheel;
 mod config;
 mod i18n;
+mod io_limits;
 mod kernel;
 mod promo;
 mod wallpaper_prefs;

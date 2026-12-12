@@ -72,7 +72,10 @@ pub fn scan_dir(dir: &Path) -> Vec<proto::WallpaperEntry> {
 /// 工坊里真有半残条目（作者上传坏了、下载中断），它们仍应出现在列表里而不是凭空消失。
 pub fn entry_from_dir(dir: &Path) -> Option<proto::WallpaperEntry> {
     let id = dir.file_name()?.to_string_lossy().to_string();
-    let project = std::fs::read_to_string(dir.join("project.json")).ok();
+    let project = crate::io_limits::read_string_limited(
+        &dir.join("project.json"),
+        crate::io_limits::PROJECT_JSON_MAX,
+    );
     let proj: Option<serde_json::Value> = project
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok());

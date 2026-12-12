@@ -15,7 +15,7 @@
 - Optional workshop downloads: Steam Mobile App QR login, quarantine plus structural
   validation before import.
 
-**Version:** 1.1.0 · [CHANGELOG](CHANGELOG.md) ·
+**Version:** 1.1.1 · [CHANGELOG](CHANGELOG.md) ·
 [Releases](https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases) ·
 [Architecture](ARCHITECTURE.md) · [Building](docs/BUILDING.md)
 
@@ -40,12 +40,12 @@ Pick the package for your distribution (**not interchangeable**), from
 
 | System | Package | Dependencies |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.0_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.0_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.0_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 | `wallpaper-hub_1.1.1_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
+| Kubuntu 24.04 | `wallpaper-hub_1.1.1_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
+| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.1_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.0_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.1_amd64_debian13.deb
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```

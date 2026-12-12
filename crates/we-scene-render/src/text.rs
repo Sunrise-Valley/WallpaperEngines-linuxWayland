@@ -33,6 +33,10 @@ use std::path::{Path, PathBuf};
 ///
 /// 顺序：包内（场景写的路径 → `fonts/<名>` → 同基名，大小写不敏感）→ 文件系统/assets → 系统退路。
 /// `WE_TEXT_FONT=legacy` 跳过包内那一步（做 A/B）。
+/// 字体文件上限：真实字体 < 10MB；64MB 足够覆盖大型 OTF/TTC。
+/// 字体来自工坊包或 assets，不能让一个超大文件把内核 OOM。
+const MAX_FONT_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn resolve_font_bytes(
     pkg: &we_scene::pkg::Pkg,
     pkg_bytes: &[u8],
@@ -51,7 +55,7 @@ pub fn resolve_font_bytes(
         }
         for c in &cands {
             if let Some(d) = pkg.get(pkg_bytes, c) {
-                if !d.is_empty() {
+                if !d.is_empty() && d.len() as u64 <= MAX_FONT_FILE_BYTES {
                     return Some(d.to_vec());
                 }
             }
@@ -62,7 +66,7 @@ pub fn resolve_font_bytes(
                 let is_font = lower.ends_with(".ttf") || lower.ends_with(".otf");
                 if is_font && (lower == *b || lower.ends_with(&format!("/{b}"))) {
                     if let Some(d) = pkg.get(pkg_bytes, &e.name) {
-                        if !d.is_empty() {
+                        if !d.is_empty() && d.len() as u64 <= MAX_FONT_FILE_BYTES {
                             return Some(d.to_vec());
                         }
                     }
@@ -70,7 +74,8 @@ pub fn resolve_font_bytes(
             }
         }
     }
-    resolve_font(assets, name).and_then(|p| std::fs::read(p).ok())
+    resolve_font(assets, name)
+        .and_then(|p| crate::read_file_limited(&p, MAX_FONT_FILE_BYTES, "字体").ok())
 }
 
 /// 字体解析：返回字体文件路径。
@@ -250,16 +255,55 @@ pub fn clock_shim() -> Option<String> {
     Some(clock_shim_at(secs))
 }
 
+/// 作者脚本源码上限。真实时钟/音频脚本只有几 KB；防止用超大源码拖死解析。
+pub(crate) const MAX_SCRIPT_SOURCE: usize = 256 * 1024;
+/// 单次脚本输入/输出的文本上限（也用于最终显示的文字）。
+pub(crate) const MAX_TEXT_BYTES: usize = 64 * 1024;
+/// 脚本里的 ArrayBuffer 上限（Boa 默认 1.5GiB，太大）。
+const MAX_SCRIPT_BUFFER: u64 = 32 * 1024 * 1024;
+
+struct ScriptHooks;
+impl boa_engine::context::HostHooks for ScriptHooks {
+    fn max_buffer_size(&self, _context: &mut boa_engine::Context) -> u64 {
+        MAX_SCRIPT_BUFFER
+    }
+}
+static SCRIPT_HOOKS: ScriptHooks = ScriptHooks;
+
 /// 建一个**带资源上限**的 boa 上下文：作者脚本是不可信输入。
 ///
 /// boa 0.20 的默认 `loop_iteration_limit` 是 `u64::MAX`（无上限），而文本脚本在
 /// 建场景时**无条件执行** —— 一个 `while(true){}` 就能把内核主循环永久卡在场景构建里
-/// （看门狗 30 s 后退出重启，重启后又跑同一段脚本）。1000 万次迭代足够覆盖正常的
-/// 时钟/日期/音频响应脚本；死循环会变成 `Err`，渲染器退回初始文本。
+/// （看门狗 30 s 后退出重启，重启后又跑同一段脚本）。100 万次迭代远高于正常脚本，
+/// 死循环会变成 `Err`，渲染器退回初始文本。
+///
+/// 同时限制递归/VM 栈和 ArrayBuffer 分配；Boa 0.20 没有通用堆上限，
+/// 所以源码/输入/输出长度也在调用点设了硬上限。
 pub(crate) fn limited_context() -> boa_engine::Context {
-    let mut ctx = boa_engine::Context::default();
-    ctx.runtime_limits_mut().set_loop_iteration_limit(10_000_000);
+    let mut ctx = boa_engine::context::ContextBuilder::new()
+        .host_hooks(&SCRIPT_HOOKS)
+        .build()
+        .unwrap_or_else(|e| {
+            eprintln!("[脚本] 建受限上下文失败（退回默认限制）：{e}");
+            boa_engine::Context::default()
+        });
+    let limits = ctx.runtime_limits_mut();
+    limits.set_loop_iteration_limit(1_000_000);
+    limits.set_recursion_limit(128);
+    limits.set_stack_size_limit(1024);
     ctx
+}
+
+/// 按 UTF-8 字符边界截断到最多 `max` 字节。
+fn truncate_utf8(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 /// 跑 WE 的文本脚本，返回要显示的字符串。
@@ -269,6 +313,14 @@ pub(crate) fn limited_context() -> boa_engine::Context {
 pub fn eval_script(script: &str, initial: &str) -> Result<String, String> {
     use boa_engine::Source;
 
+    if script.len() > MAX_SCRIPT_SOURCE {
+        return Err(format!(
+            "脚本源码超过 {} KB（{} 字节）",
+            MAX_SCRIPT_SOURCE / 1024,
+            script.len()
+        ));
+    }
+    let initial = truncate_utf8(initial, MAX_TEXT_BYTES);
     let mut ctx = limited_context();
     let prelude = script_properties_shim();
     ctx.eval(Source::from_bytes(prelude))
@@ -295,7 +347,11 @@ pub fn eval_script(script: &str, initial: &str) -> Result<String, String> {
     let out = ctx
         .eval(Source::from_bytes("String(__we_out)"))
         .map_err(|e| format!("取返回值失败：{e}"))?;
-    Ok(out.to_string(&mut ctx).map_err(|e| e.to_string())?.to_std_string_escaped())
+    let out = out
+        .to_string(&mut ctx)
+        .map_err(|e| e.to_string())?
+        .to_std_string_escaped();
+    Ok(truncate_utf8(&out, MAX_TEXT_BYTES).to_string())
 }
 
 /// 从 `text` 字段取"初始值"（静态文本场景就是最终值）
@@ -426,6 +482,21 @@ pub struct TextStyle<'a> {
     pub canvas_grow: bool,
 }
 
+/// 字体像素的**安全上限**。
+///
+/// 真实内容的 `pointsize` 最大也就几百（×4 后 ~1024，再乘纹理密度也远小于
+/// 4096）。这个上限不是表现校准，而是防御损坏/恶意 scene.json：
+/// `pointsize = 1e30` 会让 ab_glyph 按天文数字分配字形位图，或直接 panic。
+pub const MAX_FONT_PX: f32 = 4096.0;
+
+/// 把任意来源的字体像素夹到 `[1, MAX_FONT_PX]`；NaN/∞ 退回 1。
+pub fn clamp_font_px(px: f32) -> f32 {
+    if !px.is_finite() {
+        return 1.0;
+    }
+    px.clamp(1.0, MAX_FONT_PX)
+}
+
 /// WE 的 `pointsize` → 字体像素的换算系数。
 /// 这条是**从参照实现抠出来的硬事实**，不是猜的：早期实现
 /// `Scene/Pkg/Parse/Scene/SceneTextObjectParser.cpp:36-43`
@@ -442,14 +513,15 @@ pub struct TextStyle<'a> {
 /// 参照约 4 倍大）。`WE_TEXT_LAYOUT=legacy` 时可回 `k=1`（做 A/B）。
 ///
 /// ⚠ 早期实现还有**上限 1024**：`pointsize=256` 正好撞上（256*4=1024）。
-/// 我们这里**不加上限**：那是 早期实现的实现细节（它的字形图集按 1024 分配），
-/// WE 原版没有这个可见证据；加了会让 `pointsize>256` 的场景继续偏小。
+/// 我们这里**不按 1024 截断**（那会让 `pointsize>256` 的场景继续偏小），
+/// 但仍保留一个远高于真实内容的 **4096 安全上限**：只可能来自损坏/恶意数据，
+/// 不能让它变成无界的字形位图分配。
 pub fn pointsize_to_px(pointsize: f32) -> f32 {
     let k = std::env::var("WE_TEXT_PX_SCALE")
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
         .unwrap_or(4.0);
-    (pointsize * k).max(1.0)
+    clamp_font_px(pointsize * k)
 }
 
 /// Top edge of the visible line block (canvas px, y down). The draw loop in `rasterize`
@@ -531,8 +603,15 @@ pub fn rasterize(
 ) -> Result<(Vec<u8>, u32, u32), String> {
     use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(format!(
+            "文字超过 {} KB（{} 字节）",
+            MAX_TEXT_BYTES / 1024,
+            text.len()
+        ));
+    }
     let font = FontVec::try_from_vec(font_data.to_vec()).map_err(|e| format!("字体解析失败：{e}"))?;
-    let scale = PxScale::from(style.font_px.max(1.0));
+    let scale = PxScale::from(clamp_font_px(style.font_px));
     let sfont = font.as_scaled(scale);
 
     let rgb = [
@@ -951,8 +1030,15 @@ pub fn rasterize_legacy(
 ) -> Result<(Vec<u8>, u32, u32), String> {
     use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(format!(
+            "文字超过 {} KB（{} 字节）",
+            MAX_TEXT_BYTES / 1024,
+            text.len()
+        ));
+    }
     let font = FontVec::try_from_vec(font_data.to_vec()).map_err(|e| format!("字体解析失败：{e}"))?;
-    let scale = PxScale::from(pointsize.max(1.0));
+    let scale = PxScale::from(clamp_font_px(pointsize));
     let sfont = font.as_scaled(scale);
 
     let w = w.max(1) as usize;
@@ -1007,11 +1093,68 @@ pub fn rasterize_legacy(
 mod tests {
     use super::*;
 
-    /// 作者脚本的循环必须有上限：boa 0.20 默认是 `u64::MAX`（死循环会把内核卡在构建里）。
+    /// 作者脚本的循环/递归/栈/ArrayBuffer 都必须有上限：
+    /// boa 0.20 默认循环是 `u64::MAX`（死循环会把内核卡在构建里）。
     #[test]
     fn limited_context_caps_script_loops() {
         let ctx = limited_context();
-        assert_eq!(ctx.runtime_limits().loop_iteration_limit(), 10_000_000);
+        let lim = ctx.runtime_limits();
+        assert_eq!(lim.loop_iteration_limit(), 1_000_000);
+        assert_eq!(lim.recursion_limit(), 128);
+        assert_eq!(lim.stack_size_limit(), 1024);
+    }
+
+    #[test]
+    fn limited_context_caps_array_buffer_allocation() {
+        let mut ctx = limited_context();
+        assert!(
+            ctx.eval(boa_engine::Source::from_bytes(
+                "new ArrayBuffer(1024 * 1024)"
+            ))
+            .is_ok(),
+            "1MB 的 ArrayBuffer 应当允许"
+        );
+        assert!(
+            ctx.eval(boa_engine::Source::from_bytes(
+                "new ArrayBuffer(64 * 1024 * 1024)"
+            ))
+            .is_err(),
+            "64MB 的 ArrayBuffer 必须被 32MB 上限拒绝"
+        );
+    }
+
+    #[test]
+    fn oversized_script_source_is_rejected() {
+        let big = "x".repeat(MAX_SCRIPT_SOURCE + 1);
+        let err = eval_script(&big, "").unwrap_err();
+        assert!(err.contains("脚本源码超过"), "{err}");
+    }
+
+    #[test]
+    fn truncate_utf8_respects_char_boundaries() {
+        assert_eq!(truncate_utf8("abc", 8), "abc");
+        assert_eq!(truncate_utf8("aé", 2), "a", "不能截出半个 UTF-8 字符");
+        assert_eq!(truncate_utf8("aé", 3), "aé");
+    }
+
+    #[test]
+    fn oversized_text_is_rejected_before_rasterizing() {
+        let style = TextStyle {
+            font_px: 16.0,
+            padding: 0.0,
+            halign: "left",
+            valign: "top",
+            color: [1.0; 3],
+            plate: None,
+            plate_follow_glyph: false,
+            firstline: true,
+            canvas_grow: false,
+            ascent_box: false,
+            dy_canvas: 0.0,
+        };
+        let text = "x".repeat(MAX_TEXT_BYTES + 1);
+        assert!(rasterize(&[], &text, &style, 10, 10).is_err());
+        assert!(rasterize_legacy(&[], &text, 16.0, 10, 10, 0.0, "left", [1.0; 3]).is_err());
     }
 
     #[test]
@@ -1330,6 +1473,22 @@ export function update(value) {
             rb / ra,
             hb / ha
         );
+    }
+
+    /// 恶意/损坏的 scene.json 可以把 pointsize 写成天文数字。字号必须有硬上限，
+    /// 否则 ab_glyph 会按这个比例分配字形位图（或直接 panic/abort）。
+    #[test]
+    fn pointsize_is_clamped_to_a_safe_max() {
+        assert_eq!(clamp_font_px(f32::NAN), 1.0);
+        assert_eq!(clamp_font_px(f32::INFINITY), 1.0);
+        assert_eq!(clamp_font_px(0.0), 1.0);
+        assert_eq!(clamp_font_px(-10.0), 1.0);
+        assert_eq!(clamp_font_px(MAX_FONT_PX + 1.0), MAX_FONT_PX);
+        assert_eq!(pointsize_to_px(1e30), MAX_FONT_PX);
+        assert_eq!(pointsize_to_px(f32::NAN), 1.0);
+        assert_eq!(pointsize_to_px(f32::INFINITY), 1.0);
+        // 正常值不能被夹到（真实内容的最大值远低于 4096）
+        assert_eq!(pointsize_to_px(256.0), 1024.0);
     }
 
     /// 白底/字形的像素 bbox（判据用：字形 = 近纯红，底板 = 近纯白）。

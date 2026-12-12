@@ -6680,7 +6680,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-hub"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "cosmic-client-toolkit",
  "cosmic-protocols",
@@ -6689,12 +6689,14 @@ dependencies = [
  "i18n-embed-fl",
  "image",
  "ksni",
+ "libc",
  "libcosmic",
  "open",
  "prost",
  "prost-build",
  "protoc-bin-vendored",
  "rust-embed",
+ "rustls",
  "serde",
  "serde_json",
  "steamroom",

@@ -1,6 +1,6 @@
 [package]
 name = "wallpaper-hub"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 license = "MIT"
 description = "COSMIC desktop front-end for the native Wallpaper Engine scene kernel"
@@ -14,9 +14,14 @@ i18n-embed = { version = "0.16", features = [
 i18n-embed-fl = "0.10"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif"] }
 ksni = { version = "0.3", features = ["blocking"] }
+# 下载前检查剩余磁盘空间（statvfs）。
+libc = "0.2"
 # 工坊下载：Steam 客户端协议（手机 App 扫码登录 + 内容 CDN），不依赖 Steam 客户端。
 steamroom = "0.3.0"
 steamroom-client = "0.3.0"
+# 显式安装 rustls 的 aws-lc-rs provider：reqwest 的 rustls 栈在 test/多特性
+# 统一后可能同时带两个 provider，rustls 就不再自动选择，HTTP 一建连接就 panic。
+rustls = "0.23"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 # 托盘「显示主窗口」要把最小化的窗口拿回来：Wayland 里 winit 的 unminimize 是空实现，
 # 只能走合成器的 zcosmic_toplevel_manager_v1.activate（和任务栏点一下同一条请求）。
