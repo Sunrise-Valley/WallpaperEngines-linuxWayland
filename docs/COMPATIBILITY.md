@@ -44,6 +44,10 @@ live wallpaper feature as unsupported.
 
 - The tray uses StatusNotifierItem. KDE supports it natively; GNOME needs the
   AppIndicator extension.
+- Multi-output: one background layer is created per output, but scene and video
+  rendering currently targets the first output only (image wallpapers are drawn on
+  every output). Per-output wallpapers, per-output occlusion sleep and per-output
+  pointer mapping are not implemented yet.
 - The mini properties panel and “activate window” path are most complete on COSMIC.
 - Multi-output, fractional scaling and hot-plug behaviour depend on the compositor.
 

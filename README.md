@@ -115,6 +115,8 @@ systemctl --user enable --now wallpaper-hub.service
 
 - 测试样本有限，不保证所有工坊壁纸完全还原；有问题请带工坊 id 提 issue。
 - 仅 Wayland；GNOME 只能使用 hub 界面，X11 不支持。
+- 多显示器：图片壁纸会铺到所有输出；scene / video 目前只在第一个输出渲染，
+  多输出同步、逐输出壁纸和逐输出遮挡休眠尚未实现。
 - `effects/shimmer` 仍会被跳过（shader 的 vec4/vec3 隐式截断）。
 - 下载只做结构校验，不含杀毒引擎；详细威胁模型见 [安全](docs/SECURITY.md)。
 

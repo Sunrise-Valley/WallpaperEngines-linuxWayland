@@ -127,6 +127,9 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 - The test corpus is limited; not every workshop wallpaper is reproduced exactly. Report
   issues with the workshop id.
 - Wayland only; GNOME can only use the hub UI, X11 is unsupported.
+- Multi-monitor: image wallpapers are drawn on every output; scene/video currently
+  render on the first output only. Multi-output sync, per-output wallpapers and
+  per-output occlusion sleep are not implemented yet.
 - `effects/shimmer` is still skipped (implicit vec4/vec3 truncation in its shader).
 - Downloads perform structural validation only, not antivirus scanning; see
   [Security](docs/SECURITY.md) for the threat model.

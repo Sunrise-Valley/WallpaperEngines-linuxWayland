@@ -208,6 +208,11 @@ edges, exclusive zone 0. With fractional scaling the surface is configured at th
 output's physical pixel size and `wp_viewport.set_destination` is set to the logical
 size, so the compositor does not scale our buffer — we render at native resolution.
 
+Image wallpapers are drawn independently on every output. Scene and video rendering
+still bind their EGL window to the first output in registry order and present only
+there; the remaining outputs currently show the desktop background. Multi-output
+scene/video rendering, per-output wallpapers and per-output occlusion are known gaps.
+
 Surfaces are created lazily: before the first `apply` the kernel holds no background
 surface at all, so it cannot fight another wallpaper daemon for the layer.
 
