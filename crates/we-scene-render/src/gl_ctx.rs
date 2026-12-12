@@ -85,8 +85,8 @@ pub struct LightUniforms {
 }
 
 impl Default for LightUniforms {
-    /// "没有灯"的**中性**状态：所有槽 `direction_type[i].w = -1`（= 早期实现的未用槽标记，
-    /// ），其余全 0 ⇒ `PerformLighting_V1` 直接 `continue`。
+    /// "没有灯"的**中性**状态：所有槽 `direction_type[i].w = -1`（= 旧版实现的未用槽标记，
+    ///），其余全 0 ⇒ `PerformLighting_V1` 直接 `continue`。
     fn default() -> Self {
         let mut d = [0.0f32; 16];
         for i in 0..4 {
@@ -106,7 +106,7 @@ impl Default for LightUniforms {
 }
 
 impl LightUniforms {
-    /// 4 盏灯的槽位全部按 早期实现的默认值收尾（未用槽 `w = -1`）。
+    /// 4 盏灯的槽位全部按旧版实现的默认值收尾（未用槽 `w = -1`）。
     pub fn finish(&mut self, used: usize) {
         for i in used..4 {
             self.direction_type[i * 4 + 3] = -1.0;
@@ -119,10 +119,10 @@ impl LightUniforms {
 /// `gl_Position = vec4(a_Position, 1.0)` 那一支，a_Position 本身就是屏幕 NDC）。
 /// 补一条**例外**：WE 自己的 shader 有**第二条**把四边形摆进屏幕的路 ——
 /// `#if LIGHTING` 下 `gl_Position = mul(worldPos, M_VP)`，而 `M_VP` 被
-/// `#define M_VP g_ViewProjectionMatrix` 绑定（官方 `assets/shaders/genericimage4.vert:282/415/451`、
+/// `#define M_VP g_ViewProjectionMatrix` 绑定（参考 `场景数据`、
 /// `genericimage2.vert:57/143-148`、`generic.vert:7`）。这种趟里 MVP **同样是 inactive**
 /// （那一支整个被编译掉），但 a_Position 已经不是 NDC 了 ⇒ 不能再套 V 反向四边形，
-/// 否则整层**上下镜像**（实测 `3571777169` 的人物层：材质 `LIGHTING=1` 生效后 → 人物倒过来）。
+/// 否则整层**上下镜像**（实测 `测试场景` 的人物层：材质 `LIGHTING=1` 生效后 → 人物倒过来）。
 /// 判据是**顶点源码自己有没有引用 view-projection**（数据驱动，不看场景 id / 对象名 / shader 名）。
 /// Does this shader read any per-frame uniform (time / pointer / audio / lights / morph)?
 /// `vs_src` / `fs_src` are the final sources handed to the driver (macros expanded), so a
@@ -677,7 +677,7 @@ impl Gl {
     /// 读**任意一张中间 RT** 的内容（GL 约定：第 0 行在**底**，与 `read_pixels` 同）。
     /// 用途（`WE_DUMP_RT=<前缀>` 调用）：链里"这一趟根本没画 / 画了但输出 0 / 缓冲尺寸
     /// 退化成 1 像素"这三种情况在**最终图上一模一样**，只有把中间缓冲读出来才能分辨。
-    /// `2861113973` 的整屏后处理层（fullscreenlayer + effects/blur）就是靠它定位的。
+    /// `测试场景` 的整屏后处理层（fullscreenlayer + effects/blur）就是靠它定位的。
     pub fn read_rt_pixels(&self, rt: &Rt) -> Vec<u8> {
         let mut buf = vec![0u8; (rt.w * rt.h * 4) as usize];
         unsafe {
@@ -925,7 +925,7 @@ impl Gl {
             // right = normalize(cross(eyeDirection, localVelocity))
             // 2D 场景里眼睛在屏幕正前方 ⇒ 取 z 正向**很远**的一点（1e6），这样
             // `cross(d, v)` 落在屏幕平面内（否则叉积会被 d 的 z 分量主导 ⇒ 四边形退化成一条线）。
-            // 依据：WE 的 eye 距离 ≥ 场景尺度时，`cross` 才由速度方向决定（照抄公式、给一个
+            // 依据：WE 的 eye 距离 ≥ 场景尺度时，`cross` 才由速度方向决定（沿用公式、给一个
             // 与场景尺度相容的相机）；我们的 a_Position 直接是场景坐标（x 可达 3841），
             // 所以 eye 也必须远大于场景尺度。
             set3("g_EyePosition", [0.0, 0.0, 1.0e6]);
@@ -1033,7 +1033,7 @@ pub enum Value {
     /// 4x4 矩阵（列主序，和 GL 的 `uniformMatrix4fv` 一样）
     M4([f32; 16]),
     /// 3x3 矩阵（列主序 `m[c*3+r]`）。`g_NormalModelMatrix` 用（`genericimage2.vert:34`、
-    /// `base/model_vertex_v1.h:5` 声明的都是 `mat3`）。
+    /// 参考行为声明的都是 `mat3`）。
     /// ⚠ 与 [`Value::M4`] **同一口径**：这里放的必须是"已转置"的那份
     /// （`M.transposed.column_major`），`set_uniform` 会再 `t3` 一次，
     /// 两次抵消后 GL 里的矩阵就是 `M`（见 [`t4`] 的长注释）。
@@ -1041,10 +1041,10 @@ pub enum Value {
 }
 
 /// 一趟绘制的混合方式。
-/// WE 的**材质**自己有 `blending` 字段，参考实现（早期实现）的映射是：
+/// WE 的**材质**自己有 `blending` 字段，实现（旧版实现）的映射是：
 /// `translucent → SRC_ALPHA/ONE_MINUS_SRC_ALPHA`、`additive → SRC_ALPHA/ONE`、
 /// `normal`/`disabled`/认不出来的 ⇒ **关掉混合（覆盖）**。
-/// 另外对象的 `colorBlendMode=31` 会在引擎侧把它改成 `additive`（早期实现 `ApplyLayerColorBlend`）。
+/// 另外对象的 `colorBlendMode=31` 会在引擎侧把它改成 `additive`（旧版实现 `ApplyLayerColorBlend`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blend {
     /// 关混合：直接覆盖目标（WE 的 `normal` / 没写 blending 的那些）
@@ -1066,8 +1066,8 @@ impl Blend {
     }
 
     /// 对象级的覆盖：`colorBlendMode=31` ⇒ 加法
-    /// ⚠ 1..30（以及 32 以上）这里是**旧行为**：当成加法兜着。早期实现的语义不是这样
-    /// 。
+    /// ⚠ 1..30（以及 32 以上）这里是**旧行为**：当成加法兜着。旧版实现的语义不是这样
+    ///。
     /// 本机 17 条壁纸的 `colorBlendMode` 只有 `0`（26 处）与 `31`（4 处）
     /// ⇒ 两条实现**逐字节等价**，
     /// 保留这条只是为了不翻默认。
@@ -1076,7 +1076,7 @@ impl Blend {
     }
 
     /// `WE_CBM_MATERIAL=1` 启用的**忠实**版本（默认关）。
-    /// 依据 早期实现：
+    /// 依据旧版实现：
     /// `text
     /// if (color_blend_mode == 0) return None; // 什么都不做
     /// if (color_blend_mode == 31) { combos.remove(BLENDMODE); blending = "additive"; return Additive; }
@@ -1094,24 +1094,24 @@ impl Blend {
     /// K1：`colorBlendMode` 的**完整计划** = (GL 混合状态, 要塞给 shader 的 `BLENDMODE`)。
     /// 这是把「GL 混合枚举」和「shader 里的 `ApplyBlending`」两条链路一次算清的接口；
     /// `of_object` / `of_object_faithful` 保持原样（不翻任何现有开关）。
-    /// 官方口径（一手，来自 WE 自己的资产）：
+    /// 参考口径（一手，来自 WE 自己的资产）：
 ///
-    /// * `assets/shaders/common_blending.h:172-271`：`ApplyBlending(N, A, B, opacity)` 全表，
+    /// * `场景数据`：`ApplyBlending(N, A, B, opacity)` 全表，
     /// **A = 目标/屏幕已有色、B = 本层片元色**，opacity 由调用方给（对象趟 = 片元 alpha）；
 ///
-    /// * `assets/shaders/genericimage2.frag:162-167`、`genericimage4.frag:203-207`、
+    /// * `场景数据`、`genericimage4.frag`、
     /// `passthroughblend.frag`：对象趟在 `#if BLENDMODE` 里调它，并 `gl_FragColor.a = screen.a`；
 ///
-    /// * `assets/shaders/common_composite.h:33`：复合趟同式（`effect.a * g_CompositeAlpha`）。
+    /// * `场景数据`：复合趟同式（`effect.a * g_CompositeAlpha`）。
     /// 「哪些 `colorBlendMode` 值走这条」的一手判据只有 shader 侧（`#if BLENDMODE == n` 分支
     /// 覆盖 1..32，其余值落到 270 行的 `BlendNormal` 兜底）；把 `colorBlendMode` 映射成
-    /// `BLENDMODE` **combo** 这一步在官方资产里没有可执行样例（官方 42 处 `colorBlendMode`
-    /// 全是 0），依据是**第三方参照实现**：
+    /// `BLENDMODE` **combo** 这一步在场景数据里没有可执行样例（参考 42 处 `colorBlendMode`
+    /// 全是 0），依据是**第三方实现**：
 ///
-    /// * 早期实现 （`n != 0 && n != 31` ⇒ 塞 combo、不动 GL 混合）；
+    /// * 旧版实现 （`n != 0 && n != 31` ⇒ 塞 combo、不动 GL 混合）；
 ///
-    /// * LWE （`n > 0` ⇒ 塞 combo，**连 31 也交回 shader**）。
-    /// ⇒ 本函数取两者的交集：`n > 0 && n != 31` 塞 combo（31 仍按 早期实现的"改成 additive"，
+    /// * 独立实现 （`n > 0` ⇒ 塞 combo，**连 31 也交回 shader**）。
+    /// ⇒ 本函数取两者的交集：`n > 0 && n != 31` 塞 combo（31 仍按旧版实现的"改成 additive"，
     /// 与 0 一样不塞）——两者在这两点上一致，交集不需要裁判。
     /// `shader_blend=false`（`WE_CBM_SHADER_BLEND=0`）⇒ 完全退回旧行为，逐字节不变；默认 **true**。
     pub fn plan_of_object(
@@ -1145,10 +1145,10 @@ impl Blend {
 
 /// 一个纹理单元的上报信息（`g_Texture{N}` / `g_Texture{N}Resolution` / `g_Texture{N}Texel`）。
 /// `g_Texture{N}Resolution` 是**四分量 = (源宽, 源高, 采样宽, 采样高)**：
-/// 一手依据 早期实现显式写
+/// 一手依据旧版实现显式写
 /// `{source_extent.x, source_extent.y, sample_extent.x, sample_extent.y}`，
 /// 而 `g_Texture{N}Texel` 才是 `(1/w, 1/h, w, h)`（同文件 1050-1056）；
-///  给出两个 extent 的来源：
+/// 给出两个 extent 的来源：
 ///
 /// * 贴图：普通图 `{mapW, mapH, mapW, mapH}`、`mipmap_larger` 时 `{w, h, mapW, mapH}`；
 ///
@@ -1271,7 +1271,7 @@ impl Gl {
         let flipped = if flip { flip_rows(rgba, w, h) } else { rgba.to_vec() };
         // 调试旋钮：把**真正上传的那份**（已翻行）落盘（`WE_DUMP_TEX=<目录>`）。
         // 与 `lib.rs::tex_to_rgba` 里"解码结果"的落盘区分开 —— 同一张 .tex 可能被**解码两次**
-        // 走不同分支，两次的行序未必相同（`1931934283` 的倒置就在查这个）。
+        // 走不同分支，两次的行序未必相同（`测试场景` 的倒置就在查这个）。
         if let Some(dir) = std::env::var_os("WE_DUMP_TEX") {
             use std::sync::atomic::{AtomicUsize, Ordering};
             static N: AtomicUsize = AtomicUsize::new(0);
@@ -1502,7 +1502,7 @@ impl Gl {
         }
     }
 
-    /// 颜色写入掩码（参照实现用 glColorMask(1,1,1,0) 让「链尾那趟不写 alpha」）。
+    /// 颜色写入掩码（实现用 glColorMask(1,1,1,0) 让「链尾那趟不写 alpha」）。
     pub fn color_mask(&self, r: bool, g: bool, b: bool, a: bool) {
         unsafe {
             self.gl.color_mask(r, g, b, a);
@@ -1643,7 +1643,7 @@ impl Gl {
     }
 
     /// 把这张 RT 清成指定颜色（默认全透明黑）。**场景级 RT 每帧必须先清**：
-    /// 否则半透明图层（如 Ice Princess 的第一层 `фон мин`，blending=translucent）会把
+    /// 否则半透明图层（如测试场景的第一层 `фон мин`，blending=translucent）会把
     /// "上一帧/未初始化"的内容混出来 ⇒ 整幅画发灰发软。实测就是这条把人物区锐度
     /// 从 20.84 打到 11（而首层不透明的另外 5 条壁纸逐字节不受影响）。
     pub fn clear_rt(&self, rt: &Rt, rgba: [f32; 4]) {
@@ -1685,7 +1685,7 @@ impl Gl {
     /// 用途：对象级 `colorBlendMode` 走 shader 内 `ApplyBlending` 时，A 必须是
     /// **"画这一层之前的画面"**。而这一层的绘制目标往往**就是**那张画面
     /// （无特效层直接画进场景 RT）⇒ 直接采样它是 GL 里的 feedback（结果未定义）。
-    /// 先拷一份再采样，语义与官方一致（`_rt_FullFrameBuffer` = 到目前为止的场景合成图），
+    /// 先拷一份再采样，语义与参考一致（`_rt_FullFrameBuffer` = 到目前为止的场景合成图），
     /// 且没有 feedback。`dst` 与 `src` 尺寸必须相同（只拷满幅）。
     pub fn copy_rt_into_rt(&self, src: &Rt, dst: &Rt) {
         unsafe {
@@ -1830,7 +1830,7 @@ impl Gl {
                 gl.bind_texture(glow::TEXTURE_2D, Some(ut.tex));
                 // `g_Texture{N}Resolution` 的布局**是四个尺寸，不是尺寸+倒数**：
                 // `.xy` = 源尺寸（source extent）、`.zw` = 采样尺寸（sample extent）
-                // 依据（两处独立证据）：① 早期实现显式写
+                // 依据（两处独立证据）：① 旧版实现显式写
                 // `{source_w, source_h, sample_w, sample_h}`，另有 `g_Texture{N}Texel` 才是 `(1/w,1/h,w,h)`；
                 // ② 本机 17 条壁纸的 shader 里 68 种用法全是尺寸语义，例如
                 // `vec2 offsets = 0.5 / g_Texture0Resolution.xy`（半纹素）、
@@ -1846,9 +1846,9 @@ impl Gl {
                 }
                 if let Some(loc) = u_res {
                     // ⚠ 实验开关 `WE_RES_FIX=WxH`：把 `g_Texture{N}Resolution` **强制**成给定尺寸。
-                    // 动机：官方 `blend.vert` 的 UV 数学里 `g_BlendOffset`（像素）要除以
+                    // 动机：参考 `blend.vert` 的 UV 数学里 `g_BlendOffset`（像素）要除以
                     // `g_Texture0Resolution` ⇒ 我们拿**窗口尺寸**当图层缓冲尺寸 ⇒ 映射随输出尺寸漂移
-                    // ⇒ 同一条壁纸 2560x1440 出插画、1920x1080 不出（实测字区颜色数 3810 vs win 11037）。
+                    // ⇒ 同一条壁纸 2560x1440 出插画、1920x1080 不出（实测字区颜色数 3810 vs 参考 11037）。
                     // 用它验证"喂分辨率无关的尺寸"能否让 1080p 也出画；验证完按结论做正式修法。
                     let fixed = res_fix_val;
                     match fixed {
@@ -1889,7 +1889,7 @@ impl Gl {
             if let Some(t) = ctx.time {
                 l.set_uniform(gl, "g_Time", Value::F(t));
             }
-            // 音频频谱数组：win 的 shader 直接读 `g_AudioSpectrum16Left/Right`（float[16]）。
+            // 音频频谱数组：参考的 shader 直接读 `g_AudioSpectrum16Left/Right`（float[16]）。
             // 只喂标量 `g_Audio*` 时这两个数组恒为 0 ⇒ Simple_Audio_Bars 之类永远平。
             // 关掉音频时**不下发**（uniform 保持未赋值）⇒ 与旧行为逐字节一致。
             if crate::audio::enabled() {
@@ -1907,20 +1907,20 @@ impl Gl {
             drop(sp_scal);
             let sp_fixed = crate::ftime::Span::pass(&crate::ftime::P_FIXED);
             // 没赋值的 uniform 在 GLSL 里是 0 ⇒ 这几个"语义上应该是 1"的要显式给。
-            // 但这四个名字里的三个（`g_Brightness`/`g_UserAlpha`/`g_Alpha`）在官方语义里是
+            // 但这四个名字里的三个（`g_Brightness`/`g_UserAlpha`/`g_Alpha`）在参考语义里是
             // **对象常量**（底图趟拿对象自己的值、其余趟才中性 1）—— 与 `g_Color4` 是**同一个
             // 缺陷**、**同一个 P_FIXED 段**，只是上（一）轮只修了颜色那一支。判据、双出处与
             // "为什么不能只看名字"见 `obj_alpha_on` / `carries_obj_consts` 的注释。
             // `WE_OBJ_ALPHA=1`（默认关）时它们从"无条件"改成"缺省值"；关时仍是旧的无条件下发
             // ⇒ 逐字节不变（`WE_OBJ_COLOR` 的修复一个字没动，两个开关各自独立 A/B）。
-            // `g_Opacity`：官方 shader **0 处**声明它、早期实现也没有这个名字（`SpecNames.cppm:118-122`
+            // `g_Opacity`：shader **0 处**声明它、旧版实现也没有这个名字（参考行为
             // 只有 COLOR4/COLOR/ALPHA/USERALPHA/BRIGHTNESS）⇒ **语义无法判定**；且全仓 grep
             // 只有本行写过它 ⇒ 无论哪种口径都恒为 1.0（实测逐字节不变）。
             let obj_family_gate = obj_alpha_on() && carries_obj_consts(ctx);
-            // `WE_FX_ALPHA=1`：**特效趟**（= 非对象底图趟）也按官方 `NeutralColorUniforms`
+            // `WE_FX_ALPHA=1`：**特效趟**（= 非对象底图趟）也按参考 `NeutralColorUniforms`
             // 语义 —— 本趟**显式**给了就采信、没给才兜 1。与上面 `WE_OBJ_ALPHA` 是**同一段
             // 的另一个缺口**（那一支管"对象底图趟"，这一支管"特效趟"）。
-            // 名单**只**含官方 `NeutralColorUniforms` 的那三支（`g_Alpha`/`g_UserAlpha`/
+            // 名单**只**含参考 `NeutralColorUniforms` 的那三支（`g_Alpha`/`g_UserAlpha`/
             // `g_Brightness`）；`g_Opacity` 无任何出处 ⇒ 不作语义主张、保持强制 1.0。
             // `g_BlendAlpha`/`g_KeyAlpha`/`g_AlphaMultiply` **从不在这条强制名单里**
             // （它们由 `ctx.scalars` 正常下发）⇒ 本开关**不碰**它们：碰了反而会把
@@ -1936,21 +1936,21 @@ impl Gl {
             ] {
                 let given = ctx.scalars.iter().any(|(k, _)| k == n);
                 // 底图趟：`WE_OBJ_ALPHA`。
-                // 特效趟：只在 `WE_FX_ALPHA` 打开**且**这一支在官方名单里时才采信显式值。
+                // 特效趟：只在 `WE_FX_ALPHA` 打开**且**这一支在参考名单里时才采信显式值。
                 if (obj_family_gate && given) || (fx_family_gate && fx_gov && given) {
                     // 本趟已经显式给了自己的值 ⇒ 不许盖掉它。
                     continue;
                 }
                 l.set_uniform(gl, n, Value::F(v));
             }
-            // `g_TextureReductionScale`：**官方引擎全局**，不是材质参数 —— 官方 `blend.vert:5` /
+            // `g_TextureReductionScale`：**参考引擎全局**，不是材质参数 —— 参考 `blend.vert:5` /
             // `skew.vert:8` 声明它、**没有注解也没有 `default`** ⇒ 注解兜底机制天然捞不到它 ✗，
             // 而 `blend.vert:75` 直接拿它**做除数**：
             // `v_TexCoord.zw -= ((g_BlendOffset / g_TextureReductionScale) - …) / g_Texture0Resolution.zw;`
             // 我们从不喂它 ⇒ GLSL 里是 **0** ⇒ `-671 / 0 = ±Inf` ⇒ `v_TexCoord.zw` 变 Inf/NaN
-            // ⇒ 混合贴图（那张插画）**永远采同一颗像素** ⇒ 一片纯色。实测 `3704273480` 主题2：
+            // ⇒ 混合贴图（那张插画）**永远采同一颗像素** ⇒ 一片纯色。实测 `测试场景` 主题2：
             // 大字笔画里出不来人物、默认画面≈遮罩强制关（只差 5.38%）—— 都是这一条。
-            // 语义 = 纹理降采样倍率，正常 **1.0**（早期实现的引擎常量）。
+            // 语义 = 纹理降采样倍率，正常 **1.0**（旧版实现的引擎常量）。
             // 本趟显式给了就采信（不覆盖作者/场景的值）。
             // `WE_TRS=0` 关回旧行为（逐字回到"从不喂 ⇒ 0 ⇒ Inf"），用于 A/B 与横切基准。
             let trs_on = std::env::var("WE_TRS")
@@ -1967,8 +1967,8 @@ impl Gl {
             // 对象级 `g_Color4`（对象的 `color`/`alpha`，由 `lib.rs::obj_scalars` 喂）**已经**
             // 在 `ctx.scalars` 里 ⇒ 这里不能无条件盖成 `(1,1,1,1)`，否则任何读 `g_Color4` 的
             // 趟乘的都是 1（现代分支 `color *= g_Color4` 形同虚设）。
-            // 官方语义 = "对象常量优先、缺省才 1"：底图趟拿到对象值、特效趟拿到中性 1
-            // （依据见 `obj_color_on` 的注释；早期实现 `NeutralColorUniforms`）。
+            // 参考语义 = "对象常量优先、缺省才 1"：底图趟拿到对象值、特效趟拿到中性 1
+            // （依据见 `obj_color_on` 的注释；旧版实现 `NeutralColorUniforms`）。
             // `WE_OBJ_COLOR=1`（默认关）时才改成"缺省值"；关时仍是旧的无条件下发，逐字节不变。
             let obj_color4_given =
                 obj_color_on() && ctx.scalars.iter().any(|(k, _)| k == "g_Color4");
@@ -2121,10 +2121,10 @@ pub struct GlLayer {
     /// 顶点 shader **不使用** `g_ModelViewProjectionMatrix`（`gl_Position = vec4(a_Position, 1.0)` 那类）。
     /// 判据：链接后 MVP uniform 变成 inactive ⇒ 说明取到的分支根本没引用它。
     pub raw_position: bool,
-    /// 顶点几何**实际覆盖的范围**（顶点坐标系）：`Some([hx,hy])` = 官方卡片网格（顶点是对象像素
+    /// 顶点几何**实际覆盖的范围**（顶点坐标系）：`Some([hx,hy])` = 参考卡片网格（顶点是对象像素
     /// `±size/2`，MVP 里已乘 `2/size`）；`None` = 我们自己的 `±1` 单位四边形。
     /// 用途只有一个：融合趟必须用**同一套几何**重建（否则 MVP 的缩放口径对不上，整层画空 ——
-    /// 实测 `3504393434` 亮度 122→0，见 `apply_fuse` 的几何闸）。
+    /// 实测 `测试场景` 亮度 122→0，见 `apply_fuse` 的几何闸）。
     pub card_half: Option<[f32; 2]>,
     /// 顶点来自**自定义四边形 / 索引网格**（shape 收尾趟、puppet 网格）⇒ 不能用全屏四边形顶替。
     pub custom_quad: bool,
@@ -2261,21 +2261,21 @@ fn gl_step_check() -> bool {
     *F.get_or_init(|| std::env::var("WE_GL_STEP_CHECK").map(|v| v != "0").unwrap_or(false))
 }
 
-/// `WE_OBJ_COLOR=1` ⇒ **按官方语义喂对象级 `g_Color4`**（默认关）。
+/// `WE_OBJ_COLOR=1` ⇒ **按参考语义喂对象级 `g_Color4`**（默认关）。
 /// 缺陷：`draw_pass` 在应用完 `ctx.scalars` 之后**无条件**下发 `g_Color4=(1,1,1,1)`
 /// （"语义上应为 1 的兜底"），把 `obj_scalars` 里的对象色（对象 `color`/`alpha`）盖掉 ⇒
 /// 任何读 `g_Color4` 的现代分支乘的都是 1。
-/// 官方语义（双出处）：
-/// ① 官方 shader —— `assets/shaders/genericimage2.frag:11/72`（`#else`（= 定义了 `VERSION`）
+/// 参考语义（双出处）：
+/// ① shader —— `场景数据`（`#else`（= 定义了 `VERSION`）
 /// 分支 `color *= g_Color4;`）、`genericimage3.frag:11/176`、`genericimage4.frag:25/93`
 /// （这两条在 `main` 里**无条件**乘）、`puppettexturechannels.frag:2/26/31`、
 /// `font.frag:3/136/149`。⇒ 对象色就是 `g_Color4`。
-/// ② 早期实现 ——  把对象的
+/// ② 旧版实现 —— 把对象的
 /// `color`/`alpha`/`brightness` 塞进**底图（材质趟）**的 `baseConstSvs`；
 /// 而
 /// 只给**特效趟**兜 `1` ⇒ "对象常量优先，缺省才是 1"。
 /// 本开关的语义 = 把那条兜底从"无条件"改成"**缺省值**"：`ctx.scalars` 里已带 `g_Color4`
-/// 的趟（= 材质底图趟）不再被盖；没带的趟（= 特效趟等）仍补 `(1,1,1,1)` —— 与 早期实现的
+/// 的趟（= 材质底图趟）不再被盖；没带的趟（= 特效趟等）仍补 `(1,1,1,1)` —— 与旧版实现的
 /// `NeutralColorUniforms` 逐支对应。数据驱动，不看 id/名字。
 /// 关（不设 / ≠ "1"）⇒ 保留旧的无条件下发，逐字节不变。
 fn obj_color_on() -> bool {
@@ -2283,95 +2283,95 @@ fn obj_color_on() -> bool {
     *F.get_or_init(|| crate::flag_default_on("WE_OBJ_COLOR"))
 }
 
-/// `WE_OBJ_ALPHA=1` ⇒ **按官方语义喂"对象常量组"里的不透明度三支**
+/// `WE_OBJ_ALPHA=1` ⇒ **按参考语义喂"对象常量组"里的不透明度三支**
 /// （`g_Brightness` / `g_UserAlpha` / `g_Alpha`，默认关）。与 `WE_OBJ_COLOR` **同族但独立**
 /// （分开 A/B 的理由：`g_Color4` 只在**现代分支**里被乘，而 `g_UserAlpha`/`g_Brightness`
 /// 只在**旧分支**里被乘 ⇒ 两条路互补，混在一个开关里会看不出是哪一支在动）。
 ///
 /// ## 双出处（缺陷：`draw_pass` 的 `P_FIXED` 段把这三支**无条件**盖成 1）
-/// **出处①（官方 shader，一手）** —— 这三支确实是对象常量、且被真用：
+/// **出处①（shader，一手）** —— 这三支确实是对象常量、且被真用：
 ///
-/// * `assets/shaders/genericimage2.frag:8/9` 声明 `g_Brightness`/`g_UserAlpha`（在
+/// * `场景数据` 声明 `g_Brightness`/`g_UserAlpha`（在
 /// `#ifndef VERSION` 里），`69/70` 是 `color.rgb *= g_Brightness; color.a *= g_UserAlpha;`
 /// 也就是**旧分支**的对象色/不透明度入口；`#else`（`VERSION`）才换成 `g_Color4`。
 ///
-/// * `assets/shaders/genericimage.frag:6/7/25/26` 同两个名字、**无组合开关**（无条件乘）。
+/// * `场景数据` 同两个名字、**无组合开关**（无条件乘）。
 ///
-/// * `assets/shaders/flat.frag:2/8`、`flatpoint.frag:2/8`：`gl_FragColor = vec4(g_Color, g_Alpha)`
+/// * `场景数据`、`flatpoint.frag:2/8`：`gl_FragColor = vec4(g_Color, g_Alpha)`
 /// 纯色层（`solidlayer`/`纯色`）的 alpha 就走 `g_Alpha`。
 ///
-/// * `g_Opacity`：**官方 shader 里 0 处声明**（`grep -rn "g_Opacity" ~/Downloads/wallpaper_engine/assets/shaders`
-/// 为空），早期实现也没有这个名字 ⇒ **无法判定**，不作语义主张。
+/// * `g_Opacity`：**shader 里 0 处声明**（`场景数据`
+/// 为空），旧版实现也没有这个名字 ⇒ **无法判定**，不作语义主张。
 ///
-/// * 特效侧只有一处：`assets/effects/opacity/shaders/effects/opacity.frag:7` 声明
+/// * 特效侧只有一处：`场景数据` 声明
 /// `g_UserAlpha`（注解 `"range":[0.01, 1]`）—— 这条是"特效趟"的材质属性，见下面的 ⚠。
-/// **出处②（早期实现，同源口径）** —— 值来自对象、且只作用在**底图趟**：
+/// **出处②（旧版实现，同源口径）** —— 值来自对象、且只作用在**底图趟**：
 ///
-/// * ：把对象 `color`/`alpha`/`brightness`
+/// *：把对象 `color`/`alpha`/`brightness`
 /// 塞进 **`baseConstSvs`** 的 `G_COLOR4`/`G_COLOR`/`G_ALPHA`/`G_USERALPHA`/`G_BRIGHTNESS`
 /// （`235` = `G_ALPHA ← alpha`、`236` = `G_USERALPHA ← alpha`、`237` = `G_BRIGHTNESS ← brightness`），
 /// 再作为**底图材质趟**的 `shaderInfo.baseConstSvs`。
 ///
-/// * ：特效趟用
+/// *：特效趟用
 /// `G_COLOR4=(1,1,1,1)`、`G_COLOR=(1,1,1)`、`G_ALPHA=G_USERALPHA=G_BRIGHTNESS=1.0` **兜底**
-/// （调用点 、`SceneTextObjectParser.cpp:633`）。
+/// （调用点 、参考行为）。
 ///
-/// * 名字定义：`…/Pkg/SpecNames.cppm:118-122`。
+/// * 名字定义：参考行为。
 ///
 /// ## ⚠ 为什么这三支**不能**照 `g_Color4` 那样只看"本趟 scalars 里有没有这个名字"
 /// 特效趟 `opacity.frag` **自己**声明 `g_UserAlpha`，而 `lib.rs` 有一条既有的兜底
 /// （`range:[lo,hi]` 且 `lo>0` 的 float 在场景没给值时补 `lo`）⇒ 那些特效趟的 scalars 里
-/// **会出现** `g_UserAlpha = 0.01`。只看名字就会把 29 个 opacity 特效趟（`2861113973`/
-/// `3299815325`/`3571777169` 等，见 `WE_DBG_OBJ_ALPHA` 清单）从"不透明"改成"1% 不透明"，
-/// 而官方对特效趟的取值是 **1.0**（出处② `NeutralColorUniforms`；官方注解写的默认值也是
+/// **会出现** `g_UserAlpha = 0.01`。只看名字就会把 29 个 opacity 特效趟（`测试场景`/
+/// `测试场景`/`测试场景` 等，见 `WE_DBG_OBJ_ALPHA` 清单）从"不透明"改成"1% 不透明"，
+/// 而参考对特效趟的取值是 **1.0**（出处② `NeutralColorUniforms`；参考注解写的默认值也是
 /// `default:1.0`，0.01 是"我们自己的兜底"造出来的，不是作者合同里的值）。
-/// ⇒ 判据改为**结构性的**「这一趟是不是携带对象常量组的那一趟」，即 早期实现的 `baseConstSvs` 趟。
+/// ⇒ 判据改为**结构性的**「这一趟是不是携带对象常量组的那一趟」，即旧版实现的 `baseConstSvs` 趟。
 fn obj_alpha_on() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| crate::flag_default_on("WE_OBJ_ALPHA"))
 }
 
-/// `WE_FX_ALPHA=1` ⇒ **按官方 `NeutralColorUniforms` 语义喂"特效趟"的 alpha 族**（默认关）。
+/// `WE_FX_ALPHA=1` ⇒ **按参考 `NeutralColorUniforms` 语义喂"特效趟"的 alpha 族**（默认关）。
 ///
 /// ## 缺陷（与 `WE_OBJ_ALPHA` 同一个 `draw_pass` 段，但**另一类趟**）
 /// `draw_pass` 的 `P_FIXED` 段对**每一趟**无条件下发 `g_Brightness=g_UserAlpha=g_Alpha=1.0`。
 /// 对**对象底图趟**这是错的（对象常量优先，由 `WE_OBJ_ALPHA` 修）；对**特效趟**同样不是
-/// "无条件 1.0"，而是 **"材质/场景显式给了就采信、没给才是 1.0"** —— 官方 `NeutralColorUniforms`
+/// "无条件 1.0"，而是 **"材质/场景显式给了就采信、没给才是 1.0"** —— 参考 `NeutralColorUniforms`
 /// 只是**缺省值的种子**，之后材质/场景自己的 `constantshadervalues` 会覆盖它。所以特效趟里
 /// 作者显式写下的 alpha 也被我们盖掉了。
 ///
-/// ## ① 官方 shader 声明处（逐个 grep；`WE_DUMP_SHADER` 落盘的 `*.pass*.frag` 里同样出现）
+/// ## ① shader 声明处（逐个 grep；`WE_DUMP_SHADER` 落盘的 `*.pass*.frag` 里同样出现）
 ///
-/// * `assets/effects/opacity/shaders/effects/opacity.frag:7`
+/// * `场景数据`
 /// `uniform float g_UserAlpha; // {"material":"alpha","default":1.0,"range":[0.01,1]}`
 /// `16: albedo.a *= mask * g_UserAlpha;`
 ///
-/// * `assets/effects/tint/shaders/effects/tint.frag:11`
+/// * `场景数据`
 /// `uniform float g_BlendAlpha; // {"material":"alpha","default":1,"range":[0,1]}`
 /// `16: float mask = g_BlendAlpha;`
 ///
-/// * `assets/effects/colorkey/shaders/effects/colorkey.frag:9`
+/// * `场景数据`
 /// `uniform float g_KeyAlpha; // {"material":"alpha","label":"ui_editor_properties_write_alpha",`
 /// `"default":0,"range":[0,1]}`；`24: albedo.a *= mix(g_KeyAlpha, 1.0, blend);`
 ///
-/// * `assets/effects/blend/shaders/effects/blend.frag:30` 与
-/// `assets/effects/blendgradient/shaders/effects/blendgradient.frag:14`
+/// * `场景数据` 与
+/// `场景数据`
 /// `uniform float g_AlphaMultiply; // {"material":"alpha","default":1,"range":[0.0,1.0]}`
 ///
-/// * `assets/effects/edgedetection/shaders/effects/edgedetection.frag:11`（同一支 `g_BlendAlpha`）
+/// * `场景数据`（同一支 `g_BlendAlpha`）
 ///
-/// * `assets/shaders/genericimage2.frag:8/9`（对象底图**旧分支**）声明 `g_Brightness`/`g_UserAlpha`
+/// * `场景数据`（对象底图**旧分支**）声明 `g_Brightness`/`g_UserAlpha`
 ///
-/// * `assets/shaders/flat.frag:2/8`（纯色层）声明 `g_Alpha`
+/// * `场景数据`（纯色层）声明 `g_Alpha`
 ///
-/// * **边界（实测 `grep -rln ... assets/effects`）**：`g_BlendAlpha`→tint/edgedetection 等；
+/// * **边界（实测 `场景数据`）**：`g_BlendAlpha`→tint/edgedetection 等；
 /// `g_KeyAlpha`→colorkey；`g_AlphaMultiply`→blend/blendgradient；`g_UserAlpha`→**只有** opacity；
-/// **`g_Alpha`/`g_Brightness` 在 `assets/effects/**` 里 0 处**（只在 `shaders/**`）。
+/// **`g_Alpha`/`g_Brightness` 在 `场景数据` 里 0 处**（只在 `shaders/**`）。
 ///
-/// * **`g_Opacity`：官方 shader 0 处声明、早期实现也没有这个名字**（`SpecNames.cppm:118-122`
+/// * **`g_Opacity`：shader 0 处声明、旧版实现也没有这个名字**（参考行为
 /// 只有 COLOR4/COLOR/ALPHA/USERALPHA/BRIGHTNESS）⇒ **语义无法判定**，本开关不作主张。
 ///
-/// ## ② 早期实现中这些值从哪里来
+/// ## ② 旧版实现中这些值从哪里来
 ///
 /// * **同一个 label `alpha` 落到哪个名字，是"材质键 → uniform 名"的映射**，不是写死的名字：
 /// （表 `info.alias` 按每个 uniform
@@ -2380,17 +2380,17 @@ fn obj_alpha_on() -> bool {
 /// **这就是"不能一刀切"的出处**：那是 4 个不同 uniform，只有 `g_UserAlpha`（以及底图旧分支的
 /// `g_Alpha`/`g_Brightness`）在 `NeutralColorUniforms` 的名单里。
 ///
-/// *  = **种子**：
+/// * = **种子**：
 /// `G_COLOR4/G_COLOR/G_ALPHA/G_USERALPHA/G_BRIGHTNESS ← 中性值`（1 / 1 / 1 / 1 / 1）。
 /// 调用点：（内部 passthrough / final 特效节点）、
-/// `SceneTextObjectParser.cpp:633`（文字特效底）。
+/// 参考行为（文字特效底）。
 ///
 /// * 覆盖它的显式值：材质自己的 `constantshadervalues` 走
-///  →
-/// → `customShader.constValues.insert(...)`；而 `baseConstSvs` 在 `BuildMaterial` 的 `:525-527`
+/// →
+/// → `customShader.constValues.insert(...)`；而 `baseConstSvs` 在 `BuildMaterial` 的
 /// 先落下 ⇒ **材质/场景值后落、优先**。
 ///
-/// * ⇒ 官方语义 = **"显式给了就采信、没给才是中性 1.0"**；本开关把这条补到特效趟。
+/// * ⇒ 参考语义 = **"显式给了就采信、没给才是中性 1.0"**；本开关把这条补到特效趟。
 ///
 /// ## 为什么不能只看"本趟 scalars 里有没有这个名字"
 /// `lib.rs` 有一条**我们自己的**兜底：注解 `range:[lo,hi]` 且 `lo>0` 的 float，场景没给时补 `lo`。
@@ -2411,22 +2411,22 @@ pub fn fx_alpha_on() -> bool {
     *F.get_or_init(|| crate::flag_default_on("WE_FX_ALPHA"))
 }
 
-/// `WE_FX_DEFAULT=1`（**默认关**，与 `WE_FX_ALPHA` 独立 A/B）：官方「scalar 缺省机制」。
+/// `WE_FX_DEFAULT=1`（**默认关**，与 `WE_FX_ALPHA` 独立 A/B）：参考「scalar 缺省机制」。
 /// 上次 `NOTES §9` 分歧① 的修法：**特效趟**里，某个 uniform **场景没给值**时，我们这边
-/// 停在 GLSL 的 0，而官方会落 **shader 注解里的 `"default"`**。
+/// 停在 GLSL 的 0，而参考会落 **shader 注解里的 `"default"`**。
 ///
 /// ## 双出处
 ///
-/// * 出处①（一手）：官方 shader 把自己的缺省值**写在同一行的 JSON 注解**里，例如
-/// `assets/effects/blend/shaders/effects/blend.frag:30`
+/// * 出处①（一手）：shader 把自己的缺省值**写在同一行的 JSON 注解**里，例如
+/// `场景数据`
 /// `uniform float g_AlphaMultiply; // {"material":"alpha","label":"ui_editor_properties_alpha","default":1,"range":[0.0, 1.0]}`
 /// （`tint` 的 `g_BlendAlpha` default=1、`colorkey` 的 `g_KeyAlpha` default=0、
 /// `opacity` 的 `g_UserAlpha` default=1.0 —— 见 `we-scene-format` 的 `UniformDecl::default`）。
 ///
-/// * 出处②（早期实现）：
+/// * 出处②（旧版实现）：
 /// 在 `BuildMaterial` 里**先**用 `shader->default_uniforms` 播种（即注解里的 `default`），
-/// 再由 `NeutralColorUniforms`（`:61-69`）与材质/场景的 `constantshadervalues`
-/// （`LoadConstvalueImpl :909` → ）**后**落下覆盖
+/// 再由 `NeutralColorUniforms`与材质/场景的 `constantshadervalues`
+/// （`LoadConstvalueImpl :909` →）**后**落下覆盖
 /// ⇒ 「场景显式给了就采信、没给才落注解 default」。
 /// ⚠ 边界：我**只读到** `default_uniforms` 的**落地顺序**（先 default、后显式），
 /// 没有逐字读到"注解 default 一定进 default_uniforms"那一行的构造代码 ⇒ 该映射标注为
@@ -2435,7 +2435,7 @@ pub fn fx_alpha_on() -> bool {
 /// ## 判据（数据驱动，不按 id/名字特判）
 ///
 /// * **范围**只含「注解 label（`"material"` 字段）属 alpha 族」的 float —— 见 `fx_default_label`。
-/// 按 **label** 判而不是按 uniform 名硬编码：官方 `ResolveShaderMaterialKey`
+/// 按 **label** 判而不是按 uniform 名硬编码：参考 `ResolveShaderMaterialKey`
 /// 就是拿注解里的 `"material"` 当别名键 ⇒ **同一个 label
 /// `alpha` 落到 `g_UserAlpha`/`g_BlendAlpha`/`g_KeyAlpha`/`g_AlphaMultiply` 四个不同名字**。
 ///
@@ -2451,12 +2451,12 @@ pub fn fx_default_on() -> bool {
 }
 
 /// 注解 label（`"material"` 字段）是否属 **alpha 族**。
-/// 官方在 `assets/effects/**` 里给"不透明度/亮度"类 uniform 的注解 label 只有两种拼写：
+/// 参考在 `场景数据` 里给"不透明度/亮度"类 uniform 的注解 label 只有两种拼写：
 /// `"alpha"`（`opacity`→`g_UserAlpha`、`tint`/`edgedetection`→`g_BlendAlpha`、
 /// `colorkey`→`g_KeyAlpha`、`blend`/`blendgradient`→`g_AlphaMultiply`）与
 /// `"brightness"` / `"Brightness"` / `"Bright"`（底图 `genericimage*.frag` 的 `g_Brightness`）。
 /// 大小写与 `Bright` 缩写都实测存在 ⇒ 大小写不敏感、`bright` 前缀也算。
-/// ⚠ 这**不是**"按 uniform 名特判"：判的是 shader **自己声明的语义键**（早期实现的别名键），
+/// ⚠ 这**不是**"按 uniform 名特判"：判的是 shader **自己声明的语义键**（旧版实现的别名键），
 /// 名字是它的产物而不是输入 —— 所以往 shader 里加一个新的 alpha 族 uniform（只要 label 写对）
 /// 无需改这里的代码。
 pub fn fx_default_label(prop: &str) -> bool {
@@ -2470,38 +2470,38 @@ pub fn fx_default_label(prop: &str) -> bool {
 ///
 /// ## 双出处（与 `fx_default_on` 同一机制，只是范围）
 ///
-/// * 出处①（一手）：官方 shader 把缺省值写在同一行的 JSON 注解里，例如
-/// `assets/effects/waterwaves/shaders/effects/waterwaves.frag:17`
+/// * 出处①（一手）：shader 把缺省值写在同一行的 JSON 注解里，例如
+/// `场景数据`
 /// `uniform float g_Scale; // {"material":"scale",...,"default":200,"range":[0.01,1000],...}`
 /// 同文件 `g_Speeddefault:5`(`:16`)、`g_Strengthdefault:0.1`(`:19`)；
-/// `effects/shake.frag:17g_Amp default:0.1`；`effects/blend.frag:25-29`
+/// `effects/shake.frag:17g_Amp default:0.1`；`effects/blend.frag`
 /// `g_Multiply2..6 default:1`；`effects/foliagesway.vert:8g_Strength default:0.4`。
-/// 解析进 `shader::parse_shader_meta` 的 `UniformDecl::prop` / `::default`（`shader.rs:685-695`，
+/// 解析进 `shader::parse_shader_meta` 的 `UniformDecl::prop` / `::default`（`shader.rs`，
 /// 数值 default 走 `other.to_string` ⇒ `"200"` 可 `parse::<f32>`）。
 ///
-/// * 出处②（早期实现 —— 三步，**都不筛 label**）：
+/// * 出处②（旧版实现 —— 三步，**都不筛 label**）：
 ///
-/// 1. ：**每个**带注解的非纹理 uniform，
+/// 1.：**每个**带注解的非纹理 uniform，
 /// 若 `sv_json` 有 `"default"` 且是数字 ⇒ 造标量 `ShaderValue` 并 `info->svs.insert(name, sv)`。
 ///
-/// 2. ：
+/// 2.：
 /// `shader->default_uniforms = shader_info_ref.svs.clone;`
 /// ⇒ **全部**注解 default 都进 `default_uniforms`（这一步没有任何 label / `u_` 过滤）。
 ///
 /// 3. **真正上屏那一步**（关键）： 把
-/// `shader.default_uniforms` 当 `defaults` 传进 `UniformBufferBinding`；
-/// `:160-174 Update` 里**先**把 `m_defaults` 每一条推进参数表、
+/// `shader.default_uniforms` 当 `defaults` 传进 `uniform 缓冲Binding`；
+/// ` Update` 里**先**把 `m_defaults` 每一条推进参数表、
 /// **再**推 `material.customShader.constValues` 每一条 ⇒
 /// **注解 default 先落、场景/作者的显式值后落覆盖**，且**与 label 是不是 alpha 无关**。
 /// （对照： 那个 `!var.is_user || var.material.is_empty`
-/// 循环其实是**用户变量索引**的顺带播种 —— `Uniform.cpp:75` 里
-/// `is_user = name.starts_with("u_")` ⇒ 只覆盖 `u_*`；本开关走的是 `UniformBuffer`
+/// 循环其实是**用户变量索引**的顺带播种 —— 参考行为里
+/// `is_user = name.starts_with("u_")` ⇒ 只覆盖 `u_*`；本开关走的是 `uniform 缓冲`
 /// 那条**全量**路径，不是它。）
 ///
 /// * ⚠ 诚实边界：`vrento::UniformBinding::SetParameters` 的"后落覆盖"语义在外部包（未 vendor，
 /// 与上次 §9.1 的 rstd `insert` 同源）。但**调用方先 defaults 后 constValues 的顺序**
 /// 本身就是"显式值覆盖注解 default"的判据；且这与 `NeutralColorUniforms`
-/// （，`g_Color4/g_Color/g_Alpha/g_UserAlpha/g_Brightness=1`）
+/// （`g_Color4/g_Color/g_Alpha/g_UserAlpha/g_Brightness=1`）
 /// 先播种、`LoadConstvalue`（`:909`）后落下的语序同向。
 ///
 /// ## 判据（数据驱动，不按 id/名字/特效名特判）
@@ -2519,8 +2519,8 @@ pub fn fx_default_label(prop: &str) -> bool {
 /// * 只作用于**特效趟**分支（与 `fx_default_on` 同一段、同一处）—— 见本函数末尾的边界说明。
 ///
 /// ## 为什么**不**给某些 label 设白名单/黑名单
-/// 官方那一步（`UniformBuffer`）不筛 label。我们的差**只**来自"没落 default"（停在 GLSL 0
-/// 或我们自造的 `range_lo`）⇒ 任何人为排除都等于"把官方的值盖成我们造的 0/lo"。
+/// 参考那一步（`uniform 缓冲`）不筛 label。我们的差**只**来自"没落 default"（停在 GLSL 0
+/// 或我们自造的 `range_lo`）⇒ 任何人为排除都等于"把参考的值盖成我们造的 0/lo"。
 /// 唯一"天然无分歧"的是 `default` **恰好等于**我们现在给的值的那些（如 `g_Direction` default=0）。
 ///
 /// ## 为什么范围收在**特效趟**（而不是对象底图趟）
@@ -2532,7 +2532,7 @@ pub fn fx_default_label(prop: &str) -> bool {
 /// * 底图趟里剩下的分歧（`genericimage2/4` 的 `g_EmissiveBrightness default:1`、
 /// `g_Roughness 0.5/0.7`、`g_Metallic`、`g_Reflectivity 1`、`g_ReflectivityDistance 4`）
 /// **全部**在 `#if LIGHTING || REFLECTION` / `#if REFLECTION && NORMALMAP` / `#if EMISSIVE_MAP`
-/// 守卫内（`assets/shaders/genericimage2.frag:20/23-28/45-48/118/152`）⇒ 只有开灯/反射时才是活代码。
+/// 守卫内（`场景数据`）⇒ 只有开灯/反射时才是活代码。
 /// 本语料默认这些 combo 关（本单实测：见 NOTES 诊断表 J 与 `WE_MAT_COMBOS` 组合护栏）。
 ///
 /// * 诊断表（NOTES §1 表 J）已把这一类**逐条列出**，标明"声明 file:line / default / 我们现在给什么"，
@@ -2543,42 +2543,42 @@ pub fn fx_default_all_on() -> bool {
 }
 
 /// `WE_FX_DEFAULT_VEC=1`（**默认关**，与 `WE_FX_DEFAULT` / `WE_FX_DEFAULT_ALL` **独立 A/B**）：
-/// 官方「**向量/矩阵族**注解 `default`」缺省机制 —— 上面两条只兜标量 `float`，向量族一律不兜
+/// 参考「**向量/矩阵族**注解 `default`」缺省机制 —— 上面两条只兜标量 `float`，向量族一律不兜
 /// （我们停在 GLSL 的 0）。`foliagesway` 的 `g_CornerWeights`（`vec4` 注解 default `"1 1 0 0"`）
 /// 正是被这一条打死的：场景没给 ⇒ 我们给 0 ⇒ `weight ≡ 0` ⇒ 顶点形变恒 0 ⇒
 /// **该特效趟建起来了但像素 0 变化**。
 ///
-/// ## 双出处（与 scalar 那一条**同一机制** —— 官方并没有给向量单开一条路）
+/// ## 双出处（与 scalar 那一条**同一机制** —— 参考并没有给向量单开一条路）
 ///
-/// * 出处①（一手，官方 shader 把自己的缺省值写在同一行注解里）：
-/// `assets/effects/foliagesway/preview/shaders/effects/foliagesway.vert:9-10`
+/// * 出处①（一手，shader 把自己的缺省值写在同一行注解里）：
+/// `场景数据`
 /// `uniform vec2 g_DirectionWeights; // {"material":"Direction weights","default":"1 0.2"}`
 /// `uniform vec4 g_CornerWeights; // {"material":"Corner weights","default":"1 1 0 0"}`
-/// （同一对在 `assets/effects/foliagesway/shaders/effects/foliagesway.vert:11-12`、
-/// `assets/presets/fern/preview/shaders/effects/foliagesway.vert:9-10` 重复出现。）
+/// （同一对在 `场景数据`、
+/// `场景数据` 重复出现。）
 ///
-/// * 出处②（早期实现 —— 三段，逐字；与 `fx_default_all_on` 的三段**同一处**）：
+/// * 出处②（旧版实现 —— 三段，逐字；与 `fx_default_all_on` 的三段**同一处**）：
 ///
-/// 1. ，非纹理 uniform 的
-/// **同一个分支**里：`default` 是**字符串** ⇒ `GetJsonValue(**value, values)` 取成
+/// 1.，非纹理 uniform 的
+/// **同一个分支**里：`default` 是**字符串** ⇒ `字段读取(**value, values)` 取成
 /// `Vec<float>` 再 `sv = ShaderValue(values.as_slice)`；`default` 是**数字** ⇒ 单分量。
-/// ⇒ 官方把"向量 default"与"标量 default"当**同一件事**，差别只在字面量形态；
+/// ⇒ 参考把"向量 default"与"标量 default"当**同一件事**，差别只在字面量形态；
 /// 那一步**既不筛 `material` label、也不筛类型**（`info->svs.insert(名字, sv)` 对每个
 /// 带注解的非纹理 uniform 都执行）。
 ///
 /// 2.
 /// `shader->default_uniforms = shader_info_ref.svs.clone;` ⇒ 全部进 `default_uniforms`。
 ///
-/// 3.  先推 `m_defaults`
+/// 3. 先推 `m_defaults`
 /// **再**推 `material.customShader.constValues`（作者显式值后落 ⇒ 覆盖），
-/// 注入点在 `:289-294`（`shader.default_uniforms.clone` 当 `defaults` 传进去）。
+/// 注入点在 （`shader.default_uniforms.clone` 当 `defaults` 传进去）。
 ///
 /// * 出处③（**字面量切分规则**，一手）： 的 `ArrayComponents`——
 /// 字符串**含 `,`** ⇒ 按 `,` 切且每段 `trim_ascii`；否则按（单）空格切。
-/// 另 `:143-151` 数字分支接受裸数字、`:154-172` 数组分支接受 JSON 数组。
-/// ⚠ **偏差（写明）**：官方是 `split_once(" ")`，遇**连续空格**会切出空段 ⇒
+/// 另 数字分支接受裸数字、 数组分支接受 JSON 数组。
+/// ⚠ **偏差（写明）**：参考是 `split_once(" ")`，遇**连续空格**会切出空段 ⇒
 /// `ParseNumber("")` 失败 ⇒ **整条 default 作废**；我们过滤空段（更宽容）。
-/// 只读扫描：官方库 342 处向量 default **0 处**含连续空白 ⇒ 该偏差在当前官方素材上不可观测。
+/// 只读扫描：参考库 342 处向量 default **0 处**含连续空白 ⇒ 该偏差在当前参考素材上不可观测。
 ///
 /// * ⚠ 诚实边界：`vrento::UniformBinding::SetParameters` 的"后落覆盖"语义在**外部包**
 /// （未 vendor，与 `fx_default_all_on` 那条同源），判据是**调用方先 defaults 后 constValues
@@ -2589,19 +2589,19 @@ pub fn fx_default_all_on() -> bool {
 /// ## 判据（数据驱动，不按 id / 名字 / 特效名特判）
 ///
 /// * 范围 = 注解 label（`"material"` 字段）**非空** 且声明类型属 `vec2/vec3/vec4/mat3/mat4`
-/// （见 `lib.rs::ann_vec_ty`；`ivec*`/`bvec*`/`mat2` 在官方库 **0 处**，且 `Value` 没有
+/// （见 `lib.rs::ann_vec_ty`；`ivec*`/`bvec*`/`mat2` 在参考库 **0 处**，且 `Value` 没有
 /// 2×2 变体、`set_uniform` 也没有整段上传 `ivec/bvec` 的路径 ⇒ **不主张**）。
 ///
 /// * `default` 必须能**切出恰好 N 个能解析的数字**（N = 该类型分量数）；切不出 / 分量数不符
-/// ⇒ **跳过**（不猜、不补 0）。官方库里唯一的反例是 `shaders/editorpaintbrush.frag:7/9`
-/// （声明 `vec4` 但 default 只有 2/3 个分量）—— 那两处官方值本身也就 ≈0，跳过 ⇒ 与现状同效。
+/// ⇒ **跳过**（不猜、不补 0）。参考库里唯一的反例是 `shaders/editorpaintbrush.frag:7/9`
+/// （声明 `vec4` 但 default 只有 2/3 个分量）—— 那两处参考值本身也就 ≈0，跳过 ⇒ 与现状同效。
 ///
 /// * 本趟 scalars 里已有本名（= 作者显式值）⇒ **不覆盖**（显式优先）。
 ///
 /// * 放在 scalar 注解 default **之后**、`range_lo` 兜底 **之前**
 /// （注解 default 优先于我们自造的近似值；`range_lo` 兜底只管 `float`，两者不重叠）。
 ///
-/// * 只作用于**特效趟**分支（与 `fx_default_on` / `fx_default_all_on` 同一段）。官方是
+/// * 只作用于**特效趟**分支（与 `fx_default_on` / `fx_default_all_on` 同一段）。参考是
 /// **per-shader**（不区分底图/特效），我们收在特效趟是为了不与 `WE_OBJ_ALPHA` /
 /// `WE_OBJ_COLOR` / `draw_pass` 的 `P_FIXED` 段打架（同 `fx_default_all_on` 的边界说明）；
 /// 底图趟那几条（`genericimage2.frag` 的 `g_EmissiveColor` 等）已由诊断表逐条列出，
@@ -2635,7 +2635,7 @@ pub fn fx_dbg_family(name: &str) -> bool {
     )
 }
 
-/// 这一趟是否携带**对象常量组**（= 早期实现 `baseConstSvs` 对应的那一趟：对象色 + 对象 alpha 都在这里）。
+/// 这一趟是否携带**对象常量组**（= 旧版实现 `baseConstSvs` 对应的那一趟：对象色 + 对象 alpha 都在这里）。
 /// 判据只用该组**自己**写下的两个名字 `g_Color4` / `g_Color`：全仓 grep 显示它们只有
 /// `lib.rs::obj_scalars`（`lib.rs:4012`/`4016`）**一处**写入 ⇒ "本趟 = 对象底图趟"这个事实
 /// 是**从数据里读**出来的，不看对象 id/名字、不按场景特判、也不新增结构体字段。
@@ -2762,12 +2762,12 @@ impl Gl {
         self.make_layer_uv(vs_src, fs_src, tex, [1.0, 1.0])
     }
 
-    /// 官方铁律③：特效/后处理趟的四边形是 **2×2 常量卡片**，配 `ortho(2,2)`
+    /// 实现约束③：特效/后处理趟的四边形是 **2×2 常量卡片**，配 `ortho(2,2)`
     /// 的相机 ⇒ 顶点就是 **±1**，与本渲染器 `[-1,1]` 的单位四边形**逐位等价**
     /// （`full_q` = 单位阵）。
     /// 唯一差别在 **uv**：WE 在 `flag & 2` 时做 **0.15 texel 内缩**
     /// （`uvEnd - 0.15/texSize`，`uv0` 不动；`flag & 4` 再翻 v）。这里的 `rt` 就是
-    /// **本趟目标 RT 的像素尺寸**（= `T0`），所以内缩量与官方同一个量纲。
+    /// **本趟目标 RT 的像素尺寸**（= `T0`），所以内缩量与参考同一个量纲。
     pub fn make_fx_card(
         &self,
         vs_src: &str,
@@ -2780,7 +2780,7 @@ impl Gl {
         self.make_layer_uv(vs_src, fs_src, None, [1.0 - d / w, 1.0 - d / h])
     }
 
-    /// `make_layer` 的本体：`uv1` = 右上角纹理坐标（缺省 `(1,1)`；官方卡片内缩时 <1）。
+    /// `make_layer` 的本体：`uv1` = 右上角纹理坐标（缺省 `(1,1)`；参考卡片内缩时 <1）。
     fn make_layer_uv(
         &self,
         vs_src: &str,
@@ -2900,12 +2900,12 @@ impl Gl {
         }
     }
 
-    /// （`WE_FX_CARDSPACE`）：把一趟的**顶点几何**换成官方"卡片网格"空间。
+    /// （`WE_FX_CARDSPACE`）：把一趟的**顶点几何**换成参考"卡片网格"空间。
 ///
     /// # 为什么（双出处）
-    /// 官方给**图像对象每一趟**的顶点几何都是同一张卡片网格：
+    /// **图像对象每一趟**的顶点几何都是同一张卡片网格：
 ///
-    /// * ① 一手（几何构造）：`GenCardMesh`：`left = -(size.x/2)+off.x` …
+    /// * ① 一手（几何构造）：`卡片网格`：`left = -(size.x/2)+off.x` …
     /// `right = size.x/2+off.x` ⇒ 顶点是 **`±size/2` 的对象像素空间**；
 ///
     /// * ② 一手（谁在用）：（底图趟 `mesh`、收尾趟 `effct_final_mesh` 都用它）；
@@ -2913,15 +2913,15 @@ impl Gl {
     /// 卡片网格，相机 `effect_cam` 又是 `MakeOrthographic(effect_extent.w, effect_extent.h, …)`
     /// ⇒ 卡片网格映射到整张 RT。
     /// 我们用 **`±1` 单位四边形**，把 `scale(size/2)` 折进 MVP。两者**只在没有顶点位移时**等价；
-    /// 一旦顶点着色器改 `position`（官方 shader 明确是在**对象像素**里改，例如
-    /// `assets/effects/foliagesway/preview/shaders/effects/foliagesway.vert:32-33`
+    /// 一旦顶点着色器改 `position`（shader 明确是在**对象像素**里改，例如
+    /// `场景数据`
     /// `position.x += dot(sines,CAST4(1.0)) * g_Strength * weight * g_DirectionWeights.x`），
-    /// 同一个 `δ`：官方走 `δ` 个对象像素，我们走 `δ·(size/2)` 个对象单位 ⇒ **误差 `(size/2)` 倍**。
+    /// 同一个 `δ`：参考走 `δ` 个对象像素，我们走 `δ·(size/2)` 个对象单位 ⇒ **误差 `(size/2)` 倍**。
 ///
     /// # 边界（**不能**换的情形）
-    /// 官方文档：`fullscreen` 才是
+    /// 格式文档：`fullscreen` 才是
     /// "**signed unit quad**"特例 —— 那种趟的 shader 直接 `gl_Position = vec4(a_Position,1.0)`
-    /// （官方 `assets/shaders/effects/blur_precise_gaussian.vert` 的 `#else VERTICAL` 分支；
+    /// （参考 `场景数据` 的 `#else VERTICAL` 分支；
     /// 我们的对应物见 `wants_raw_position`）。判据只用**编译产物 + 顶点源码**：
 ///
     /// * `g_ModelViewProjectionMatrix` 链接后仍然 active（否 ⇒ 顶点就是裁剪空间，不能换）；
@@ -2946,20 +2946,20 @@ impl Gl {
     /// `g_Bones` **是否 active**），而不是"顶点源码里有没有那个字符串"。
 ///
     /// # 为什么必须有它（`WE_BASE_CARDSPACE` 的底图趟）
-    /// 官方底图趟用的 `assets/shaders/genericimage2.vert` 把
-    /// `uniform mat4 g_ViewProjectionMatrix;` 放在 `#if LIGHTING` 里（同文件 `:55-56`）、
-    /// `#define M_VP g_ViewProjectionMatrix` 放在 `#if LIGHTING || REFLECTION` 里（`:40-52`）。
+    /// 参考底图趟用的 `场景数据` 把
+    /// `uniform mat4 g_ViewProjectionMatrix;` 放在 `#if LIGHTING` 里（同文件）、
+    /// `#define M_VP g_ViewProjectionMatrix` 放在 `#if LIGHTING || REFLECTION` 里。
     /// 默认这些 combo 全是 0 ⇒ **那两支根本没编译进去**，链接后 `g_ModelViewProjectionMatrix`
     /// 才是 active 的那个（`:164 gl_Position = mul(vec4(localPos, 1.0), M_MVP);`）——
     /// 但**源码字符串里有** `g_ViewProjectionMatrix` ⇒ 源码判据会把**所有底图趟**一律误拒
-    /// （实测 `3704273480` 的 12 个作用域对象全部 `card_ok=false`，开关等于没接）。
+    /// （实测 `测试场景` 的 12 个作用域对象全部 `card_ok=false`，开关等于没接）。
     /// 编译产物判据只认"链接后真的 active 的那一个"：
 ///
     /// * LIGHTING 那一支编译进来时走 `g_ModelMatrix`(+`g_ViewProjectionMatrix`)，
     /// 那时 `g_ModelViewProjectionMatrix` 反而 inactive ⇒ **仍然被拒**（保守，安全）；
 ///
     /// * 纯 MVP 那一支（`M_MVP = g_ModelViewProjectionMatrix`）⇒ 放行。
-    /// 另加两条**顶点位移**来源的编译期判据（官方 `genericimage3/4.vert` 的
+    /// 另加两条**顶点位移**来源的编译期判据（参考 `genericimage3/4.vert` 的
     /// `#if MORPH / #if SKINNING` 会改 `localPos`）⇒ 那两项 active 时也拒。
     pub fn make_layer_card_vp(
         &self,
@@ -3049,7 +3049,7 @@ impl Gl {
     /// 用**自定义四边形**编译图层（shape 对象的"直接绘制四边形"）。
     /// `quads` = 4 个角点 `[x, y, u, v]`：x/y 是**单位四边形坐标**（[-1,1]，因为我们的
     /// MVP 按 `size/2` 缩放），u/v 是该角点的纹理坐标。内部展开成两个三角形
-    /// （顶点序 `0,2,1 / 0,3,2`，与参考实现 `GenDirectDrawQuadMesh` 一致）。
+    /// （顶点序 `0,2,1 / 0,3,2`，与实现 `单位四边形` 一致）。
     /// V 反向的那一份也一起建 —— 直接赋给 `vao`/`vao_flip_v`，这样"裸 `a_Position` 的趟要用
     /// V 反向四边形"那套逻辑对自定义网格同样生效。
     pub fn make_mesh_layer(
@@ -3301,8 +3301,8 @@ impl Gl {
 /// **顶点序与 uv 与 `Gl::make_layer` 的那两个字面量数组逐位一致**，
 /// 只是位置乘上调用方给的两个半尺寸（`half = [1,1]` ⇒ 就是原来那个单位四边形：
 /// `×1.0` 是精确运算，`[0,0]`/`[1,1]` 的 uv 一个位都不差）。
-/// `half = 官方卡片网格的半尺寸`（= `GenCardMesh` 的 `size/2`）⇒ 顶点落在
-/// **对象像素空间**，与官方 shader 里 `position` 的语义一致（见 `Gl::make_layer_card`）。
+/// `half = 参考卡片网格的半尺寸`（= `卡片网格` 的 `size/2`）⇒ 顶点落在
+/// **对象像素空间**，与 shader 里 `position` 的语义一致（见 `Gl::make_layer_card`）。
 pub fn card_quad_verts(half: [f32; 2], flip_v: bool) -> [f32; 30] {
     // 两个三角形：(-1,-1),(1,-1),(1,1) 与 (-1,-1),(1,1),(-1,1)
     const P: [[f32; 2]; 6] = [
@@ -3822,7 +3822,7 @@ impl Gl {
 
     /// 把一块 dmabuf 平面导入成 GL 贴图（`EGL_LINUX_DMA_BUF_EXT`）。
     /// 返回 `(贴图, DmaBufImage)`：**图像必须活到贴图用完**（销毁顺序：先删贴图再 `release_dma_buf`）。
-    /// `fourcc` 直接来自导出方（NV12 = 平面0  + 平面1 `GR88`）
+    /// `fourcc` 直接来自导出方（NV12 = 平面0 + 平面1 `GR88`）
     /// **modifier 必须原样带上** —— 本机 VAAPI 出的 NV12 带 AMD 平铺 modifier
     /// （实测 `0x200000000000901` = AMD_FMT_MOD + TILE_VER_GFX9 + TILE `GFX9_64K_S`，DCC 位=0），
     /// 当成线性布局去读画面就花了。驱动不认这个 modifier 时会直接 `EGL_BAD_PARAMETER`
@@ -4237,7 +4237,7 @@ mod tests {
     fn material_blend_mapping_matches_reference() {
         assert_eq!(Blend::of_material(Some("translucent")), Blend::Translucent);
         assert_eq!(Blend::of_material(Some("additive")), Blend::Additive);
-        // WE 的 `normal` / `disabled` / 认不出来 / 没写 ⇒ 关混合（对齐 早期实现 ParseBlendMode）
+        // WE 的 `normal` / `disabled` / 认不出来 / 没写 ⇒ 关混合（对齐旧版实现 ParseBlendMode）
         assert_eq!(Blend::of_material(Some("normal")), Blend::Opaque);
         assert_eq!(Blend::of_material(Some("disabled")), Blend::Opaque);
         assert_eq!(Blend::of_material(None), Blend::Opaque);
@@ -4246,7 +4246,7 @@ mod tests {
         assert_eq!(Blend::of_object(Some("translucent"), 0), Blend::Translucent);
     }
 
-    /// 第 3 轮：`colorBlendMode` 1..30 的正确语义（早期实现 `ApplyLayerColorBlend` 只塞 combo、
+    /// 第 3 轮：`colorBlendMode` 1..30 的正确语义（旧版实现 `ApplyLayerColorBlend` 只塞 combo、
     /// **不动 GL 混合状态**）。默认仍走旧行为（加法），忠实版走 `WE_CBM_MATERIAL=1`。
     #[test]
     fn object_color_blend_mode_1_to_30_keeps_material_blending_when_faithful() {
@@ -4268,7 +4268,7 @@ mod tests {
     /// K1：`plan_of_object` —— 1..30 走 **shader 内 `ApplyBlending`**（塞 combo、GL 混合 = 材质），
     /// 0 / 31 不塞 combo（31 恒加法、0 看材质），开关关着时与旧行为**逐值一致**。
     #[test]
-    fn cbm_plan_matches_official_semantics_and_is_inert_when_off() {
+    fn cbm_plan_matches_reference_semantics_and_is_inert_when_off() {
         // 开关关 ⇒ 与旧路径逐值相同（0/31 与 1..30/>31 三档都核）
         for material in [None, Some("translucent"), Some("additive"), Some("normal")] {
             for cbm in [0i32, 1, 5, 10, 30, 31, 32, 47, -1] {
@@ -4287,7 +4287,7 @@ mod tests {
         for on in [false, true] {
             assert_eq!(Blend::plan_of_object(Some("translucent"), 0, on), (Blend::Translucent, None));
             assert_eq!(Blend::plan_of_object(Some("translucent"), 31, on), (Blend::Additive, None));
-            // 非正数（0 已判过，-1 落这里）不塞（LWE 的 `> 0` 门）
+            // 非正数（0 已判过，-1 落这里）不塞（独立实现的 `> 0` 门）
             assert_eq!(Blend::plan_of_object(Some("translucent"), -1, on), (Blend::Additive, None));
         }
     }

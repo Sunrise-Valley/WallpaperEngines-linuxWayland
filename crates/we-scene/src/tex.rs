@@ -110,7 +110,7 @@ fn png_dims(b: &[u8]) -> Option<(u32, u32)> {
 
 /// PNG 结尾（IEND 之后含 4 字节 CRC）。
 ///
-/// ⚠ 必须校验 `i + 8 <= b.len()`：截断的 PNG 里 `IEND` 可能落在最后 1..7 字节，
+/// ⚠ 必须校验 `i + 8 <= b.len`：截断的 PNG 里 `IEND` 可能落在最后 1..7 字节，
 /// 旧实现直接返回越界下标，调用点 `blob[..end]` 会 panic（内核 `panic=abort`）。
 fn png_end(b: &[u8]) -> Option<usize> {
     let i = find(b, b"IEND")?;

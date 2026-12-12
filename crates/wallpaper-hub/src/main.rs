@@ -94,9 +94,9 @@ fn main() -> cosmic::iced::Result {
     }
 
     // ★ 单实例：任务栏/启动器图标再点一次 ≠ 开第二个窗口。
-    //   抢不到 socket 就说明已经有一个在跑 —— 给它发一条 `show`（它走托盘「显示主窗口」
-    //   同一条路把窗口从最小化里叫回来），本进程**立刻退出**，绝不叠第二个窗口。
-    //   放在 i18n / 主题 / 事件循环之前：第二实例的开销就是一次 connect + 一行文本。
+    // 抢不到 socket 就说明已经有一个在跑 —— 给它发一条 `show`（它走托盘「显示主窗口」
+    // 同一条路把窗口从最小化里叫回来），本进程**立刻退出**，绝不叠第二个窗口。
+    // 放在 i18n / 主题 / 事件循环之前：第二实例的开销就是一次 connect + 一行文本。
     match single::claim() {
         single::Startup::Primary(listener) => single::serve(listener),
         single::Startup::AlreadyRunning => {
@@ -138,12 +138,12 @@ fn main() -> cosmic::iced::Result {
                 .min_height(app::WIN_MIN.1),
         )
         // ★ 关窗口 ≠ 退出进程：X 会真的销毁窗口（从任务栏消失），桌面上不留任何
-        //   本程序窗口；程序留在托盘、内核照常跑，托盘「显示主窗口」重建窗口。
-        //   libcosmic 用 iced::daemon 起事件循环，零窗口时事件循环不会退出。
-        //   真正退出只有一条路：托盘「退出」或 SIGTERM/SIGINT（见 app::quit）。
+        // 本程序窗口；程序留在托盘、内核照常跑，托盘「显示主窗口」重建窗口。
+        // libcosmic 用 iced::daemon 起事件循环，零窗口时事件循环不会退出。
+        // 真正退出只有一条路：托盘「退出」或 SIGTERM/SIGINT（见 app::quit）。
         .exit_on_close(false);
 
-    // --win-w / --win-h <像素>：只给**截图**用 —— 把窗口放到想要的尺寸再截
+    // --参考-w / --参考-h <像素>：只给**截图**用 —— 把窗口放到想要的尺寸再截
     // （本机没有输入模拟工具，改不了窗口大小）。两个都省 = 用默认尺寸。
     let argv: Vec<String> = std::env::args().collect();
     let arg_of = |name: &str| -> Option<f32> {
@@ -180,7 +180,7 @@ fn main() -> cosmic::iced::Result {
     // 事件循环**返回**是"静默退出"的唯一看不见的出口：run 正常返回 ⇒ 进程退出码 0、
     // 没有任何 panic/error（journal 里只剩 systemd 的 Consumed 行）。这里把它钉出来。
     //
-    // 退出闸门：AppModel::drop 已经调过 `kernel::shutdown()`（停掉 UI 属主的内核）；
+    // 退出闸门：AppModel::drop 已经调过 `kernel::shutdown`（停掉 UI 属主的内核）；
     // 这里再调一次是因为 `run` 返回的路径上 Drop 的时机依赖实现，而 shutdown
     // 是幂等的 —— 多这一下不会重复停，只会保证"进程走之前内核一定处理完"。
     kernel::shutdown();

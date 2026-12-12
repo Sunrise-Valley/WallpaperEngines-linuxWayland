@@ -3,9 +3,9 @@
 //! Wallpaper Engine 创意工坊的后端：搜索 + 元数据 + 缩略图。
 //!
 //! **全程零登录**：
-//!   * 搜索/翻页 → 抓公开的 workshop browse 页面（拿 ID）
-//!   * 元数据   → 公开接口 `ISteamRemoteStorage/GetPublishedFileDetails`（无需 key）
-//!   * 缩略图   → 直接下 `preview_url`
+//! * 搜索/翻页 → 抓公开的 workshop browse 页面（拿 ID）
+//! * 元数据 → 公开接口 `ISteamRemoteStorage/GetPublishedFileDetails`（无需 key）
+//! * 缩略图 → 直接下 `preview_url`
 //!
 //! 订阅/下载**不在这里做**（2026-10-21 起程序里也**没有任何登录/订阅入口**了）：
 //! 需要账号的动作请用详情面板的 [工坊页] 在浏览器/Steam 客户端里完成。
@@ -27,13 +27,13 @@
 //! 因此本模块：
 //!
 //! 1. **有上限地并发**：缩略图 12 路、详情按 30 条/批最多 3 批并行（`crate::config::WS_*`），
-//!    工作队列动态派发 —— 谁先下完谁接着下下一张，不被最慢的那张拖住。
+//! 工作队列动态派发 —— 谁先下完谁接着下下一张，不被最慢的那张拖住。
 //! 2. **每条请求都有超时**：建连 4s / 响应头 6s / 响应体 8s / 总 12s；
-//!    另外每个阶段有 wall-clock 预算，超预算只跳过不再重试。
+//! 另外每个阶段有 wall-clock 预算，超预算只跳过不再重试。
 //! 3. **失败隔离 + 一次重试**：单条失败（超时/断连/5xx/429）跳过并计数，绝不让整批失败；
-//!    4xx 等永久错误不重试。失败条数通过 [`Stats`] 回给界面。
+//! 4xx 等永久错误不重试。失败条数通过 [`Stats`] 回给界面。
 //! 4. **落盘缓存**（缩略图 30 天 / 详情 24h / 搜索页 5min）：二次进入 0 网络。
-//!    缓存写盘走「临时文件 + rename」，半截文件不会被当成命中。
+//! 缓存写盘走「临时文件 + rename」，半截文件不会被当成命中。
 //!
 //! # 线程模型（不许阻塞 UI）
 //!
@@ -41,7 +41,7 @@
 //!
 //! * 界面一次性读取：`tokio::task::spawn_blocking(|| workshop::search(..))`（app.rs 现用这条路）；
 //! * 渐进式加载（先出条目、再补缩略图）：[`search_entries`] + [`load_thumbs`]，
-//!   或直接 [`prefetch_thumbs`]（自己起线程，立刻返回）。
+//! 或直接 [`prefetch_thumbs`]（自己起线程，立刻返回）。
 //!
 //! 任何情况下 UI 线程只做 `Handle::from_bytes` 这种 O(1) 的包装，不做网络、不做解码。
 //!
@@ -49,9 +49,9 @@
 //!
 //! `ignore
 //! // Message::DiscoverRunSearch:
-//! //   1) 阶段一：search_entries()          → 拿到条目就 DiscoverResult（缓存命中时几十毫秒出内容）
-//! //   2) 阶段二：discover_thumb_stream()   → 后台并发下缩略图，**每下到一张就发一条消息**
-//! //      （Message::DiscoverThumb）⇒ 界面逐张补图；结束后一条 Message::DiscoverThumbsDone
+//! // 1) 阶段一：search_entries → 拿到条目就 DiscoverResult（缓存命中时几十毫秒出内容）
+//! // 2) 阶段二：discover_thumb_stream → 后台并发下缩略图，**每下到一张就发一条消息**
+//! // （Message::DiscoverThumb）⇒ 界面逐张补图；结束后一条 Message::DiscoverThumbsDone
 //! `
 
 use std::collections::{BTreeSet, HashMap};
@@ -110,7 +110,7 @@ pub const SORTS: [(&str, &str); 4] = [
     ("mostsubscribed", "订阅最多"),
 ];
 
-// ── 筛选：与 Win 版 WE 的筛选面板**逐项一致**（黑名单取反）─────────────────────
+// ── 筛选：与桌面版 WE 的筛选面板**逐项一致**（黑名单取反）─────────────────────
 //
 // 词表与语义**不是猜的**：来源是 `artifacts/we-ui-filters-20261022/` 里的筛选规格
 // （6 组、真实 tag 值、默认值、查询语义；本仓界面渲染 4 组：来源组已按
@@ -119,12 +119,12 @@ pub const SORTS: [(&str, &str); 4] = [
 //
 // * **勾选 = 不排除**（不是"必须有"）；**未勾的**才进 `excludedtags[]`
 // * 组内 **OR**、组间 **AND** 天然成立（同一个组只有未勾的进排除表 = OR；
-//   多组各自的排除表叠在一条查询里 = AND）
+// 多组各自的排除表叠在一条查询里 = AND）
 // * 某组**全不勾**时追加字面量 `"Unspecified"`（WE 的保底）—— 否则"全不选"
-//   在 Steam 那边等于"不筛"，会返回全部而不是空
+// 在 Steam 那边等于"不筛"，会返回全部而不是空
 // * `requiredtags[]` 只由两处写入：`Approved`（"仅显示"组）、三态 utility 标签设成"仅"
 // * 因此**一页只发一次请求**：上一版用 `requiredtags[]` + "多组合并集"模拟组内 OR，
-//   实测结果推翻了它 —— `excludedtags[]` 一次就能表达，不需要叉乘。
+// 实测结果推翻了它 —— `excludedtags[]` 一次就能表达，不需要叉乘。
 
 /// 某个组的选项里"空组保底"用的字面量（WE 写死的字符串，不是真标签）。
 pub const UNSPECIFIED_FALLBACK: &str = "Unspecified";
@@ -204,7 +204,7 @@ pub const G_TAGS: &str = "tags";
 /// 四个"黑名单"组。**没有**"仅显示"组：它不是黑名单
 /// （勾上 = 进 `requiredtags[]` / 额外排除），单独用 [`SHOW_ONLY`] 表示。
 ///
-/// **「来源」组已删**（2026-10-22 用户要求：Official/Workshop/Local 对这套只有
+/// **「来源」组已删**（2026-10-22 用户要求：参考/Workshop/Local 对这套只有
 /// 浏览+属性的界面没有意义）。它原来是纯本地组（`query_backed == false`），
 /// 不进任何查询参数 ⇒ 删掉不影响 Steam 请求；配置里残留的 `source:*` 行会被
 /// [`Filter::from_lines`] 当成"组不在词表里"丢掉。
@@ -387,7 +387,7 @@ pub const GROUPS: [Group; 4] = [
                 Opt::on("Technology", "科技"),
                 Opt::on("Television", "电视节目"),
                 Opt::on("Vehicle", "汽车"),
-                // C++ 的数组以它开头，scripts.js 把它挪到末尾再渲染 ⇒ 界面顺序照抄
+                // 标准实现 的数组以它开头，scripts.js 把它挪到末尾再渲染 ⇒ 界面顺序沿用
                 Opt::off("Unspecified", "未指定样式"),
             ],
         }],
@@ -492,7 +492,7 @@ pub struct Query {
 /// 多选筛选状态。**与 WE 同构**：每个选项一个 bool，`true` = 勾选 = **不排除**。
 ///
 /// 只存"未勾选项"这一半（其余按默认值补齐）：默认值是 `filters.json` 里的
-/// `defaults.workshop`，所以 `Filter::default()` **就是 WE 的默认筛选**
+/// `defaults.workshop`，所以 `Filter::default` **就是 WE 的默认筛选**
 /// （排除 Application、只留大众级、分辨率全勾、标签全勾除 Unspecified）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filter {
@@ -607,7 +607,7 @@ impl Filter {
     }
 
     /// 重置为**默认值**（不是清空）＋套 `defaultfilterconfig`。
-    /// WE 的"重置过滤器"就是这条路径（`callbackResetFilter()`）。
+    /// WE 的"重置过滤器"就是这条路径（`callbackResetFilter`）。
     pub fn reset(&mut self) {
         self.reset_with(&DefaultFilterConfig::default());
     }
@@ -647,7 +647,7 @@ impl Filter {
     }
 
     /// 一行摘要（收起时/日志用）：只列**与默认不同**的组，形如
-    /// `类型 4/5 · 标签 20/25 · 仅显示 广受好评`
+    /// `类型 4/5 · 标签 20/25 · 仅显示广受好评`
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
         if !self.only.is_empty() {
@@ -989,7 +989,7 @@ pub fn load_thumbs(items: &[Item], want: usize, stats: &mut Stats) -> Vec<(Strin
 ///
 /// 与 [`load_thumbs`] 的区别：后者要等这一批**全部**下完才返回（界面那一下只能整批刷新），
 /// 本函数边下边回调 ⇒ 界面可以一张一张地补图（工坊页用的就是它）。
-/// 回调从工作线程调用、必须轻量且非阻塞；`want` 一般传 `items.len()`（全部都要）。
+/// 回调从工作线程调用、必须轻量且非阻塞；`want` 一般传 `items.len`（全部都要）。
 /// **阻塞式**：调用方要放在后台线程里（app.rs 用 `Task::stream` + 一个后台线程包住它）。
 pub fn load_thumbs_streaming(
     on_thumb: &(dyn Fn(String, Vec<u8>) + Sync),
@@ -1547,8 +1547,8 @@ pub fn extract_ids_counted(html: &str) -> (Vec<String>, usize) {
 /// 数字归一化 —— 那些都是"猜两条是不是同一个"，而 id 相等本来就够判；多做的归一化只会制造
 /// **误合并**的机会（把两条真的不同的条目并成一条，比多列一格更糟）。
 /// **绝不按标题**判断：工坊里标题极像、甚至完全同名的条目是**常态**（实测：
-/// `SteamLogoShattered` 2481886649 与 `SteamLogoShattered CUSTOMUIZABLE V2` 2956412281 是同一个
-/// 作者的两个不同条目；`Red Samurai` 3533946942 与 `red samurai` 2658466642 也是两条），
+/// `测试场景` 测试场景与 `测试场景 CUSTOMUIZABLE V2` 测试场景是同一个
+/// 作者的两个不同条目；`Red Samurai` 测试场景与 `red samurai` 测试场景也是两条），
 /// 按标题合并就会把它们吞掉。
 ///
 /// # 留哪一条（数据驱动、可解释）
@@ -1596,7 +1596,7 @@ fn completeness(item: &Item) -> u8 {
 }
 
 /// 一次结果的收尾：按 id 折叠 + 记数 + 留一行日志。
-/// `search()` / `search_entries()` 两条出条目的路都走它，所以"上屏的列表"必然是去重过的。
+/// `search` / `search_entries` 两条出条目的路都走它，所以"上屏的列表"必然是去重过的。
 fn finish_items(items: Vec<Item>, stats: &mut Stats) -> Vec<Item> {
     let (kept, dropped) = dedupe_by_id(items);
     stats.duplicates = dropped.len();
@@ -1786,7 +1786,7 @@ fn thumbs_cached_each(
     thumbs_cached_at(&cache_root(), items, want, stats, on_thumb)
 }
 
-/// 同上，但缓存根目录由调用方给（测试用临时目录注入，避免碰全局 `cache_root()`）。
+/// 同上，但缓存根目录由调用方给（测试用临时目录注入，避免碰全局 `cache_root`）。
 fn thumbs_cached_at(
     root: &Path,
     items: &[Item],
@@ -2192,7 +2192,7 @@ mod tests {
 
     /// ② 关键的**假阳性护栏**：不同 id、标题极像（甚至一模一样）⇒ 一条都不许并。
     /// 数据取自本机真实缓存（`~/.cache/wallpaper-hub/workshop/details/*.json`）：
-    /// 2481886649 / 2956412281 同一作者的两个条目；3533946942 / 2658466642 只是大小写不同。
+    /// 测试场景 / 测试场景同一作者的两个条目；测试场景 / 测试场景只是大小写不同。
     #[test]
     fn dedupe_never_merges_different_ids_even_with_identical_titles() {
         // 验收截图里怀疑"重复"的那一格，其实是这两条不同 id
@@ -2316,14 +2316,14 @@ mod tests {
         }
     }
 
-    // ── 筛选：与 Win 版 WE 面板逐项一致（黑名单取反） ───────────────────────
+    // ── 筛选：与桌面版 WE 面板逐项一致（黑名单取反） ───────────────────────
     //
     // 这些用例的"标准答案"不在这里手写：`filter_matches_we_spec` 直接读
-    // `artifacts/we-ui-filters-20261022/filters.json`（对照 Win 版 WE 面板整理的规格），
+    // `artifacts/we-ui-filters-20261022/filters.json`（对照桌面版 WE 面板整理的规格），
     // **用另一套独立实现**从 JSON 推出应有的标签集合，再和
     // 我们生成的 URL 逐组比对。下面那些用例是手感/回归，不承担"和规格一致"的证明。
 
-    /// 组结构：顺序、小节、选项数、**默认值**都照抄规格（`filters.json`）。
+    /// 组结构：顺序、小节、选项数、**默认值**都沿用规格（`filters.json`）。
     #[test]
     fn filter_groups_match_we_panel_layout() {
         let keys: Vec<&str> = GROUPS.iter().map(|g| g.key).collect();
@@ -2360,7 +2360,7 @@ mod tests {
             assert!(!is_real_tag(G_RESOLUTION, shorthand), "{shorthand} 不是工坊标签");
         }
 
-        // 标签组：25 条，可见顺序 Abstract..Vehicle 然后 Unspecified（WE 把 C++ 数组第 0 条挪到末尾）
+        // 标签组：25 条，可见顺序 Abstract..Vehicle 然后 Unspecified（WE 把 标准实现 数组第 0 条挪到末尾）
         let tg = GROUPS.iter().find(|g| g.key == G_TAGS).unwrap();
         let tags: Vec<&str> = group_opts(G_TAGS).map(|o| o.tag).collect();
         assert_eq!(tags.len(), 25);
@@ -2369,7 +2369,7 @@ mod tests {
         assert!(tg.all_none, "标签组在组头上有「所有/无」");
         assert!(tg.sections[0].all_none_skip == "Unspecified", "所有/无 跳过 Unspecified");
 
-        // 来源组已删（用户 2026-10-22：Official/Workshop/Local 没有意义）——
+        // 来源组已删（用户 2026-10-22：参考/Workshop/Local 没有意义）——
         // 它曾经是唯一 `query_backed == false` 的组，现在**不存在**了，
         // 所以"纯本地面板里有个组不参与查询"这条路径也一起消失。
         assert!(
@@ -2685,7 +2685,7 @@ mod tests {
             ("默认", vec![], false),
             // 组内多选（同一组去勾两项 = OR）
             ("组内 Anime+Game", vec![(G_TAGS, "Anime"), (G_TAGS, "Game")], false),
-            // 组间组合（类型 + 标签 各去勾一项 = AND）
+            // 组间组合（类型 + 标签各去勾一项 = AND）
             (
                 "组间 Video + Anime",
                 vec![(G_TYPE, "Video"), (G_TAGS, "Anime")],
@@ -2831,7 +2831,7 @@ mod tests {
                 push(o)?;
             }
         }
-        // 规格里标签组的顺序是 C++ 数组顺序（Unspecified 在开头），WE 渲染时把它挪到末尾
+        // 规格里标签组的顺序是 标准实现 数组顺序（Unspecified 在开头），WE 渲染时把它挪到末尾
         if key == G_TAGS {
             if let Some(pos) = tags.iter().position(|t| t == "Unspecified") {
                 let (t, d) = (tags.remove(pos), defaults.remove(pos));
@@ -2957,7 +2957,7 @@ mod tests {
     /// `excludedtags` 集合 + `total_count`（= 筛选真的生效的硬证据）。
     ///
     /// 开法：`WPHUB_LIVE_FILTER=1 WPHUB_WORKSHOP_CACHE_DIR=… cargo test --release \
-    ///        live_filter_urls -- --nocapture`（会走 `fetch_browse_page`，即产品代码那条路）
+    /// live_filter_urls -- --nocapture`（会走 `fetch_browse_page`，即产品代码那条路）
     #[test]
     fn live_filter_urls_against_steam() {
         if std::env::var("WPHUB_LIVE_FILTER").ok().as_deref() != Some("1") {
@@ -3320,7 +3320,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// `want` 决定最多下几张 —— 界面要"30 条全都要"就传 `items.len()`。
+    /// `want` 决定最多下几张 —— 界面要"30 条全都要"就传 `items.len`。
     #[test]
     fn streaming_respects_want_ceiling() {
         let root = tmp_root("stream-want");

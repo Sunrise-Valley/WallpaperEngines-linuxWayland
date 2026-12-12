@@ -5,12 +5,12 @@
 //! 由渲染器画出帧，内核负责上屏、输入、音频、睡眠与失败恢复。
 //!
 //! 用法：
-//!   we-native --serve <socket>           常驻并接受控制面命令（UI 用这条）
-//!   we-native --scene <目录>             直接播放一条 scene 壁纸
-//!   we-native --image <文件> [--seconds N]
-//!   we-native --video <文件> [--video-max WxH]
-//!   we-native --globals                  列出合成器支持的全部协议
-//!   we-native --list-outputs             只列出显示器
+//! we-native --serve <socket> 常驻并接受控制面命令（UI 用这条）
+//! we-native --scene <目录> 直接播放一条 scene 壁纸
+//! we-native --image <文件> [--seconds N]
+//! we-native --video <文件> [--video-max WxH]
+//! we-native --globals 列出合成器支持的全部协议
+//! we-native --list-outputs 只列出显示器
 //!
 //! 常驻期间每 5 秒（`--stats`）自报 CPU 累计时间与常驻内存。
 
@@ -419,7 +419,7 @@ mod serve {
         /// * `on: true/false` — 总开关（false ⇒ 渲染器立刻回到"没有音频"⇒ 所有音频响应恒等）
 ///
         /// * `source: "monitor"|"own"|"off"` — 频谱来源；`monitor` = 抓默认输出的 monitor
-        /// （WE/linux-WE 的语义），`own` = 只吃内核自己播的 PCM（隐私模式）
+        /// （WE/独立实现的语义），`own` = 只吃内核自己播的 PCM（隐私模式）
 ///
         /// * `bands: [..] 或 "a b c .."` — **静态频谱**（1 个值 ⇒ 16 段全等），用于离线/脚本化验证；
         /// 设置即生效且不再采集。
@@ -453,7 +453,7 @@ mod serve {
     pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
     /// 读连接的工人数。
     /// **为什么是"多个工人各自 accept"而不是"accept 线程 + 每条连接一个线程"**：
-    /// · 界面会把控制面当轮询用（实测 `cmd_wakes` 量级 每秒数千次）⇒ 一条连接一个线程
+    /// · 界面会把控制面当轮询用（实测 `cmd_wakes` 量级每秒数千次）⇒ 一条连接一个线程
     /// 等于每秒几百上千次 `clone3`，代价与风险都不划算；
     /// · 而"单个 accept 线程顺序读"的老写法有个致命后果：**一个客户端连上却不发完整行
     /// （半开连接 / 被 timeout 强杀 / 只连不写）就把这个唯一的线程钉在 `read_line` 上**，
@@ -935,7 +935,7 @@ mod serve {
         }
 
         /// `set-prop`：**通用**解析任意属性名（内核不认识它们）。
-        /// 用一张真实壁纸(A 2887537617)的属性名，以及一个"内核绝对没听说过"的名字。
+        /// 用一张真实壁纸(A 测试场景)的属性名，以及一个"内核绝对没听说过"的名字。
         #[test]
         fn parses_set_prop_payload_generically() {
             match parse(
@@ -1231,7 +1231,7 @@ fn main() {
         .and_then(|s| s.parse().ok());
     // 只跟踪窗口状态、不创建任何层壳表面（测试用：不动用户桌面）
     let track_only = args.iter().any(|a| a == "--track-only");
-    // 调试用：把"最大化"也当成睡眠条件（正式规则只有 全屏/铺满）
+    // 调试用：把"最大化"也当成睡眠条件（正式规则只有全屏/铺满）
     let sleep_on_maximized = args.iter().any(|a| a == "--sleep-on-maximized");
     // 调试/验收用：人为把主循环停摆这么多毫秒（模拟"卡在 eglSwapBuffers 里"）。
     // 默认**没有**（上屏路径上等于不存在）；用来实测看门狗。
@@ -1423,7 +1423,7 @@ fn main() {
     // （这是"壁纸不抢输入"的前提，必须保持）。想拿鼠标位置有两条路：
     // ① `mouse_input`（`WE_MOUSE_POINTER`，默认开）：给表面设一个**铺满输出的输入区**，
     // 于是**指针在空桌面上时**（没有窗口盖着）我们能收到 enter/motion ⇒ 归一化后
-    // 喂给场景。代价：空桌面上的点击会落到这张表面上（我们忽略它们；WE 在 Windows 上
+    // 喂给场景。代价：空桌面上的点击会落到这张表面上（我们忽略它们；WE 在桌面版上
     // 的 WorkerW 也是这个形态）。`WE_MOUSE_POINTER=0` 完全恢复旧行为。
     // ② 控制面 `{"cmd":"mouse","x":..,"y":..}`：任何知道指针位置的进程都能推（脚本/离线验证）。
     let mouse_input = std::env::var("WE_MOUSE_POINTER").map(|v| v != "0").unwrap_or(true);
@@ -1907,7 +1907,7 @@ fn main() {
                     // dispatched: the next lap got None again, `fds` stayed empty, and the
                     // loop degenerated into a 10 ms heartbeat that never polls, never
                     // dispatches and never reaches `tick_scene`. Measured (`--scene ...
-                    // seconds 6`, scene 3704273480): 462 consecutive laps at
+                    // seconds 6`, scene 测试场景): 462 consecutive laps at
                     // `other 10.1ms`, frames stuck at 1. Serve mode never hits this branch
                     // because the command fd keeps `fds` non-empty - that is why only the
                     // one-shot path was broken.
@@ -2406,7 +2406,7 @@ struct Wall {
     dump_enc: Option<dump::DumpEncoder>,
 
     // ── （呈现路径根治）：每帧**一次** commit + `wl_surface.frame` 回调配速 ──────
-    // 为什么要有这两组字段：实测（ 的 upstream 结论）帧内容本身干净，撕裂只在**呈现**
+    // 为什么要有这两组字段：实测（的 upstream 结论）帧内容本身干净，撕裂只在**呈现**
     // 一侧 ⇒ 只能靠"数 commit 次数"和"合成器什么时候给我们下一帧"来定位/验收。
     /// 窗口内已上屏的帧数（每 100 帧打一行 commit 统计后清零）
     cm_frames: u64,
@@ -2724,7 +2724,7 @@ fn normalize_global(x: f32, y: f32, base: (f32, f32)) -> (f32, f32) {
             // enter/motion 发给我们 ⇒ 归一化后喂 `g_PointerPosition`（鼠标驱动的特效/视差）。
             // ⚠ 边界（必须说清，这是这一路唯一的代价）：命中的**点击**也会落到这张表面上（我们只读
             // motion，其余一概忽略）；指针在任何窗口之上时仍归那个窗口 ⇒ 不抢焦点、不挡操作。
-            // WE 在 Windows 上用的是桌面 WorkerW 窗口，形态与此一致。
+            // WE 在桌面版上用的是桌面 WorkerW 窗口，形态与此一致。
             // `WE_MOUSE_POINTER=0` ⇒ 不设输入区、行为与旧版逐字节一致。
             if self.mouse_input {
                 match Region::new(&self.compositor) {
@@ -2767,11 +2767,11 @@ fn normalize_global(x: f32, y: f32, base: (f32, f32)) -> (f32, f32) {
     ///
     /// 两个问题一起解决：
     /// 1. 0 拷贝渲染器的 `wl_egl_window`/EGLSurface 绑在 wl_surface 上。同一块表面上
-    ///    再建第二个 wl_egl_window 时，合成器仍保存上一轮的 buffer / frame-callback
-    ///    状态 ⇒ 第二次 `eglSwapBuffers` 可能永远等不到回收 ⇒ 必须换新表面。
+    /// 再建第二个 wl_egl_window 时，合成器仍保存上一轮的 buffer / frame-callback
+    /// 状态 ⇒ 第二次 `eglSwapBuffers` 可能永远等不到回收 ⇒ 必须换新表面。
     /// 2. 旧表面如果**立刻销毁**，新渲染器建好之前桌上就是黑底（实测 ~350 ms）。
-    ///    所以旧表面留在合成器里继续显示最后一帧，等新画面首帧上屏后再丢
-    ///    （`drop_retired`）。
+    /// 所以旧表面留在合成器里继续显示最后一帧，等新画面首帧上屏后再丢
+    /// （`drop_retired`）。
     fn recreate_surfaces(&mut self) {
         let Some(qh) = self.qh.clone() else { return };
         if self.surfaces.is_empty() {
@@ -3836,7 +3836,7 @@ impl Wall {
                         }
                     }
                 }
-                // ③ 音频频谱（粒子音频响应）：开关 / 来源 / 静态频谱 一次处理。
+                // ③ 音频频谱（粒子音频响应）：开关 / 来源 / 静态频谱一次处理。
                 // 真正下发是**每帧从进程内全局读**（渲染器 `audio::spectrum`），所以这里
                 // 只写全局，不需要重建渲染器 —— 和 mouse 同一条"改设置不重建"的路子。
                 let status = we_scene_render::audio::set_from_control(on, source.as_deref(), bands);
@@ -4162,7 +4162,7 @@ impl Wall {
             Some(f) => *f,
             None => {
                 // 本圈没解出帧（要更多包 / EOF 回绕 / 解码器卡住）。必须把下一帧时刻
-                // 推后：否则 `video_due()` 恒真 ⇒ poll(0) 空转 100% CPU（解码器 EOF/错误
+                // 推后：否则 `video_due` 恒真 ⇒ poll(0) 空转 100% CPU（解码器 EOF/错误
                 // 时就是永久空转）。
                 self.defer_video();
                 return;
@@ -4358,7 +4358,7 @@ impl Wall {
         slowloop::mark(we_scene_render::trace::Mark::SceneBegin);
         // 「本次什么也没画」必须**退避一个周期**：否则 `scene_next` 不前移 ⇒
         // `scene_due` 恒真 ⇒ 事件循环 `poll(0)` 立刻返回 ⇒ 主循环空转
-        // 。
+        //。
         // 退避用的是与出帧后**同一个**排程规则（`next_scene_deadline`），不引入第二条时间口径。
         let drew = self.tick_scene_frame();
         if !drew {
@@ -4435,7 +4435,7 @@ impl Wall {
         }
     }
 
-    // ── ：每帧**一次** commit + `wl_surface.frame` 回调配速 ────────────────────
+    // ──：每帧**一次** commit + `wl_surface.frame` 回调配速 ────────────────────
     // 实测：帧内容本身没有撕裂，撕裂只在呈现侧；呈现实测 p50 swap 51.7 ms
     // （≈19 fps，目标 60）、iGPU 103%、**每帧两次 wl_surface.commit**。
     // 两次 commit 的来源：一次是自己的 buffer attach + commit，第二次是"补 viewport
@@ -5642,7 +5642,7 @@ fn snapped_k(fps: u64, refresh_mhz: i32) -> u128 {
     // 允许一定的超帧，但按绝对帧率分档：
     // · 高帧段（候选 >50fps）最多 +5% —— 60→72（+20%）会先超速再被降档，反而更顿；
     // · 低帧段（候选 ≤50fps）最多 +20% —— 30fps 在 70Hz 屏上取 35（+16.7%）比
-    //   掉到 23.33 更合理，35fps 的 GPU 开销也低。
+    // 掉到 23.33 更合理，35fps 的 GPU 开销也低。
     let over_limit = if eff(k_lo) > 50.0 { req * 1.05 } else { req * 1.20 };
     if eff(k_lo) > over_limit {
         return k_hi;
@@ -5669,7 +5669,7 @@ fn scene_period_dropped(fps: u64, refresh_mhz: i32, drop: u32) -> Duration {
 /// 真正超期的帧比例：帧间隔 > 1.10×周期（合成器已经漏掉一个刷新）。
 ///
 /// 不能用"接近周期"当超期判据：`wl_surface.frame` 的时间戳是整数毫秒，
-/// 节奏正确的帧间隔本来就 ≈1.00×周期，按 >0.95×周期 统计会把所有正常帧
+/// 节奏正确的帧间隔本来就 ≈1.00×周期，按 >0.95×周期统计会把所有正常帧
 /// 都算进去。
 fn pace_late_frac(gaps: &[f32], period_ms: f64) -> f64 {
     if gaps.is_empty() || !period_ms.is_finite() || period_ms <= 0.0 {
@@ -6039,7 +6039,7 @@ impl ShmHandler for Wall {
 // ── 鼠标输入：wl_seat → wl_pointer────────────────────────────
 // 手写这两个 Dispatch（**不用** sctk 的 seat 模块）：我们只要指针位置，
 // 不需要光标形状/键盘，而 sctk 的 seat 模块会拖上 calloop 那套 handler 注册。
-// ── ：`wl_surface.frame` 回调（配速 + 帧间隔取证）──────────────────────────
+// ──：`wl_surface.frame` 回调（配速 + 帧间隔取证）──────────────────────────
 // 语义：**挂上回调之后不要立刻画下一帧**。合成器在"这一帧真的进了合成/上屏"时把
 // `done` 发回来，带着它自己的 msec 时间戳 ⇒
 // ① 配速（vsync 对齐，替代固定 sleep）；
@@ -6524,7 +6524,7 @@ impl Dispatch<ct::zcosmic_toplevel_info_v1::ZcosmicToplevelInfoV1, GlobalData> f
             // 睡眠判定就在这一刻重算 —— 这是"所有窗口状态都一致了"的唯一时刻。
             // 别在每个 State/Geometry 事件里各算一次：一轮广播里，新窗口的首个 State（全 false）
             // 会**先于**老窗口的 maximized 到达，中途重算会得到"没有窗口挡屏"的假象，
-            // 于是壁纸醒一下又立刻睡回去（实测踩过：新窗口出现时 睡→醒→睡 连跳）。
+            // 于是壁纸醒一下又立刻睡回去（实测踩过：新窗口出现时睡→醒→睡连跳）。
             Event::Done => {
                 println!("[done] 状态批次（已跟踪 {} 个窗口）", state.windows.len());
                 state.recompute_suppression();

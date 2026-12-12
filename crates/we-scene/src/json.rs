@@ -4,29 +4,29 @@
 //!
 //! ## 为什么需要
 //!
-//! 官方 assets 里**真实存在**两种 `serde_json` 默认不接受的写法：
+//! 场景数据里**真实存在**两种 `serde_json` 默认不接受的写法：
 //!
-//! * **注释**：官方 `assets/effects/<eff>/preview/effects/<eff>/effect.json` 第 5 行普遍写成
-//! `//"preview" : "preview/project.json",`。只读扫描本机官方库（`assets/`，1698 个 `.json`）：
+//! * **注释**：参考 `场景数据` 第 5 行普遍写成
+//! `//"preview" : "preview/project.json",`。只读扫描本机参考库（`场景数据`，1698 个 `.json`）：
 //! **27 个文件带注释**，其中 **25 个是 `effect.json`**、2 个是 `presets/*/preset.json`。
 //!
-//! * **`null` 当空 map**：`assets/effects/{blur,opacity,blend}/preview/scene.json` 里有
-//! `"constantshadervalues" : null`；`assets/effects/{reflection,blur,blend}/preview/scene.json`
+//! * **`null` 当空 map**：`场景数据` 里有
+//! `"constantshadervalues" : null`；`场景数据`
 //! 里有 `"combos" : null`。
 //!
 //! ## 两种 JSON 写法都支持
 //!
-//! * **注释** —— 官方 WE 的 JSON 方言允许注释（本机官方 assets 的 `effect.json`
-//!   就带注释）。早期实现的 json 适配层有显式的 `allow_comments` 开关，但它加载
-//!   `effect.json` 的那条路用的是默认 `ParseOptions` ⇒ **它自己也读不了这 25 个
-//!   effect.json**。所以这条证据只能证明"WE 方言允许注释、需要自己开开关"，
-//!   不能证明任何现成解析器能直接读。
+//! * **注释** —— 参考 WE 的 JSON 方言允许注释（本机场景数据的 `effect.json`
+//! 就带注释）。旧版实现的 json 适配层有显式的 `allow_comments` 开关，但它加载
+//! `effect.json` 的那条路用的是默认 `ParseOptions` ⇒ **它自己也读不了这 25 个
+//! effect.json**。所以这条证据只能证明"WE 方言允许注释、需要自己开开关"，
+//! 不能证明任何现成解析器能直接读。
 //!
-//! * **`null` 当空** —— 早期实现的 `MaterialPass::FromJson`：`null` 时取不到
-//!   `as_object`，**整块跳过、不报错**；同一语义在它的 `GetJsonValue` 里：成员是
-//!   `null` 就 `return false`（= "没给"）。
+//! * **`null` 当空** —— 旧版实现的 `MaterialPass::FromJson`：`null` 时取不到
+//! `as_object`，**整块跳过、不报错**；同一语义在它的 `字段读取` 里：成员是
+//! `null` 就 `return false`（= "没给"）。
 //!
-//! ## 开关（**默认关**：不设 或 ≠ `"1"`）
+//! ## 开关（**默认关**：不设或 ≠ `"1"`）
 //!
 //! * `WE_JSON_COMMENTS=1` —— 解析前剥掉**字符串外**的 `//` 与 `/* */` 注释
 //! （块注释里的换行原样保留 ⇒ serde 报的行号和原文件一致）。
@@ -227,9 +227,9 @@ mod tests {
         assert_eq!(v["k"], "/*keep*/");
     }
 
-    /// 官方 `effect.json` 的真实那一行（第 5 行的 `//"preview" …`）：剥完能解析。
+    /// 参考 `effect.json` 的真实那一行（第 5 行的 `//"preview" …`）：剥完能解析。
     #[test]
-    fn strips_the_official_effect_json_comment_shape() {
+    fn strips_reference_effect_json_comment_shape() {
         let src = "{\r\n\t\"name\" : \"Water Ripple\",\r\n\t\"group\" : \"image\",\r\n\t//\"preview\" : \"preview/project.json\",\r\n\t\"passes\" : []\r\n}";
         let out = strip_comments(src);
         assert_eq!(out.lines().count(), src.lines().count());

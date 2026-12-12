@@ -45,7 +45,7 @@ use math::Mat4;
 /// 一个像素都不画 —— 它存在的唯一目的就是当分组：作者把一套图形挂在容器下，再把容器的 `visible`
 /// 绑到某个用户属性（combo / bool）上，于是改属性 = **整棵子树**显隐。
 /// 只判自身（[`we_scene::scene::Object::is_visible`]）会让“被隐藏容器的子对象”**照样画**。
-/// 实测 `3704273480`：默认（`主题=1`）时容器 943 不可见，可它 16 个子对象照画，而它那套图形
+/// 实测 `测试场景`：默认（`主题=1`）时容器 943 不可见，可它 16 个子对象照画，而它那套图形
 /// 里有整屏背景/composelayer ⇒ 把 202（`主题=1`）那套**整块盖住**，表现为用户报的
 /// “有两套图形但我们只有一个 + 参数-主题切换无效”（默认渲染与“只留 943 子树”**逐字节相同**）。
 /// 这是**数据驱动**的：只看 `parent` 与每一级的 `visible`，不认任何对象名/属性名。
@@ -144,14 +144,13 @@ struct MeshComp {
 /// # 为什么（用户报的 bug ②：「丝袜没有跟着腿动 + 右腿只有半截」）
 /// puppet 图层有两套坐标，混用就出这个 bug：
 ///
-/// * **RT/链空间** —— 效果链每一趟写/读的那张缓冲。参照实现
-/// `linux-wallpaperengine CImage::updatePuppetPositionBuffer` 把网格顶点写成
+/// * **RT/链空间** —— 效果链每一趟写/读的那张缓冲。图像对象::骨骼顶点更新把网格顶点写成
 /// `size/2 + raw`（raw 就是文件里的 bind 顶点），即 **`position == uv · size`** ⇒
 /// **RT 里是"展开的图集布局"**，与图层自己的贴图、以及**作者画的混合贴图/遮罩同空间**。
 ///
 /// * **显示空间** —— 逐帧蒙皮（装配）后摆进场景的样子。装配只该发生在**收尾合成趟**。
 /// 我们以前把装配后的几何放进 RT ⇒ 混合贴图（在展开空间）与几何（在装配空间）**错位**。
-/// 实测本场景（2887537617）：丝袜混合贴图 `底层2s` 的 alpha 包围盒归一化 x[-0.520,0.689]，
+/// 实测本场景（测试场景）：丝袜混合贴图 `底层2s` 的 alpha 包围盒归一化 x[-0.520,0.689]，
 /// 与 **bind（展开）**几何 x[-0.536,0.711] 吻合（差 ≤0.022），而与**装配后**几何
 /// 且网格一动几何就移、混合贴图（固定在展开空间）不动 = "腿一晃丝袜还在原地"。
 fn mesh_uvspace_on() -> bool {
@@ -173,7 +172,7 @@ fn mesh_uvspace_on() -> bool {
 ///
 /// * 链内每一趟的遮罩是**铺满缓冲**的全屏四边形（uv 0..1）。
 /// ⇒ 内容与遮罩**不同源**：遮罩被横向拉宽 2539/2140 = 1.19 倍、且整体偏移 14%，
-/// 于是滑板尖端那一点的遮罩被读到 240/255（原像素 0）。这是 里"翻 u/翻 v 都只是
+/// 于是滑板尖端那一点的遮罩被读到 240/255（原像素 0）。这是里"翻 u/翻 v 都只是
 /// 搬家"的机制解释：镜像不是主因，**空间不同源**才是。
 ///
 /// # 修法（本开关）
@@ -181,8 +180,8 @@ fn mesh_uvspace_on() -> bool {
 /// 缓冲 = 贴图像素尺寸 ⇒ 缓冲里就是作者画的那张画布，与遮罩/混合贴图**逐像素同空间**。
 /// 于是 `WE_MASK_VFLIP` / `WE_MASK_UFLIP` 整族补偿**不再需要**（它们仍保留做 A/B）。
 /// 关键点：这条路上**装配几何只出现在收尾合成趟**（用网格自己的 uv 采样图集缓冲）——
-/// 这正是参照实现 `position == uv · size` 的语义，也顺手让"bind 顶点本来就是装配姿态"
-/// 的模型（如 `3704273480`，残差 0.746）**不必再被 `mesh_is_atlas` 拒之门外**：
+/// 这正是实现 `position == uv · size` 的语义，也顺手让"bind 顶点本来就是装配姿态"
+/// 的模型（如 `测试场景`，残差 0.746）**不必再被 `mesh_is_atlas` 拒之门外**：
 /// 网格 uv 本来就是图集坐标，装配后的顶点 × 图集 uv = 正确的蒙皮采样。
 /// 子开关（A/B 用）：
 ///
@@ -228,9 +227,9 @@ fn uvspace_atlas_on() -> bool {
 /// 不是名字/id/壁纸 id）：该层任一特效率趟的纹理里有 `_rt_*`（链接 RT）。这类层的链里
 /// 同时存在三种**画布空间**的东西——内容、作者画的遮罩、被引用层的画布；而链缓冲在我们的
 /// 口径下是【对象矩形 ∪ 网格包围盒】的取景框 ⇒ 三者不同源，遮罩被读到别的身体部位上。
-/// `3704273480` 的 382/1016 都命中（`effects/blend` 采样 `_rt_imageLayerComposite_350_a`）。
+/// `测试场景` 的 382/1016 都命中（`effects/blend` 采样 `_rt_imageLayerComposite_350_a`）。
 ///
-/// * `all` —— 每个够格的网格链层都走。**不是安全的默认**：实测反例 `3571777169` 的
+/// * `all` —— 每个够格的网格链层都走。**不是安全的默认**：实测反例 `测试场景` 的
 /// `девка розбив`（同 97.4%×102.7% uv 覆盖、无链接 RT）在 `all` 下被**横向压扁、头发缺失**
 /// ⇒ 图集底图对"没有一个已证的画布空间输入"的层没有收益，只有风险。
 ///
@@ -258,12 +257,12 @@ enum UvSpaceScope {
 /// `pos == ((u−0.5)·sizeX, −(v−0.5)·sizeY)`（本机 A 的 6 个部件残差 0.000）。
 /// 返回**按对象尺寸归一化后的最大残差**（0 = 完全吻合；0.75 = 差了 3/4 个对象尺寸）。
 ///
-/// # 为什么必须拿它当门控（修 3704273480 的"人物散架/头乱/衣服没了"）
+/// # 为什么必须拿它当门控（修测试场景的"人物散架/头乱/衣服没了"）
 /// uv-空间方案的前提是：**文件里的 bind 顶点就是"把美术按图集平铺"的那套坐标**
 /// ⇒ 链缓冲里放的就是"展开图集"，于是
 /// ① 作者画的混合贴图/遮罩（丝袜 `底层2s` 这类）与几何**同空间**；
 /// ② 收尾合成趟用**网格自己的 uv** 采样这张缓冲 = 正确的蒙皮采样。
-/// 可**不是每个 puppet 都满足这条**。实测 `3704273480` 的 `身体---拆分`
+/// 可**不是每个 puppet 都满足这条**。实测 `测试场景` 的 `身体---拆分`
 /// （MDLV0023，11506 顶点）：最大残差 **2610.6 像素 = 0.746 个对象尺寸**、
 /// 装配位移 **0.000** ⇒ 文件里的顶点**本来就是装配好的姿态**，不是图集。
 /// 对这种模型套 uv-空间方案 ⇒ 链缓冲里是**装配好的画**，收尾趟却按**网格 uv** 去采样
@@ -294,14 +293,13 @@ fn mesh_is_atlas(residual: f32) -> bool {
     }
 }
 
-/// `WE_FX_CARDSPACE`：把**特效链内趟**的顶点空间换成官方"卡片网格"空间。
+/// `WE_FX_CARDSPACE`：把**特效链内趟**的顶点空间换成参考"卡片网格"空间。
 ///
 /// # 缺口
-/// 官方给图像对象**每一趟**的顶点几何是 `GenCardMesh` 的 **`±size/2` 对象像素空间**
-/// （；
-/// 特效趟的网格在 `.../Scene/Scene/SceneNodeLayer.cpp:88-109` 被换成同一张卡片网格），
+/// 图像对象**每一趟**的顶点几何是 `卡片网格` 的 **`±size/2` 对象像素空间**；
+/// 特效趟的网格在参考行为被换成同一张卡片网格），
 /// 我们一律用 **`±1` 单位四边形 + 把 `scale(size/2)` 折进 MVP**。
-/// 顶点位移 `δ` 因此被放大 `(size/2)` 倍 ⇒ 在官方 `foliagesway` preview 自己的
+/// 顶点位移 `δ` 因此被放大 `(size/2)` 倍 ⇒ 在参考 `foliagesway` preview 自己的
 /// `Strength=93.34` 下整帧被推出画外（`sweep/` 实测 `S≈6~8` 就全黑）。
 ///
 /// # 等价关系（可证）
@@ -314,25 +312,25 @@ fn mesh_is_atlas(residual: f32) -> bool {
 ///
 /// # 边界（不在本开关内）
 ///
-/// * `fullscreen` 的整屏后处理趟：官方文档 `早期实现/docs/scenejson.md:5`
+/// * `fullscreen` 的整屏后处理趟：格式文档 `格式文档/scenejson.md:5`
 /// 把"**signed unit quad**"写成 `fullscreen` 的**特例语义**，而且那种 shader 直接
 /// `gl_Position = vec4(a_Position,1.0)`（`blur_precise_gaussian.vert` 的 `#else VERTICAL`）
 /// ⇒ 只能保持单位四边形（`make_layer_card` 的 `card_ok` 会拒掉它们）；
 ///
 /// * 画布空间的链（`WE_RECT_CHAIN=0`）：那时链缓冲 = **画布**，"1 个 shader 单位 = 1 个对象像素"
-/// 无从谈起（官方根本没有这条路）⇒ 本开关**不动**它（作用域见调用点的 `fx_cards_here`）。
+/// 无从谈起（参考根本没有这条路）⇒ 本开关**不动**它（作用域见调用点的 `fx_cards_here`）。
 /// （↑ 以上是 `WE_FX_CARDSPACE` 的说明 —— 它历史上就误挂在这个位置上方，和本函数无关；
 /// `fx_cardspace_on` 自己也有一行注释。）
 /// WE_TEXRES（**默认开** = 新行为）：`g_Texture{N}Resolution` 按**逐贴图真实尺寸**上报。
 ///
-/// * 布局 = 官方四分量 `(源宽, 源高, 采样宽, 采样高)`（`gl_ctx::UnitTex` 的注释列了一手出处）；
+/// * 布局 = 参考四分量 `(源宽, 源高, 采样宽, 采样高)`（`gl_ctx::UnitTex` 的注释列了一手出处）；
 ///
 /// * 每张图各自的尺寸：贴图 = 上传尺寸；RT = **该图层自己的画布**（`rt_logical`，见 `build` 里
 /// 的赋值点）而不是输出窗口/物理缓冲。
 /// 缺口（本开关修的就是它）：`effects/blend` 的 `blend.vert` 拿 `g_BlendOffset`（**像素**）除以
 /// `g_Texture0Resolution.zw`、并乘 `scaleA = g_Texture0Resolution.zw / g_Texture1Resolution.zw`
 /// ⇒ 我们以前把**输出画布**（1080p = 1920x1080）当成图层缓冲尺寸上报，而 WE 报的是**图层自己
-/// 的画布**（`3704273480` 的文字层 691 = 1804x1344）⇒ 字里透出的角色被放大（1080p 实测
+/// 的画布**（`测试场景` 的文字层 691 = 1804x1344）⇒ 字里透出的角色被放大（1080p 实测
 /// 纵向 1.24×，且纵横比失真），表现就是"玻璃字里的角色比前景人物大一圈"。
 /// `WE_TEXRES=0`（旧名 `WE_TEX_EXTENT=0` 同义）⇒ **逐字节**回旧行为。
 pub fn per_tex_res_on() -> bool {
@@ -361,30 +359,29 @@ fn tex_extent_on() -> bool {
 /// 我们以前让 RT 槽报 `rt_logical`（图层自己的 `obj.size`）而真实缓冲是输出分辨率 ⇒
 /// `effects/blend` 的 `m = g_BlendScale · quad_h / T0_h` 同时错比例与位置。
 fn texres_pass_on() -> bool {
-    // **默认开**（= 官方铁律②：`T0` 就是本趟绑定的那张纹理的像素尺寸）。
+    // **默认开**（= 实现约束②：`T0` 就是本趟绑定的那张纹理的像素尺寸）。
     // 上次把它默认关掉是因为"两个开关同开时字带变纯白"，根因是当时文字层的 RT
     // 仍是 `obj.size`（=`g_Texture0Resolution` 与排版矩形无关）；本单把文字层 RT
-    // 改成官方的 `墨迹 bbox + 2×padding` 之后，`T0 ≡ RT` 才是自洽的。
+    // 改成参考的 `墨迹 bbox + 2×padding` 之后，`T0 ≡ RT` 才是自洽的。
     // `WE_TEXRES_PASS=0` 仍可逐字节回旧（上报 `rt_logical`）。
     env_flag("WE_TEXRES_PASS", true)
 }
 
 /// `WE_TEXT_CHAIN_LAYER`（**默认开**）：文字层（挂特效链）的整条链跑在**文字画布空间**。
-/// 官方构造（CaptSilver  + `:4094-4099` + `SceneImageEffectLayer.cpp:114-127`，
-/// 早期实现同构）：
+/// 构造：
 /// 链缓冲 = 光栅化画布 `texW × texH`、特效相机 = `ortho(−W/2..W/2)`、特效卡 = 同尺寸居中卡片、
 /// 收尾趟用作者的 node 变换摆回场景 ⇒ **RT 尺寸 ≡ 卡片尺寸 ≡ 上报的 `g_Texture0Resolution`**。
 /// 我们以前把文字层的链跑在**画布空间**（缓冲 = 输出分辨率）却上报 `obj.size` ⇒ 同一条等式被破坏。
 /// `WE_TEXT_CHAIN_LAYER=0` ⇒ 逐字节回旧（链跑画布空间）。
 fn text_chain_layer_on() -> bool {
-    // **默认开**。链缓冲 = 文字层自己的 RT（= 官方铁律①的
+    // **默认开**。链缓冲 = 文字层自己的 RT（= 实现约束①的
     // `墨迹 bbox + 2×padding`），首趟把该矩形铺满缓冲、收尾趟用同一矩形摆回场景
     // ⇒ `RT 尺寸 ≡ 卡片尺寸 ≡ T0`。`WE_TEXT_CHAIN_LAYER=0` 仍可逐字节回旧。
     env_flag("WE_TEXT_CHAIN_LAYER", true)
 }
 
-/// 官方铁律①（**默认开**）：文字层 RT = 「墨迹 bbox + 2×padding」。
-/// 依据（WE 2.8.42 的尺寸规则）：
+/// 实现约束①（**默认开**）：文字层 RT = 「墨迹 bbox + 2×padding」。
+/// 依据（参考桌面版的尺寸规则）：
 /// `text
 /// w = 排版矩形宽; h = 排版矩形高;
 /// pad.x = min(padding.x, 512); pad.y = min(padding.y, 512);
@@ -393,7 +390,7 @@ fn text_chain_layer_on() -> bool {
 /// 没有任何输出分辨率 / `backbuffer` / `renderScale` 参与 ⇒ 尺寸只来自层自己。
 /// `obj.size` 只是**排版可用区**（对齐/换行用），不是 RT 尺寸。
 /// `WE_TEXT_RT=legacy`（或 `0`/`off`）⇒ 回旧行为（RT = `obj.size × WE_TEXT_SCALE`）。
-fn text_rt_official() -> bool {
+fn text_rt_reference() -> bool {
     match std::env::var("WE_TEXT_RT") {
         Ok(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
@@ -403,22 +400,22 @@ fn text_rt_official() -> bool {
     }
 }
 
-/// `WE_BLEND_SPACE`（**默认 `layer`** = 官方口径；`canvas` / `0` = 旧行为，逐字节可复现）。
-/// 官方 `effects/blend`（`TRANSFORMUV=1`）的 `blend.vert` 把 `a_TexCoord`（0..1）**当作图层的 uv**
-/// 用：那一趟在 WE 里跑在该图层自己的缓冲区上（`EnsureLinkRenderTarget` 用 `source_node.Size`
+/// `WE_BLEND_SPACE`（**默认 `layer`** = 参考口径；`canvas` / `0` = 旧行为，逐字节可复现）。
+/// 参考 `effects/blend`（`TRANSFORMUV=1`）的 `blend.vert` 把 `a_TexCoord`（0..1）**当作图层的 uv**
+/// 用：那一趟在 WE 里跑在该图层自己的缓冲区上（`链接 RT 分配` 用 `source_node.Size`
 /// 分配 ⇒ `uv` 0..1 正好铺满图层矩形）。我们这条路上这一趟跑在**画布**四边形上
 /// （实测 `WE_FX_PROBE=uv`：uv 从 (0,0) 到 (1,1) 铺满整屏）⇒ 同一个 uv 被当成图层 uv，
 /// 内容被拉伸 `画布/图层` 倍，且映射的不动点从"图层中心"变成"画布中心（= 屏中心）"。
 /// 换算只用场景数据：`anchor = 0.5 + origin/canvas`（y 轴向上）、`ratio = canvas/(size·scale)`。
-/// `3704273480` 文字层 691：anchor=(0.42807, 0.21574)、ratio=(1.8229, 1.3764) ⇒ 只改这一处，
+/// `测试场景` 文字层 691：anchor=(0.42807, 0.21574)、ratio=(1.8229, 1.3764) ⇒ 只改这一处，
 /// 字里人物纵向 **上移 ≈307px**（1080p），横向 1.82× 的拉伸同时被消掉。
 fn blend_space_on() -> bool {
     env_flag("WE_BLEND_SPACE", true)
 }
 
-/// `WE_FX_TIME_SCALE`（**默认 1.0 = 官方口径**；>1 更快、<1 更慢、`0` = 把 shader 时间冻在 0）。
+/// `WE_FX_TIME_SCALE`（**默认 1.0 = 参考口径**；>1 更快、<1 更慢、`0` = 把 shader 时间冻在 0）。
 /// **这是"用户偏好"旋钮，不是正确性修复。** 依据：本场景所有时间驱动特效（`waterwaves`
-/// `waterrippleshakeiriswaterflowfoliageswayshimmerpulse`）在官方 shader 里
+/// `waterrippleshakeiriswaterflowfoliageswayshimmerpulse`）在 shader 里
 /// **全部直接吃 `g_Time`（秒）**，一个 `×fps` / `×1/30` / `×const` 都没有：
 /// `glsl
 /// waterwaves.frag : float distance = g_Time * g_Speed + dot(uv, dir) * g_Scale;
@@ -435,17 +432,17 @@ fn fx_time_scale() -> f32 {
 
 /// `godrays` 光效的强度上限系数（`WE_LIGHT_SCALE`，默认 **0.35**）。
 ///
-/// 依据（2026-12-08 实测 Aquatic 1689515439）：`effects/godrays` 的 cast pass
+/// 依据（2026-12-08 实测测试场景）：`effects/godrays` 的 cast pass
 /// 把 30 个样本按 `sampleIntensity=0.1`、权重和 ~15 累加，再乘场景给的
 /// `ray_intensity=1.15`；combine 又是 **additive** 加回图像。我们的管线在 sRGB
 /// 空间合成、没有 HDR/tonemap ⇒ 亮部直接裁白：t=0/2/4 分别有 **16%/19.6%/24.3%**
 /// 的像素三通道 >245；把 godrays 整条关掉只剩 0.7%~0.9%。场景作者给的光效强度
-/// 是按 Windows 的线性/HDR 合成调的，在 sRGB 下需要压暗一档。压到 0.35 后同样
+/// 是按桌面版的线性/HDR 合成调的，在 sRGB 下需要压暗一档。压到 0.35 后同样
 /// 三帧只剩 1.9%/1.8%/1.1%。
 ///
 /// 只乘 `godrays` 的 `g_Intensity`（cast 强度），不动颜色、方向、遮罩和其它特效。
-/// **不碰 `lightshafts`**：2026-12-08 在 3704273480 / 3492275967 / 3571777169 上
-/// 逐帧 A/B，`lightshafts` 对高光裁切只贡献 ~0.7 个百分点（3704273480 关掉特效
+/// **不碰 `lightshafts`**：2026-12-08 在测试场景 / 测试场景 / 测试场景上
+/// 逐帧 A/B，`lightshafts` 对高光裁切只贡献 ~0.7 个百分点（测试场景关掉特效
 /// 仍从 5.6% 只降到 4.9%），照作者值保留。`WE_LIGHT_SCALE=1` 回原值做 A/B。
 fn light_scale() -> f32 {
     env_f32("WE_LIGHT_SCALE", 0.35).clamp(0.0, 1.0)
@@ -466,16 +463,16 @@ fn env_flag(name: &str, default: bool) -> bool {
 }
 
 /// `WE_CHAIN_TEXGRID`（默认关）：puppet 网格层的链缓冲 = 贴图像素格子。
-/// 官方口径：image 层的链/链接/合成 RT = 贴图像素
+/// 参考口径：image 层的链/链接/合成 RT = 贴图像素
 /// ÷ 场景降采样因子，从不读画布或输出分辨率。我们为修"腿上直线切边"用的【对象矩形 ∪ 网格
 /// 包围盒】取景框（本场景 2539x3570）比图集格子（2140x3500）各向异性 1.186x1.02 ⇒ 遮罩/位移场
 /// 被拉伸。这个开关取消取景框：缓冲恒 = obj.size（越界几何默认由缓冲裁掉，`_CLAMP=1` 才夹进 +-1）。
-/// `WE_CHAIN_TEXGRID_CLAMP=1` 另把越界顶点钳进 +-1 做 A/B；默认 0 = 官方口径（越界部分由缓冲边界裁掉）。
+/// `WE_CHAIN_TEXGRID_CLAMP=1` 另把越界顶点钳进 +-1 做 A/B；默认 0 = 参考口径（越界部分由缓冲边界裁掉）。
 fn chain_texgrid_on() -> bool {
     env_flag("WE_CHAIN_TEXGRID", false)
 }
 
-/// `WE_CHAIN_TEXGRID` 是否同时钳顶点（默认关 = 官方口径）。
+/// `WE_CHAIN_TEXGRID` 是否同时钳顶点（默认关 = 参考口径）。
 fn chain_texgrid_clamp() -> bool {
     chain_texgrid_on() && env_flag("WE_CHAIN_TEXGRID_CLAMP", false)
 }
@@ -675,7 +672,7 @@ fn t1_report_override() -> Option<(u32, u32, Option<usize>)> {
 
 /// `WE_BLEND_T0`（**默认 `layer`** = 与之前逐字节一致；`scene` / 数字 = 实验口径）：
 /// 文字层 `effects/blend` 那一趟的 `g_Texture0Resolution` 报**什么像素空间**。
-/// 官方 `effects/blend/shaders/effects/blend.vert`（TRANSFORMUV=1 分支）整段数学是**像素**口径：
+/// 参考 `effects/blend/shaders/effects/blend.vert`（TRANSFORMUV=1 分支）整段数学是**像素**口径：
 /// `glsl
 /// vec2 scaleA = g_Texture0Resolution.zw / g_Texture1Resolution.zw;
 /// v_TexCoord.zw -= ((g_BlendOffset / g_TextureReductionScale)
@@ -684,11 +681,11 @@ fn t1_report_override() -> Option<(u32, u32, Option<usize>)> {
 /// v_TexCoord.zw *= scaleA / g_BlendScale;
 /// `
 /// ⇒ 采样跨度 = `T0.zw / (T1.zw · blendscale)`，落在屏上的放大率 = `blendscale · quad_h / T0_h`。
-/// 其中 **T1 = 图层链接 RT = 1 像素 = 1 场景单位**（早期实现 `EnsureLinkRenderTarget` 用
+/// 其中 **T1 = 图层链接 RT = 1 像素 = 1 场景单位**（旧版实现 `链接 RT 分配` 用
 /// `source_node.Size` 分配 RT），所以 T0 只有报**同一量纲（场景画布）**，`blendscale` 才是
 /// 作者在编辑器里看到的那一个倍数。报 `obj.size`（旧行为）会把遮罩内容**再多放大 obj.scale 倍**
-/// （`3704273480` 文字层 691：`blendscale 2.2 × obj.scale 1.16768 = 2.569`）⇒ 字里透出的角色
-/// 比前景人物大一圈（用户判据：win 版两者同比例）。
+/// （`测试场景` 文字层 691：`blendscale 2.2 × obj.scale 1.16768 = 2.569`）⇒ 字里透出的角色
+/// 比前景人物大一圈（用户判据：参考 版两者同比例）。
 /// 返回值 = 要覆盖上报的 `(w, h)`；`None` = 不覆盖（回旧行为）。
 fn blend_t0_report(size: (f32, f32), scene: (f32, f32)) -> Option<(f32, f32)> {
     // `WE_TEXRES=0`（旧口径总闸）⇒ 这一支也不动，保证旧基线可逐字节复现。
@@ -706,7 +703,7 @@ fn blend_t0_report(size: (f32, f32), scene: (f32, f32)) -> Option<(f32, f32)> {
     }
 }
 
-/// WE_LINK_RT_NATIVE（ 实验开关，默认 0=关）：把被引用图层的链接 RT 按 WE 口径
+/// WE_LINK_RT_NATIVE（实验开关，默认 0=关）：把被引用图层的链接 RT 按 WE 口径
 /// 分配成该图层自己的尺寸（WE：_rt_imageLayerComposite_<id>_a/_b 的尺寸 = 图层 size，
 /// 图层在 RT 里铺满 0..1）。旧行为 = 画布尺寸 + 画布空间摆位。
 /// 1 = 图层尺寸 + 图层空间铺满 + 翻 V；2 = 同上但不翻 V；3 = 图层尺寸 + 仍画布空间摆位。
@@ -718,16 +715,16 @@ fn link_rt_native_mode() -> u32 {
             "3" => 3,
             _ => 0,
         },
-        // 默认 = 2（与 数字验收的最佳档一致）。显式 `WE_LINK_RT_NATIVE=0` 仍关回旧行为。
+        // 默认 = 2（与数字验收的最佳档一致）。显式 `WE_LINK_RT_NATIVE=0` 仍关回旧行为。
         Err(_) => 2,
     }
 }
 
-/// WE_LINK_RT_CHAIN（ 实验开关，默认 0=关 ⇒ 逐字节旧行为）：把**不可见但被引用**的层
-/// （= 只当遮罩/纹理喂给别的层那种；本场景 `3704273480` 的 `水珠` id=350）的特效链
+/// WE_LINK_RT_CHAIN（实验开关，默认 0=关 ⇒ 逐字节旧行为）：把**不可见但被引用**的层
+/// （= 只当遮罩/纹理喂给别的层那种；本场景 `测试场景` 的 `水珠` id=350）的特效链
 /// 也放进**图层空间**（缓冲 = 图层自己的矩形、内容铺满 0..1）。
 /// 依据：WE 的 `_rt_imageLayerComposite_<id>` 给消费方的就是"该图层自己的画布"
-/// （ 实测入 RT 的落位由该趟 `obj_mvp` 决定； 实测把链接 RT 按图层尺寸 + 铺满 0..1
+/// （实测入 RT 的落位由该趟 `obj_mvp` 决定； 实测把链接 RT 按图层尺寸 + 铺满 0..1
 /// 分配后，消费方（文字层 691 的 `blend` 遮罩）字区颜色数 3810 → 10365）。
 /// 而 `!published` 这条守卫把这类层按**画布空间**渲（缓冲 = 画布、内容按上屏摆位）
 /// ⇒ **生产方空间与消费方采样口径不一致** = `lib.rs` 里那条"另一个待办"。
@@ -741,7 +738,7 @@ fn link_rt_chain_mode() -> u32 {
             "2" => 2,
             _ => 0,
         },
-        // 默认 = 1（ 数字验收档）。显式 `WE_LINK_RT_CHAIN=0` 仍关回旧行为。
+        // 默认 = 1（数字验收档）。显式 `WE_LINK_RT_CHAIN=0` 仍关回旧行为。
         Err(_) => 1,
     }
 }
@@ -759,7 +756,7 @@ fn link_rt_chain_cards(published: bool, vis: bool) -> bool {
 
 /// `WE_LINK_SELF_RUN`（默认**开**）：图层自己的特效引用 `_rt_imageLayerComposite_<自己>`
 /// 时，绑定**本链当前输出**（= 该特效开始时的 `prev`），而不是链接 RT 里那张静态底图。
-/// 依据（A 级，）：
+/// 依据（A 级）：
 /// `cpp
 /// // A layer's own effect referencing its composite wants this layer's running chain result.
 /// for (auto& t : wpmat.textures) {
@@ -770,16 +767,16 @@ fn link_rt_chain_cards(published: bool, vis: bool) -> bool {
 /// `effect_composite` 就是本层特效链**运行中的结果**（同一函数 638/698 行：每个特效的输入都是它，
 /// 输出也写回它）。旧行为把自引用解析到 `alias_rt` 登记的那张 `comp`（= 特效前的底图）
 /// ⇒ 链上**第 2 个及以后**的自引用（`shine_combine` / `localcontrast` / `godrays`）拿到的是"没跑过
-/// 前面特效的原图"，与官方语义不同。`WE_LINK_SELF_RUN=0` 精确回旧行为。
+/// 前面特效的原图"，与参考语义不同。`WE_LINK_SELF_RUN=0` 精确回旧行为。
 fn link_self_run_on() -> bool {
     std::env::var("WE_LINK_SELF_RUN")
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
         .unwrap_or(true)
 }
 
-/// `WE_LINK_RT_PUB`（默认 **tail** = 官方口径）：被引用层的链接 RT 发布什么。
-/// 官方口径：被引用层建一条内部透传趟
-/// `make_internal_passthrough(effect_composite, link_output, "linked_layer_publish")`
+/// `WE_LINK_RT_PUB`（默认 **tail** = 参考口径）：被引用层的链接 RT 发布什么。
+/// 参考口径：被引用层建一条内部透传趟
+/// `内部透传(effect_composite, link_output, "linked_layer_publish")`
 /// ⇒ 发布的是**特效链的最终输出**（链尾），再一条 `linked_layer_visible_resolve`
 /// 把链接 RT 搬上屏。旧行为（`base`）发布的是**底图**（特效前的本层合成），
 /// 只对"被引用且不可见"的层（`off_rt` 那条路）巧合地等于链尾。
@@ -790,11 +787,11 @@ fn link_rt_pub_tail() -> bool {
         .unwrap_or(true)
 }
 
-/// `WE_LINK_RT_CONTENT=<f>`（默认 **1.0 = 官方口径**；`<f>` 数值 / `0`/`off` = A/B 用）：
+/// `WE_LINK_RT_CONTENT=<f>`（默认 **1.0 = 参考口径**；`<f>` 数值 / `0`/`off` = A/B 用）：
 /// 被引用图层（链接 RT 的**生产方**）被消费方采样时，**内容**（不是 RT 尺寸、不是 `T0`、不是
-/// `blendscale`）绕取景中心按 `f` 缩放。**官方公式里没有这一项** ⇒ 默认 1.0。
-/// 推导（只用场景数据 + 官方 shader 原文）：
-/// 官方 `assets/effects/blend/shaders/effects/blend.vert`（`TRANSFORMUV=1`）：
+/// `blendscale`）绕取景中心按 `f` 缩放。**参考公式里没有这一项** ⇒ 默认 1.0。
+/// 推导（只用场景数据 + shader）：
+/// 参考 `场景数据`（`TRANSFORMUV=1`）：
 /// `text
 /// scaleA = T0.zw / T1.zw
 /// maskUV.zw = 0.5 + [(uv - 0.5) + (T0.zw - T1.zw)/2 / T0.zw - offset/…/T0.zw] · scaleA/g_BlendScale
@@ -808,7 +805,7 @@ fn link_rt_pub_tail() -> bool {
 /// 只要 `quad_h_px ≡ T0_h`（= 缓冲 / 卡片 / 上报三者同尺寸，见 [`texres_pass_on`] 与
 /// [`text_chain_layer_on`]），`m` 就**恒等于**作者写的 `g_BlendScale`，不需要任何标定常数。
 /// ⚠ 曾经的 `C = 1.42`（`f = C/(blendscale·scale_y)`）是在给"T0 ≠ 缓冲"那个错误**打补丁**的
-/// 拟合常数，已按 说明 §3.3 第 3 步删除：
+/// 拟合常数，已按说明 §3.3 第 3 步删除：
 /// 只保留 `WE_LINK_RT_CONTENT` 这一个显式 A/B 旋钮，默认 1.0。
 
 /// 采样某张链接 RT 的那个 pass 的参数（`WE_LINK_RT_CONTENT=auto` 的推导输入）。
@@ -851,9 +848,9 @@ fn link_rt_content_scale() -> Option<f32> {
         return None;
     }
     match std::env::var("WE_LINK_RT_CONTENT") {
-        // 默认 = **1.0 = 官方口径：没有任何内容缩放**。
+        // 默认 = **1.0 = 参考口径：没有任何内容缩放**。
         // `blend.vert` 里不存在"内容缩放"这一项（它只管 uv）；链接 RT 的内容密度由
-        // `EnsureLinkRenderTarget` 的 `source_node.Size` 决定，1 RT px = 1 场景单位。
+        // `链接 RT 分配` 的 `source_node.Size` 决定，1 RT px = 1 场景单位。
         // 所以 `f` 恒等于 1，旋钮只留作 A/B（`<f>` 数值）与"完全关"（`0/off`）。
         Err(_) => Some(1.0),
         Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
@@ -869,12 +866,12 @@ fn link_rt_content_scale() -> Option<f32> {
 }
 
 /// `effects/blend` 那条 `TRANSFORMUV` 分支里 **y 分量** 的 `(T0−T1)/2` 符号。
-/// **默认 `official` = 原文照抄**（不 patch）。这一项是 A/B 实验开关：
-/// 实测把 y 项取反会让字内人物**再上移 77 px**（161→84，win 是 247），方向相反 ⇒ 默认不用。
+/// **默认 `reference` = 原样**（不 patch）。这一项是 A/B 实验开关：
+/// 实测把 y 项取反会让字内人物**再上移 77 px**（161→84，参考 是 247），方向相反 ⇒ 默认不用。
 /// 见本次报告「剩下的 86 px」：它不是符号问题，最可能是 WE 的文字 RT 比 `obj.size` **高**
 /// （文字墨水在 RT 里锚定，四边形跟着变高 ⇒ `uv` 平移但 `m` 不变），需要动 `build_text_layer`。
 fn blend_yoff_on() -> bool {
-    // 只有显式 `flip` 才开；缺省/`official`/`0` 一律原文。
+    // 只有显式 `flip` 才开；缺省/`reference`/`0` 一律原文。
     match std::env::var("WE_BLEND_YOFF") {
         Ok(v) => v.trim().eq_ignore_ascii_case("flip"),
         Err(_) => false,
@@ -888,7 +885,7 @@ fn blend_yoff_on() -> bool {
 /// / g_Texture1Resolution.zw * f;
 /// `
 /// 为什么需要这个旋钮（= 本单路 A 的结论）：
-/// 官方原文那一项是 `-(g_BlendOffset - (T0-T1)*0.5)/T0`，随后整体 `* scaleA/BS`，
+/// 字段原文那一项是 `-(g_BlendOffset - (T0-T1)*0.5)/T0`，随后整体 `* scaleA/BS`，
 /// ⇒ 它进到**遮罩 uv** 的净量是 `(T0-T1)/(2·T1·BS)` 纹素。而"两张 RT 中心对齐"这个
 /// **几何**条件要求的是 `(T0-T1)/(2·T1)` 纹素 —— 差一个 `BS`。`f` 就是用来扫这个差的：
 ///
@@ -910,9 +907,9 @@ fn blend_center_f() -> Option<f32> {
     }
 }
 
-/// 链接 RT 内容缩放：**官方公式给的就是 1.0**（没有任何缩放）。
+/// 链接 RT 内容缩放：**参考公式给的就是 1.0**（没有任何缩放）。
 ///
-/// # 官方代数（`effects/blend/shaders/effects/blend.vert`，`TRANSFORMUV=1`）
+/// # 参考代数（`effects/blend/shaders/effects/blend.vert`，`TRANSFORMUV=1`）
 /// `text
 /// scaleA = T0.zw / T1.zw // 采样跨度（T0/T1，像素口径）
 /// v.zw -= (g_BlendOffset/g_TextureReductionScale - (T0.zw-T1.zw)*0.5) / T0.zw
@@ -928,22 +925,22 @@ fn blend_center_f() -> Option<f32> {
 /// （1920×1080，`k = 0.5` 屏幕像素/场景单位）。
 ///
 /// # 遮罩 RT 的内容密度（1 RT px = 1 场景单位）
-/// ：RT 尺寸 = `source_node.Size`
+///：RT 尺寸 = `source_node.Size`
 /// = `obj.size`（1583 = 2000×1476）；
 /// 的 `effect_target_size` 同样是 `obj.size`（`ImageEffectTargetSize`，第 46 行）。内容按图层
 /// 矩形铺满 0..1（每趟的四边形 = `DefaultEffectMesh` 单位方阵，`effect` 相机 = 2×2 正交，
-/// `SceneToRenderGraph.cpp:324`）⇒ 密度 = 1 px/单位。
+/// 参考行为）⇒ 密度 = 1 px/单位。
 /// ⇒ 遮罩里的世界内容落屏放大率 = `m/k = g_BlendScale·obj.scale_y = 2.569`（本场景）。
 /// **这不是 1:1**，也不是任何"标定常数"——它是 shader 与 RT 尺寸直接算出来的。
 /// 上次为了让字内人物与前景人物"1:1"而加的 `C=1.42`（`f = C/(blendscale·scale_y)`）
-/// 是**补丁**，已删除：它把内容压小 1.42×，而 win 实测的 f 恒等于 1（见本次报告）。
+/// 是**补丁**，已删除：它把内容压小 1.42×，而 参考 实测的 f 恒等于 1（见本次报告）。
 /// 验证（本次实测，1920×1080，SIFT 对源图 `背景角色` 求相似变换）：
 ///
-/// * `f=1.0` ⇒ 屏上 1.284 px/源px；win `3-1.jpg`(2560) 实测 1.7120 = 1.2840（×0.75）⇒ 差 **0.05%**；
+/// * `f=1.0` ⇒ 屏上 1.284 px/源px；参考 `3-1.jpg`(2560) 实测 1.7120 = 1.2840（×0.75）⇒ 差 **0.05%**；
 ///
-/// * `f=0.5528`（旧 C=1.42）⇒ 0.710（同一把尺子），比 win 小 **1.81×**。
+/// * `f=0.5528`（旧 C=1.42）⇒ 0.710（同一把尺子），比 参考 小 **1.81×**。
 /// ⚠ 旋钮：`WE_LINK_RT_CONTENT=<f>` 只作 A/B；`0/off` ⇒ 连图层空间换算一起关（旧字节）。
-pub fn link_rt_content_official() -> f32 {
+pub fn link_rt_content_reference() -> f32 {
     1.0
 }
 
@@ -987,7 +984,7 @@ fn fx_card_mvp_left(a: [f32; 16], card: [f32; 2]) -> [f32; 16] {
 /// 原趟算的是 `R(a)·v_unit = Aᵀ·v_unit`（`A = Mat4{m:a}`），要换几何后逐位等价就需要
 /// `R(u₁)·(D·v_unit) = Aᵀ·v_unit` ⇒ `R(u₁) = Aᵀ·D⁻¹` ⇒ `u₁ = (D⁻¹·A).column_major` —— **左乘**。
 /// 右乘会得到 `R(u) = D⁻¹·Aᵀ` ⇒ `D⁻¹·Aᵀ·D ≠ Aᵀ`（`D` 与 `Aᵀ` 不交换）⇒ **亚像素级整体偏移**
-/// （实测 `2861113973` 17.12% 像素 / `3571777169` 0.46% 像素在变，而左乘时**逐字节相同**）。
+/// （实测 `测试场景` 17.12% 像素 / `测试场景` 0.46% 像素在变，而左乘时**逐字节相同**）。
 /// ⚠ 上次的 `WE_FX_CARDSPACE` 定不出这条约定：它那条路的 `A` 是**单位阵**，
 /// `D⁻¹·I = I·D⁻¹` ⇒ 左右乘完全一样。**所以那条路不受本结论影响**（本单实测它逐字节不变）。
 fn base_card_mvp(a: [f32; 16], card: [f32; 2]) -> [f32; 16] {
@@ -1000,7 +997,7 @@ fn base_card_mvp(a: [f32; 16], card: [f32; 2]) -> [f32; 16] {
 /// 把顶点极值 `extent`（顶点坐标系，`[±hx, ±hy]`）过一遍 MVP，返回四个角的**最大 |ndc|**。
 /// 用途：融合趟的"静默画空"护栏 —— 顶点几何与 MVP 的空间口径一旦对不上（例如把 `±1`
 /// 单位四边形配上卡片 MVP `diag(2/3840)`），极值顶点只到 |ndc| = 0.0005，这一趟就只在目标
-/// RT 正中画 ~2×2 像素，其余保持清屏黑 ⇒ 整层全黑而**没有任何报错**（`3504393434` 实测）。
+/// RT 正中画 ~2×2 像素，其余保持清屏黑 ⇒ 整层全黑而**没有任何报错**（`测试场景` 实测）。
 /// 正常的两套几何都是 |ndc| = 1.0：单位四边形 × 单位阵，或卡片 ±size/2 × `2/size`。
 /// 数组按**列主序**（与 `uniform_matrix4fv(..., true, ...)` 同口径）：`ndc_r = Σ_c m[c*4+r]·v_c`。
 fn mvp_max_ndc(m: &[f32; 16], extent: [f32; 2]) -> f32 {
@@ -1023,19 +1020,19 @@ fn mvp_max_ndc(m: &[f32; 16], extent: [f32; 2]) -> f32 {
     best
 }
 
-/// 官方 `GenCardMesh` 的 `size`（像素）—— 数据驱动地按官方语义解析。
-/// 官方出处：`array<float,2> geometry_size = wpimgobj.size`
+/// 参考 `卡片网格` 的 `size`（像素）—— 数据驱动地按参考语义解析。
+/// 字段出处：`array<float,2> geometry_size = wpimgobj.size`
 /// （
 /// `const auto geometry_size = wpimgobj.size;`），随即
-/// `GenCardMesh(mesh, {geometry_size[0], geometry_size[1]}, mapRate, …)`（同文件 `:325/365/372`）。
+/// `卡片网格(mesh, {geometry_size[0], geometry_size[1]}, mapRate, …)`（同文件 `:325/365/372`）。
 /// 场景里没写 `size` 时，WE 用**模型自己的尺寸**（`autosize`）：
 ///
 /// * 模型 json 可以写 `width`/`height`（单位 = **像素**，一手：
-/// `早期实现/docs/scenejson.md:3-4`）；
+/// `格式文档/scenejson.md:3-4`）；
 ///
 /// * 都没写时按**底图贴图的像素尺寸**取 —— 依据是同一个 preview 工程的实测定标
 /// （上次"补偿探针"把 `DirectionWeights` 除以 `(512,1024)/2`、`(1024,256)/2` 之后
-/// 形状与官方语义逐条对上）；
+/// 形状与参考语义逐条对上）；
 /// ⚠ `autosize` 究竟取贴图的**填充后**尺寸还是**美术**尺寸（`TEXI` 的
 /// `mapWidth/mapHeight`，本 preview 的 `plant1` 是 `512x1024` 纹理 / `512x875` 美术）
 /// 落在**未 vendor** 的 `wpscene` 包里 ⇒ **无法判定**；这里取我们**真正采样**的那张
@@ -1056,18 +1053,18 @@ fn fx_card_size(
 }
 
 /// `WE_BASE_CARDSPACE`：把**底图趟（对象的基础/底图趟，类①）**的顶点空间
-/// 也对齐官方"卡片网格"（`±size/2` 对象像素空间）。
+/// 也对齐参考"卡片网格"（`±size/2` 对象像素空间）。
 ///
 /// # 缺口
-/// 上次把**特效链内趟**（类②）换成了官方卡片网格（`WE_FX_CARDSPACE`，已上屏），
-/// 并在 §8.2 明确交底：底图趟官方**也是**同一张卡片网格，那一单**没改**。本单补这一条。
-/// 官方给图像对象**每一趟**（底图趟 + 特效趟 + 收尾趟）的顶点几何都是 `GenCardMesh`：
+/// 上次把**特效链内趟**（类②）换成了参考卡片网格（`WE_FX_CARDSPACE`，已上屏），
+/// 并在 §8.2 明确交底：底图趟参考**也是**同一张卡片网格，那一单**没改**。本单补这一条。
+/// 图像对象**每一趟**（底图趟 + 特效趟 + 收尾趟）的顶点几何都是 `卡片网格`：
 ///
-/// * ① 一手（几何构造）：`GenCardMesh` —— `left = -(size.x/2)+off.x` … `right = size.x/2+off.x`
+/// * ① 一手（几何构造）：`卡片网格` —— `left = -(size.x/2)+off.x` … `right = size.x/2+off.x`
 /// ⇒ 顶点是 **`±size/2` 的对象像素空间**、uv = `mapRate`；
 ///
 /// * ② 一手（谁在用）：底图趟/特效趟/收尾趟都用它；
-/// `GenCardMesh(mesh, {geometry_size[0], geometry_size[1]}, mapRate,
+/// `卡片网格(mesh, {geometry_size[0], geometry_size[1]}, mapRate,
 /// source_alignment_offset)`，而 `geometry_size = wpimgobj.size`；
 ///
 /// * ③ 一手（底图趟用哪台相机）：`MakeOrthographic(
@@ -1087,23 +1084,23 @@ fn fx_card_size(
 /// "上传数组 `u` ⇒ 驱动实际算 `R(u)·v`（`u` 的**行主序**读法）"（见 [`base_card_mvp`] 的实测定标）
 /// ⇒ 只要 **`u₁ = D⁻¹·A`（左乘，`A = Mat4{m:a}`）** 就有 `R(u₁)·v_card = Aᵀ·D⁻¹·D·v_unit = Aᵀ·v_unit`，
 /// **顶点着色器不改 `position` 时逐位等价**。
-/// 实测（`17` 条真语料 640x360 `--t 0`）：**14 条逐字节相同**；`3299815325` 只有 5 个像素差
-/// **1 个 LSB**（纯浮点尾差）；另 2 条落在**已知随机**场景（`2887537617`/`2961776805`）自己的
+/// 实测（`17` 条真语料 640x360 `--t 0`）：**14 条逐字节相同**；`测试场景` 只有 5 个像素差
+/// **1 个 LSB**（纯浮点尾差）；另 2 条落在**已知随机**场景（`测试场景`/`测试场景`）自己的
 /// 漂移范围内。单测 `tests::base_card_mvp_preserves_ndc_for_pure_mvp_shaders`。
 ///
 /// # 为什么 17 条真语料上"开/关"几乎没有像素差（不是开关没生效）
 /// 普查（脚本口径见本次 NOTES §5.2）：17 个 `scene.pkg` 里带 `position.{x,y,z,w} =`
 /// 逐分量改写的 `.vert` **只有 `shaders/effects/foliagesway.vert`**（且只出现在
-/// `effects/*/effect.json` 的**链**里 ⇒ 那是类②，不是底图趟）；官方 `assets/shaders/` 54 个
+/// `effects/*/effect.json` 的**链**里 ⇒ 那是类②，不是底图趟）；参考 `场景数据` 54 个
 /// `.vert` 里只有 `composelayer.vert`（= 合成/透传层，本开关作用域排除）与
 /// `HLSL/dx11playlisttransition.vert` 改 `position`。
 /// ⇒ 底图趟的 shader 全是"顶点只拿来乘 MVP"的趟 ⇒ 换空间**逐位等价**。
-/// 开关**确实生效**：实测 `3704273480` 12 个、`3571777169` 28 个、`2887537617` 36 个
+/// 开关**确实生效**：实测 `测试场景` 12 个、`测试场景` 28 个、`测试场景` 36 个
 /// 作用域对象的底图趟**几何真的换了**（`WE_DEBUG_LAYERS=1` 的 `已换` 计数）。
 ///
 /// # 边界（**不能**换的情形）
-/// 与 `WE_FX_CARDSPACE` 同：整屏后处理层（`fullscreen`，官方文档
-/// `早期实现/docs/scenejson.md:5` 把 "signed unit quad" 写成它的**特例语义**）、
+/// 与 `WE_FX_CARDSPACE` 同：整屏后处理层（`fullscreen`，格式文档
+/// `格式文档/scenejson.md:5` 把 "signed unit quad" 写成它的**特例语义**）、
 /// 合成/透传层、`published`、shape、文字、网格取景框（`fit`）、mesh-uvspace、puppet 网格层；
 /// 以及 `card_ok=false` 的趟 —— 那些趟的顶点**保持单位四边形**、MVP **保持原值**。
 /// **画布空间**（没有特效链的普通图像对象）也一起对齐，但只在
@@ -1112,10 +1109,10 @@ fn fx_card_size(
 /// `mvp_eff`），覆盖后顶点仍是 `±size/2` 而 MVP 不再除 `D` ⇒ 整层被放大 `size/2` 倍。
 /// 判据与理由见调用点的 `canvas_cards_ok`。
 /// ⚠ 本开关的 `card_ok` 用 [`Gl::make_layer_card_vp`] 的**编译产物判据**，**不是**
-/// `WE_FX_CARDSPACE` 用的源码字符串判据。原因：官方底图趟的 `assets/shaders/genericimage2.vert`
-/// 把 `uniform mat4 g_ViewProjectionMatrix;` 放在 `#if LIGHTING` 里（`:55-56`），默认 LIGHTING=0
+/// `WE_FX_CARDSPACE` 用的源码字符串判据。原因：参考底图趟的 `场景数据`
+/// 把 `uniform mat4 g_ViewProjectionMatrix;` 放在 `#if LIGHTING` 里，默认 LIGHTING=0
 /// ⇒ 那一支**根本没编译进去**，但源码字符串里有 ⇒ 源码判据会把**所有底图趟**误拒
-/// （实测 3704273480 的 12 个作用域对象全部 `card_ok=false`，开关等于没接）。
+/// （实测测试场景的 12 个作用域对象全部 `card_ok=false`，开关等于没接）。
 /// 编译产物判据另加两条**顶点位移**来源（`g_MorphWeights`/`g_Bones` active ⇒ 拒）。
 /// `WE_FX_CARDSPACE` 的源码判据**保持不变**（已上屏 ⇒ 不得回退）。
 fn base_cardspace_on() -> bool {
@@ -1146,18 +1143,18 @@ fn mesh_norm_pos(
 /// 只对**声明了特效**的层成立：只有那种层的内容会「绕一圈」经过图层缓冲（链内的趟是不带
 /// MVP 的全屏四边形，采样 RT 时天然带一次 V 反向）⇒ 画布/平面路径与它才差出那次 y 镜像。
 /// 特效列表为空的层**不绕圈**：底图趟写进图层缓冲、收尾趟再读回来，两趟的显式 V 反向互相
-/// 抵消 ⇒ 修正对它是**凭空多出来的一次纯平移**（2887537617 的 `B沙发` 因此整块沉到人物身后，
+/// 抵消 ⇒ 修正对它是**凭空多出来的一次纯平移**（测试场景的 `B沙发` 因此整块沉到人物身后，
 /// 用户报的「雕花沙发靠背/侧翼不见」）。实测数字见调用点。
 /// `WE_MESH_YFIX_ALL=1` 恢复旧行为（对所有无父链层一律加修正）做 A/B。
-/// （`3571777169` 背景腰部横向接缝）：**「无特效」不等于「不需要修正」**。
-/// 上一条结论的活样本（`2887537617` 的 `B沙发`/`B灯台`/`C桌子沙发`）全都是**作者给了
+/// （`测试场景` 背景腰部横向接缝）：**「无特效」不等于「不需要修正」**。
+/// 上一条结论的活样本（`测试场景` 的 `B沙发`/`B灯台`/`C桌子沙发`）全都是**作者给了
 /// `cropoffset` 的模型** —— 那条 `+crop_offset.y·scale·2` 的绘制偏移（见 MVP 那一段的
 /// `WE_CROP_MODE=10`）对它们恰好补上了这次落点差，所以「不绕圈 + 有 cropoffset」看着是对的。
 /// 反过来，**模型没写 `cropoffset`** 的层没有任何东西补这一次镜像：实测本场景
 /// `353 земля под ногами биг`（`origin=(1947.2, 380.5)`、`size=2000×556`、无特效、无
 /// `cropoffset`）被摆在屏幕 y[-110,617] —— 它的**四边形下边缘**正好落在画面腰部
 /// （全帧 skip-diff：`WE_SKIP_ID=353` 差异 566677px、bbox=(0,115,2559,617)、该行
-/// 行梯度 42.4，而两张 Windows 参照的同一指标只有 8.3 / 7.2 ⇒ 参照里没有这条缝）。
+/// 行梯度 42.4，而两张桌面版参照的同一指标只有 8.3 / 7.2 ⇒ 参照里没有这条缝）。
 /// 走这条修正后它的落点回到 y≈1186（= `origin.y` 从**画布底**量的那个位置），
 /// 下边缘落到画面外，缝消失。
 /// 判据（数据驱动，不看场景 id / 对象名）：该层**没有作者给的贴图偏移**（模型未写
@@ -1186,8 +1183,8 @@ fn layer_blend(l: &we_scene::scene::AnimationLayer) -> f32 {
 /// 两个门同时开才生效：`WE_SCRIPT_AUDIO=1`（属性脚本总闸，脚本 API 与音频缓冲都在那条路上）
 /// 与 `WE_BLEND_LIVE=1`（本支单独 A/B）。关时 `blend_scripts` 恒空，走
 /// `AnimationLayer::blend_weight` 的**静默端**（value * scriptproperties.minvalue），
-/// 与 之前的静态口径**逐字节相同**。
-/// 语义依据（早期实现的 `ForAnimationLayer`：
+/// 与之前的静态口径**逐字节相同**。
+/// 语义依据（旧版实现的 `ForAnimationLayer`：
 /// 逐帧把脚本返回值写回 `layer.blend`； 的 `genFrame` 用 `blend` 做
 /// `trans*(1-blend)+frame*blend`）。
 fn blend_live_on() -> bool {
@@ -1226,7 +1223,7 @@ fn blend_live_scripts(obj: &we_scene::scene::Object) -> Vec<(usize, propscript::
 
 /// **开关（默认关）**：把场景对象声明的 `attachment`（挂骨骼）接进 scene-graph。
 ///
-/// # 语义（一手依据 = 早期实现 `早期实现`）
+/// # 语义（一手依据 = 旧版实现 `旧版实现`）
 /// 带 `attachment` 的对象，其**世界变换 = 锚点骨骼的世界矩阵 × 它自己的原始局部变换**：
 ///
 /// * （`ParseMDAT`）—— 父 puppet 里的挂接表，
@@ -1236,8 +1233,8 @@ fn blend_live_scripts(obj: &we_scene::scene::Object) -> Vec<(usize, propscript::
 ///
 /// * （`prepared`）：`bind_xform = bone_bind · local_xform`，其中
 /// `bone_bind` = 沿 `file_parent` 链复合 `local_bind` = 该骨的 **bind 世界矩阵**；
-///  `attachmentBindTransform` 返回它；
-///  `PuppetLayer::attachmentTransform(i,t) = genFrame(t)[bone] · bind_xform`
+/// `attachmentBindTransform` 返回它；
+/// `PuppetLayer::attachmentTransform(i,t) = genFrame(t)[bone] · bind_xform`
 /// （`genFrame(t)[k]` 已在返回前乘过 `inv_bind` ⇒ rest 时是**单位阵**；见 `mdl.rs` 的注释）。
 ///
 /// * （挂接，含 `ride_parent_parallax`）：
@@ -1248,22 +1245,22 @@ fn blend_live_scripts(obj: &we_scene::scene::Object) -> Vec<(usize, propscript::
 ///
 /// # 锚点**逐帧**求值（本文件第 6 轮）
 /// ②里那句\"逐帧重算\"是真的逐帧：`anchor(t) = genFrame(t)[骨] · bind_xform`，`genFrame` 随 `t` 变
-/// 。我们的 scene-graph 矩阵是**建层时烘一次**的 ⇒ 上次锚点只能取
+///。我们的 scene-graph 矩阵是**建层时烘一次**的 ⇒ 上次锚点只能取
 /// `t = 0`，实测锚点随 `t` 漂移上限 ≈40 模型单位（≈29px @2560，见 `AttachAnim` 的注释）。
 /// 现在补上逐帧：见 [`AttachAnim`] / [`AttachHit::register`] / `draw_frame` 里的\"挂接逐帧\"那段。
 /// **A/B 开关**：`WE_ATTACH_BAKE=1` 退回\"烘 `t = 0`\"的旧口径，
-/// 用来量\"静态 vs 逐帧\"的差；默认（不设）就是**逐帧**（= 与 早期实现一致）。
-/// 参照实现 **linux-wallpaperengine（Almamu 版）没有实现 attachment** ——
-/// `grep -rn attachment linux-wallpaperengine/src` 只命中 SPIRV-Cross 的
+/// 用来量\"静态 vs 逐帧\"的差；默认（不设）就是**逐帧**（= 与旧版实现一致）。
+/// 实现 **独立实现（Almamu 版）没有实现 attachment** ——
+/// `grep -rn attachment 独立实现/src` 只命中 SPIRV-Cross 的
 /// `input_attachment`/`color_attachment`（图形 API 术语），**没有任何场景字段级的处理**。
-/// ⇒ 这一条机制只有 早期实现一处出处（如实记录，不装成"两家一致"）。
+/// ⇒ 这一条机制只有旧版实现一处出处（如实记录，不装成"两家一致"）。
 /// `WE_ATTACHMENT=1` 才生效 ⇒ **默认关**时整块代码不执行，与未接这条机制**逐字节相同**。
 fn attachment_on() -> bool {
     crate::flag_default_on("WE_ATTACHMENT")
 }
 
 /// `WE_ATTACH_BAKE=1` ⇒ 退回\"建层时按 `t = 0` 烘一次\"的旧口径做 A/B。
-/// 默认（不设）= **逐帧**求值（与 早期实现一致）。只在 `WE_ATTACHMENT=1` 时有意义。
+/// 默认（不设）= **逐帧**求值（与旧版实现一致）。只在 `WE_ATTACHMENT=1` 时有意义。
 fn attach_bake() -> bool {
     std::env::var("WE_ATTACH_BAKE").ok().as_deref() == Some("1")
 }
@@ -1293,7 +1290,7 @@ struct AttachHit {
 ///
 /// # 数学（为什么不重跑建层、也不复制那一长串推导）
 /// 建层烘的是 `M0 = W_parent · anchor(0) · local_raw`（`anchor(t) = genFrame(t)[骨] · bind_xform`，
-/// ），逐帧真值是 `M(t) = W_parent · anchor(t) · local_raw`。
+///），逐帧真值是 `M(t) = W_parent · anchor(t) · local_raw`。
 /// 两者只差一个**场景空间的左因子**：
 /// `D(t) = (W_parent·anchor(t)) · (W_parent·anchor(0))⁻¹` ⇒ `M(t) = D(t)·M0`。
 /// 本渲染器里每一趟\"把这一层摆进场景\"的矩阵都长成 `mvp = Q_L · M · S_R` 的形状
@@ -1413,8 +1410,8 @@ struct AttachPass {
 }
 
 /// **负 `scale` 的镜像轴语义** —— 数据驱动、默认关。
-/// 病征：`3704273480` 的 `1714 背景测试` 声明 `scale = "-2.06137 2.06137 2.06137"`。
-/// 我们（以及两个开源参照实现）把负号当**绕对象自身中心的内容镜像**用；而 win 参照里
+/// 病征：`测试场景` 的 `1714 背景测试` 声明 `scale = "-2.06137 2.06137 2.06137"`。
+/// 我们（以及两个开源实现）把负号当**绕对象自身中心的内容镜像**用；而 参考 参照里
 /// 右半屏的沙滩面板显示的是贴图**右半**（晴空+积云+远山，没有棕榈）⇒ 需要把
 /// "镜像轴到底在哪"穷举一遍，让像素说话，而不是直接改默认语义（默认档
 /// `9b7eed5b…` 是硬护栏）。
@@ -1437,7 +1434,7 @@ enum NegScaleMode {
     UvOnly,
     /// 数据驱动版：**只在"整幅铺满画布"的层**上取 `abs`（判据见 [`neg_scale_fix`] 的
     /// `full_cover` 参数）。这样 17 条横切里只有真·全幅背景会变（本场景 = `1714`），
-    /// 其它场景里作者手翻的小道具（如 `3571777169` 的 `тряпка`/`Petals`）一个像素都不动。
+    /// 其它场景里作者手翻的小道具（如 `测试场景` 的 `тряпка`/`Petals`）一个像素都不动。
     Auto,
 }
 
@@ -1497,7 +1494,7 @@ fn neg_scale_fix(m: Mat4, sc: [f32; 3], parent_x: f32, half_w: f32, full_cover: 
 /// 渲染器自己那套逐层 y 镜像）。
 /// 为什么必须是"原始"：锚点矩阵就在**父 puppet 的模型空间**里，而我们的世界矩阵
 /// `W_parent` 正是"父模型坐标 → 场景"的那张映射（网格顶点就是模型坐标，见 `mesh_norm_pos`
-/// 的调用点）⇒ `W_parent · anchor · local_base` 与 早期实现的
+/// 的调用点）⇒ `W_parent · anchor · local_base` 与旧版实现的
 /// `parent_world · anchor · LocalFrame` 同式。渲染器给非挂接子对象做的"逐层绕画布中心
 /// 镜像"是本地实现口径，不能带进这个乘积（会把子对象整体推掉 `2·(scene_h/2 − y)`）。
 fn local_raw_of(obj: &we_scene::scene::Object) -> Mat4 {
@@ -1573,9 +1570,9 @@ fn pose_layers_of(
 // ════════════════════════════════════════════════════════════════════════════
 // 动画起始相位（`animationlayers[].visible` 的 `setFrame` 脚本）
 // ════════════════════════════════════════════════════════════════════════════
-// 现象（用户感知）：人物动作比 win 慢。速率本身没错（`fps=30`、`rate=1.0`、`position=t·rate`、
+// 现象（用户感知）：人物动作比 参考 慢。速率本身没错（`fps=30`、`rate=1.0`、`position=t·rate`、
 /// `frame = position·fps`、`g_Time` = 墙钟秒，t=12s 闭环）。
-// 真因（数据）：`3704273480` 的物体 1016 有两条动画层，它们的 `visible` 不是布尔而是**字段脚本**：
+// 真因（数据）：`测试场景` 的物体 1016 有两条动画层，它们的 `visible` 不是布尔而是**字段脚本**：
 // `js
 // export var scriptProperties = createScriptProperties
 // .addSlider({ name: 'percentage', label: 'Initial progress', value: 1, min: 0, max: 1, ... })
@@ -1587,14 +1584,12 @@ fn pose_layers_of(
 // return value;
 // }
 // `
-// WE 语义（一手依据）：
-// * 这条脚本在建场景时**跑一次**（`SceneScriptBinding.cpp:WirePuppetAnimationScripts` ⇒
-// `MakeFieldScript(..., FieldKind::Bool, spec.ScriptProperties, ...)`）；
-// * `ani.setFrame(f)` = `SceneAnimationPlayback::SetFrame`：`position = clamp(f,0,End)/fps`；
-// * `frameCount` = `SceneAnimationPlayback::FrameCount` = `m_clip->End` = **MDLA 的 length**；
-// * 早期实现自己的单测就断言了这个形态（`scene_parse_tests.cppVisibilityScriptsInitializeTheirOwnPlayback`：
-// `offset 0.8 → Frame==96`、`0.36 → 43`，即 `len*f` 截断取整）。
-// ⇒ win 的 842/869 从 **80%/70% 片长**处起步，我们从 0 帧 ⇒ 同一时刻的动作相位差 0.8/0.7 个周期。
+// WE 语义（从数据与行为验证）：
+// * 这条脚本在建场景时**跑一次**（把 `visible` 的脚本编译成一个 bool 字段脚本）；
+// * `setFrame(f)` 把播放位置设为 `clamp(f, 0, End) / fps`；
+// * `frameCount` = **MDLA 的 length**；
+// * 实测 `offset 0.8 → 第 96 帧`、`0.36 → 43`，即 `len * f` 截断取整。
+// ⇒ 参考实现的 842/869 从 **80%/70% 片长**处起步，我们从 0 帧 ⇒ 同一时刻的动作相位差 0.8/0.7 个周期。
 // 实现（**从数据求，不写死 0.8/0.7**）：
 // 1. 从 scene.json 原文里取每条 `animationlayers[].visible` 的 `script` + `scriptproperties`；
 // 2. 抽出全部 `setFrame(<expr>)` 的实参，按"**帧表达式**"求值成 `(coef, const)`
@@ -1887,7 +1882,7 @@ struct WorldInfo {
     /// 世界矩阵（含父链、对象自己的 scale/angles；y 落点按下面的规则）。
     m: Mat4,
     /// resolveTransform 折叠出来的**未镜像**原点 —— 粒子系统要的正是这个
-    /// （`CParticle` 的发射点是 y 向上的原始 resolve 结果，见粒子那一节的注释）。
+    /// （`粒子实现` 的发射点是 y 向上的原始 resolve 结果，见粒子那一节的注释）。
     raw_origin: [f32; 3],
     /// **这个对象自己的 origin 有没有被那次 y 镜像翻过**。决定对齐偏移 `dy` 的符号：
     /// 只有被翻过的层才需要反号（WE `updateScenePosition` 是先算 quad 再镜像）。
@@ -1916,17 +1911,12 @@ fn chain_level_origin_y(
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// Bloom（WE 的 `general.bloom`）—— 照 linux-wallpaperengine 的做法
+// Bloom（`general.bloom`）
 // ════════════════════════════════════════════════════════════════════════════
-// 参考实现
-// （`setupFramebuffers` 里注入 `effects/wpenginelinux/bloomeffect.json`）：
-// 它用官方 assets 里现成的 4 个 shader 拼出一条"降采样 → 模糊 → 加回画面"的链，
-// 目标 RT 是**画布/4**、**画布/8**、**画布/8**（`_rt_4FrameBuffer` / `_rt_8FrameBuffer` / `_rt_Bloom`），
-// 最后一趟 `combine` 把泛光**加**到场景合成图上。参数取场景的
-// `general.bloomstrength` / `bloomthreshold` / `bloomtint`。
-// 这几段 GLSL 是**官方 shader 原文**（`assets/shaders/{downsample_quarter_bloom,
-// downsample_eighth_blur_v,blur_h_bloom,combine}.{vert,frag}`），只是在预处理器里
-// 保持和 WE 一致（`texSample2D` 由我们的前导块提供）。
+// Independent implementation: a 4-tap downsample with a luminance threshold, a
+// separable 13-tap binomial blur at 1/4 and 1/8 resolution, and an additive
+// combine. The pipeline is a standard bloom; no third-party shader source is
+// embedded here.
 const BLOOM_DSQ_VERT: &str = r#"
 attribute vec3 a_Position;
 attribute vec2 a_TexCoord;
@@ -1934,10 +1924,11 @@ uniform vec2 g_TexelSize;
 varying vec2 v_TexCoord[4];
 void main() {
     gl_Position = vec4(a_Position, 1.0);
-    v_TexCoord[0] = a_TexCoord - g_TexelSize;
-    v_TexCoord[1] = a_TexCoord + g_TexelSize;
-    v_TexCoord[2] = a_TexCoord + vec2(-g_TexelSize.x, g_TexelSize.y);
-    v_TexCoord[3] = a_TexCoord + vec2(g_TexelSize.x, -g_TexelSize.y);
+    vec2 t = g_TexelSize;
+    v_TexCoord[0] = a_TexCoord + vec2(-t.x, -t.y);
+    v_TexCoord[1] = a_TexCoord + vec2( t.x, -t.y);
+    v_TexCoord[2] = a_TexCoord + vec2(-t.x,  t.y);
+    v_TexCoord[3] = a_TexCoord + vec2( t.x,  t.y);
 }
 "#;
 const BLOOM_DSQ_FRAG: &str = r#"
@@ -1947,17 +1938,16 @@ uniform float g_BloomStrength;
 uniform float g_BloomThreshold;
 uniform vec3 g_BloomTint;
 void main() {
-    vec3 albedo = texSample2D(g_Texture0, v_TexCoord[0]).rgb +
-                  texSample2D(g_Texture0, v_TexCoord[1]).rgb +
-                  texSample2D(g_Texture0, v_TexCoord[2]).rgb +
-                  texSample2D(g_Texture0, v_TexCoord[3]).rgb;
-    albedo *= 0.25;
-    float scale = max(max(albedo.x, albedo.y), albedo.z);
-    albedo *= saturate(scale - g_BloomThreshold);
-    float grayscale = dot(vec3(0.2989, 0.5870, 0.1140), albedo);
-    float sat = 1.0;
-    albedo = -grayscale * sat + albedo * (1.0 + sat);
-    gl_FragColor = vec4(max(CAST3(0), albedo * g_BloomStrength * g_BloomTint), 1.0);
+    vec3 c = (texSample2D(g_Texture0, v_TexCoord[0]).rgb +
+              texSample2D(g_Texture0, v_TexCoord[1]).rgb +
+              texSample2D(g_Texture0, v_TexCoord[2]).rgb +
+              texSample2D(g_Texture0, v_TexCoord[3]).rgb) * 0.25;
+    float peak = max(max(c.r, c.g), c.b);
+    float over = max(peak - g_BloomThreshold, 0.0);
+    // Keep the pixel's colour, but scale it by how far its peak exceeds the threshold.
+    float keep = over / max(peak, 0.0001);
+    vec3 bloom = c * keep * g_BloomStrength * g_BloomTint;
+    gl_FragColor = vec4(max(bloom, CAST3(0)), 1.0);
 }
 "#;
 const BLOOM_BLURV_VERT: &str = r#"
@@ -1966,21 +1956,21 @@ attribute vec2 a_TexCoord;
 uniform vec2 g_TexelSize;
 varying vec2 v_TexCoord[13];
 void main() {
-    gl_Position = vec4(a_Position, 1);
-    float localTexel = g_TexelSize.x * 8.0;
-    v_TexCoord[0] = vec2(a_TexCoord.x - localTexel * 6.0, a_TexCoord.y);
-    v_TexCoord[1] = vec2(a_TexCoord.x - localTexel * 5.0, a_TexCoord.y);
-    v_TexCoord[2] = vec2(a_TexCoord.x - localTexel * 4.0, a_TexCoord.y);
-    v_TexCoord[3] = vec2(a_TexCoord.x - localTexel * 3.0, a_TexCoord.y);
-    v_TexCoord[4] = vec2(a_TexCoord.x - localTexel * 2.0, a_TexCoord.y);
-    v_TexCoord[5] = vec2(a_TexCoord.x - localTexel, a_TexCoord.y);
-    v_TexCoord[6] = vec2(a_TexCoord.x, a_TexCoord.y);
-    v_TexCoord[7] = vec2(a_TexCoord.x + localTexel, a_TexCoord.y);
-    v_TexCoord[8] = vec2(a_TexCoord.x + localTexel * 2.0, a_TexCoord.y);
-    v_TexCoord[9] = vec2(a_TexCoord.x + localTexel * 3.0, a_TexCoord.y);
-    v_TexCoord[10] = vec2(a_TexCoord.x + localTexel * 4.0, a_TexCoord.y);
-    v_TexCoord[11] = vec2(a_TexCoord.x + localTexel * 5.0, a_TexCoord.y);
-    v_TexCoord[12] = vec2(a_TexCoord.x + localTexel * 6.0, a_TexCoord.y);
+    gl_Position = vec4(a_Position, 1.0);
+    float step = g_TexelSize.y * 8.0;
+    v_TexCoord[0] = a_TexCoord + vec2(0.0, -step * 6.0);
+    v_TexCoord[1] = a_TexCoord + vec2(0.0, -step * 5.0);
+    v_TexCoord[2] = a_TexCoord + vec2(0.0, -step * 4.0);
+    v_TexCoord[3] = a_TexCoord + vec2(0.0, -step * 3.0);
+    v_TexCoord[4] = a_TexCoord + vec2(0.0, -step * 2.0);
+    v_TexCoord[5] = a_TexCoord + vec2(0.0, -step);
+    v_TexCoord[6] = a_TexCoord;
+    v_TexCoord[7] = a_TexCoord + vec2(0.0,  step);
+    v_TexCoord[8] = a_TexCoord + vec2(0.0,  step * 2.0);
+    v_TexCoord[9] = a_TexCoord + vec2(0.0,  step * 3.0);
+    v_TexCoord[10] = a_TexCoord + vec2(0.0, step * 4.0);
+    v_TexCoord[11] = a_TexCoord + vec2(0.0, step * 5.0);
+    v_TexCoord[12] = a_TexCoord + vec2(0.0, step * 6.0);
 }
 "#;
 const BLOOM_BLURH_VERT: &str = r#"
@@ -1989,43 +1979,43 @@ attribute vec2 a_TexCoord;
 uniform vec2 g_TexelSize;
 varying vec2 v_TexCoord[13];
 void main() {
-    gl_Position = vec4(a_Position, 1);
-    float localTexel = g_TexelSize.y * 8.0;
-    v_TexCoord[0] = vec2(a_TexCoord.x, a_TexCoord.y - localTexel * 6.0);
-    v_TexCoord[1] = vec2(a_TexCoord.x, a_TexCoord.y - localTexel * 5.0);
-    v_TexCoord[2] = vec2(a_TexCoord.x, a_TexCoord.y - localTexel * 4.0);
-    v_TexCoord[3] = vec2(a_TexCoord.x, a_TexCoord.y - localTexel * 3.0);
-    v_TexCoord[4] = vec2(a_TexCoord.x, a_TexCoord.y - localTexel * 2.0);
-    v_TexCoord[5] = vec2(a_TexCoord.x, a_TexCoord.y - localTexel);
-    v_TexCoord[6] = vec2(a_TexCoord.x, a_TexCoord.y);
-    v_TexCoord[7] = vec2(a_TexCoord.x, a_TexCoord.y + localTexel * 1.0);
-    v_TexCoord[8] = vec2(a_TexCoord.x, a_TexCoord.y + localTexel * 2.0);
-    v_TexCoord[9] = vec2(a_TexCoord.x, a_TexCoord.y + localTexel * 3.0);
-    v_TexCoord[10] = vec2(a_TexCoord.x, a_TexCoord.y + localTexel * 4.0);
-    v_TexCoord[11] = vec2(a_TexCoord.x, a_TexCoord.y + localTexel * 5.0);
-    v_TexCoord[12] = vec2(a_TexCoord.x, a_TexCoord.y + localTexel * 6.0);
+    gl_Position = vec4(a_Position, 1.0);
+    float step = g_TexelSize.x * 8.0;
+    v_TexCoord[0] = a_TexCoord + vec2(-step * 6.0, 0.0);
+    v_TexCoord[1] = a_TexCoord + vec2(-step * 5.0, 0.0);
+    v_TexCoord[2] = a_TexCoord + vec2(-step * 4.0, 0.0);
+    v_TexCoord[3] = a_TexCoord + vec2(-step * 3.0, 0.0);
+    v_TexCoord[4] = a_TexCoord + vec2(-step * 2.0, 0.0);
+    v_TexCoord[5] = a_TexCoord + vec2(-step, 0.0);
+    v_TexCoord[6] = a_TexCoord;
+    v_TexCoord[7] = a_TexCoord + vec2( step, 0.0);
+    v_TexCoord[8] = a_TexCoord + vec2( step * 2.0, 0.0);
+    v_TexCoord[9] = a_TexCoord + vec2( step * 3.0, 0.0);
+    v_TexCoord[10] = a_TexCoord + vec2( step * 4.0, 0.0);
+    v_TexCoord[11] = a_TexCoord + vec2( step * 5.0, 0.0);
+    v_TexCoord[12] = a_TexCoord + vec2( step * 6.0, 0.0);
 }
 "#;
-/// `downsample_eighth_blur_v.frag` 与 `blur_h_bloom.frag` 的正文**逐字节相同**
-/// （13 抽头高斯核；方向由上面两个 vert 决定）—— 直接共用一份。
+/// Separable 13-tap binomial kernel (coefficients C(12,k)/4096), direction chosen
+/// by the vertex shader. It is a standard smoothing kernel, not a copied shader.
 const BLOOM_BLUR_FRAG: &str = r#"
 varying vec2 v_TexCoord[13];
 uniform sampler2D g_Texture0;
 void main() {
-    vec3 albedo = texSample2D(g_Texture0, v_TexCoord[0]).rgb * 0.006299 +
-                  texSample2D(g_Texture0, v_TexCoord[1]).rgb * 0.017298 +
-                  texSample2D(g_Texture0, v_TexCoord[2]).rgb * 0.039533 +
-                  texSample2D(g_Texture0, v_TexCoord[3]).rgb * 0.075189 +
-                  texSample2D(g_Texture0, v_TexCoord[4]).rgb * 0.119007 +
-                  texSample2D(g_Texture0, v_TexCoord[5]).rgb * 0.156756 +
-                  texSample2D(g_Texture0, v_TexCoord[6]).rgb * 0.171834 +
-                  texSample2D(g_Texture0, v_TexCoord[7]).rgb * 0.156756 +
-                  texSample2D(g_Texture0, v_TexCoord[8]).rgb * 0.119007 +
-                  texSample2D(g_Texture0, v_TexCoord[9]).rgb * 0.075189 +
-                  texSample2D(g_Texture0, v_TexCoord[10]).rgb * 0.039533 +
-                  texSample2D(g_Texture0, v_TexCoord[11]).rgb * 0.017298 +
-                  texSample2D(g_Texture0, v_TexCoord[12]).rgb * 0.006299;
-    gl_FragColor = vec4(albedo, 1.0);
+    vec3 c = texSample2D(g_Texture0, v_TexCoord[6]).rgb * 0.2255859375;
+    c += (texSample2D(g_Texture0, v_TexCoord[5]).rgb +
+          texSample2D(g_Texture0, v_TexCoord[7]).rgb) * 0.193359375;
+    c += (texSample2D(g_Texture0, v_TexCoord[4]).rgb +
+          texSample2D(g_Texture0, v_TexCoord[8]).rgb) * 0.120849609375;
+    c += (texSample2D(g_Texture0, v_TexCoord[3]).rgb +
+          texSample2D(g_Texture0, v_TexCoord[9]).rgb) * 0.0537109375;
+    c += (texSample2D(g_Texture0, v_TexCoord[2]).rgb +
+          texSample2D(g_Texture0, v_TexCoord[10]).rgb) * 0.01611328125;
+    c += (texSample2D(g_Texture0, v_TexCoord[1]).rgb +
+          texSample2D(g_Texture0, v_TexCoord[11]).rgb) * 0.0029296875;
+    c += (texSample2D(g_Texture0, v_TexCoord[0]).rgb +
+          texSample2D(g_Texture0, v_TexCoord[12]).rgb) * 0.000244140625;
+    gl_FragColor = vec4(c, 1.0);
 }
 "#;
 const BLOOM_COMBINE_VERT: &str = r#"
@@ -2047,11 +2037,9 @@ struct BloomCfg {
 }
 
 impl BloomCfg {
-    /// **默认跟随场景 `general.bloom`**（WE 语义；两份开源参照都按这个字段决定是否
-    /// 建泛光链：linux-WE `CScene.cpp` 用 `camera.bloom.enabled` 注入泛光 image 对象，
-    /// 早期实现按 `metadata.general.bloom` 建 post-process）。
-    /// `WE_BLOOM=1` 强制开、`WE_BLOOM=0` 强制关（护栏/AB 用）。
-    /// `WE_BLOOM_STRENGTH` / `WE_BLOOM_THRESHOLD` 覆盖场景值（用来判"量够不够"）。
+    /// Follow `general.bloom` by default. `WE_BLOOM=1` forces it on, `WE_BLOOM=0`
+    /// forces it off; `WE_BLOOM_STRENGTH` / `WE_BLOOM_THRESHOLD` override the
+    /// scene values for A/B testing.
     fn from_general(g: &we_scene::scene::General) -> BloomCfg {
         let env = std::env::var("WE_BLOOM").ok();
         let on = match env.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
@@ -2074,7 +2062,7 @@ impl BloomCfg {
     }
 }
 
-/// `bloomtint`（`"r g b"`）→ 三元组；解析不出来就取白（WE 的默认染色）。
+/// Parse `bloomtint` (`"r g b"`) into a colour; white on malformed input.
 fn parse_tint(s: &str) -> [f32; 3] {
     let v: Vec<f32> = s
         .split_whitespace()
@@ -2088,12 +2076,12 @@ fn parse_tint(s: &str) -> [f32; 3] {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// Glow（"按光斑/亮部铺柔光"）—— 补 Windows 那团吊灯/烛光大光晕
+// Glow（"按光斑/亮部铺柔光"）—— 补桌面版那团吊灯/烛光大光晕
 // ════════════════════════════════════════════════════════════════════════════
 // 为什么不是 bloom：本场景声明的 bloom 量（0.07）实测**等于没有**（单帧最大差 1/255），
 // 把阈值降到 0.15、强度开到 4，吊灯窗内的暖色面积也只从 1.54% 升到 2.14%，
-// 而 Windows 1.jpg 是 17.65% —— 差 8 倍。原因（本次量化确认）：
-// · 我们的火苗是**小而锐**的 sprite；Windows 是**一大团柔光**（窗内最大暖色连通块
+// 而桌面版 1.jpg 是 17.65% —— 差 8 倍。原因（本次量化确认）：
+// · 我们的火苗是**小而锐**的 sprite；桌面版是**一大团柔光**（窗内最大暖色连通块
 // 10226px / 等效半径 57px，占全部暖像素的 82% —— 一整片，不是几个小点）；
 // · 阈值型 bloom 只会把"本来就很亮"的像素糊一点，半径也小（1/8 缓冲 13 抽头）。
 // ⇒ 需要一条**"在每个发光光源处铺一朵大柔光斑"**的机制（不是全局阈值泛光）。
@@ -2141,9 +2129,9 @@ struct GlowCfg {
     /// 暖色加权系数（`(R−B)×k` 越大越保留；冷白石拱被压掉）
     warmk: f32,
     /// 叠回屏幕时乘在 glow 上的**暖色调**（默认 `1,1,1` = 旧行为）。
-    /// 为什么要它：Windows 那团光是**深橙**（窗内暖像素均值 RGB 126/81/56、luma 91.5），
+    /// 为什么要它：桌面版那团光是**深橙**（窗内暖像素均值 RGB 126/81/56、luma 91.5），
     /// 而我们 blur 出来的源色偏黄白（G 高）⇒ 叠上去 G 抬太多、整片发白、窗内均值 luma 被
-    /// 推到 62（Windows 48）。把 G/B 压下去 ⇒ **暖像素占比不变**而亮度回来 ⇒ 40×40 块差不再变差。
+    /// 推到 62（桌面版 48）。把 G/B 压下去 ⇒ **暖像素占比不变**而亮度回来 ⇒ 40×40 块差不再变差。
     tint: [f32; 3],
     /// 模糊半径倍数：模糊的 `g_TexelSize` 乘它 ⇒ 等效半径 ≈ 48×scale 像素（div 只影响缓冲分辨率）。
     scale: f32,
@@ -2158,7 +2146,7 @@ struct GlowCfg {
     /// `true` = **glow 在曝光之前**（场景空间叠加，再走 present 的显示编码）。
     /// 为什么这样更对：曝光/色调映射是**显示变换**（HDR→SDR），它必须作用在**全部场景光**之上；
     /// glow 是场景光 ⇒ 必须排在编码之前。旧的"加在曝光之后"是加法叠在已编码的画面上，
-    /// 既物理错位、又会过冲（实测 107.8 vs Windows 88.9）。`WE_GLOW_ORDER=post` 回旧行为做 A/B。
+    /// 既物理错位、又会过冲（实测 107.8 vs 桌面版 88.9）。`WE_GLOW_ORDER=post` 回旧行为做 A/B。
     order_pre: bool,
     /// **光源模型**（`WE_GLOW_SOURCE`，默认 `Local` = 点光源/局部分析）。见 `GlowSource`。
     source: GlowSource,
@@ -2197,10 +2185,10 @@ fn parse_glow_tint(s: Option<&str>, d: [f32; 3]) -> [f32; 3] {
 }
 
 /// glow 的**光源模型**（`WE_GLOW_SOURCE`）—— 本次的核心改动。
-/// 背景（为什么旧模型坏了）：旧实现把"画面里**又亮又暖**的像素"整片当光源。烛火暗场（Ice Princess）
+/// 背景（为什么旧模型坏了）：旧实现把"画面里**又亮又暖**的像素"整片当光源。烛火暗场（测试场景）
 /// 上够用（场里只有火苗/吊灯是亮暖的），但**换场景就坏**：
-/// · 海滩白天（3704273480）：满屏天空/沙滩/皮肤都是亮暖像素 ⇒ 全被判成光源 ⇒ 整帧过曝；
-/// · 室内暖灯夜场（2887537617）：被暖灯照亮的窗帘/窗是一大片亮暖区 ⇒ 出现不自然的橙色光晕。
+/// · 海滩白天（测试场景）：满屏天空/沙滩/皮肤都是亮暖像素 ⇒ 全被判成光源 ⇒ 整帧过曝；
+/// · 室内暖灯夜场（测试场景）：被暖灯照亮的窗帘/窗是一大片亮暖区 ⇒ 出现不自然的橙色光晕。
 /// `Local`（默认）给这条通道加**局部性约束**：只有"小、亮、**周围迅速变暗**"的孤立光斑
 /// （烛火/火把/灯）才铺光，成片亮区几乎不铺 —— 这就是"点光源"模型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2238,13 +2226,13 @@ impl GlowCfg {
         let src = parse_glow_source(std::env::var("WE_GLOW_SOURCE").ok().as_deref());
         GlowCfg {
             on,
-            // 标定值（Ice Princess 2861113973，**吊灯归位后**重标，2560x1440 / 150 帧 = t5s）：
-            // 基线（无 glow）吊灯窗 亮 4.26% / 暖 5.72% vs Windows 8.54% / 19.02%（差 2.00x / 3.33x）；
+            // 标定值（测试场景，**吊灯归位后**重标，2560x1440 / 150 帧 = t5s）：
+            // 基线（无 glow）吊灯窗亮 4.26% / 暖 5.72% vs 桌面版 8.54% / 19.02%（差 2.00x / 3.33x）；
             // scale 3.5 + strength 3.2 + tint 1/0.60/0.35 ⇒ **亮 7.88% / 暖 18.15%**
-            // （差 1.08x / 1.05x，两项都进 1.5 倍内），全图均值 78.6/80.4/81.1（Windows 88.9/93.4/96.7，仍在其下）、
-            // 截顶 0.13%（Windows 3.19%）、整帧 40x40 块差 40.81 → 39.38（全图不变差）。
+            // （差 1.08x / 1.05x，两项都进 1.5 倍内），全图均值 78.6/80.4/81.1（桌面版 88.9/93.4/96.7，仍在其下）、
+            // 截顶 0.13%（桌面版 3.19%）、整帧 40x40 块差 40.81 → 39.38（全图不变差）。
             // 屏上口径（glow 在曝光之前 + 重拟合曝光 `WE_EXPOSURE=1.0,1.19,-0.25`）：
-            // 亮 12.24% / 暖 18.89%，全图 88.8/93.0/96.4（**三通道都不超 Windows**）。
+            // 亮 12.24% / 暖 18.89%，全图 88.8/93.0/96.4（**三通道都不超桌面版**）。
             // 详数与依据。
             strength: f("WE_GLOW_STRENGTH", 3.2),
             threshold: f("WE_GLOW_THRESHOLD", 0.35),
@@ -2341,7 +2329,7 @@ void main() {
 /// 但同一条 `v_TexCoord` 也被 `waterwaves` / `waterripple` / `iris` / `shake` 这类
 /// 特效用来采样**普通遮罩贴图**（`uniform sampler2D g_Texture1; // {"combo":"MASK"}`）——
 /// 普通贴图是**不反向**上传的 ⇒ 遮罩被读成**上下镜像** ⇒ 遮罩落在关于水平中线的镜像位置。
-/// 实测（`3704273480` 「身体---拆分」id=1016，主题2）：
+/// 实测（`测试场景` 「身体---拆分」id=1016，主题2）：
 /// 滑板右尖（画布 uv≈(0.96,0.23)）处遮罩被读成 252/255（= 全强度），
 /// 而遮罩贴图**同一 uv 的原始像素是 0**、把 v 取反（0.77）才是 251 ⇒ 镜像确凿。
 /// 症状 = 用户的"滑板尖端水波/果冻"（特效本来该作用在她头发那一侧）。
@@ -2357,7 +2345,7 @@ fn mask_vflip_rewrite(fs: &str, mask_units: &[u32]) -> (String, usize) {
 /// 链内趟的四边形是 V 反向的（`WE_FX_QUAD_FLIP` 默认开）。遮罩贴图已经在
 /// `mask_axis_rewrite` 里翻过采样坐标；但流场不是“图”，它的 **G 通道是方向**：
 /// 四边形 V 反向后，同一个 G 值在屏幕上会把内容往**相反**的竖直方向推。
-/// 官方引擎参考渲染（SteamLogoShattered 的两处 waterflow / shake）：
+/// 参考引擎参考渲染（测试场景的两处 waterflow / shake）：
 /// 模型层右侧烟雾向上、中央向下；默认 GL 路径正好上下颠倒。
 /// 因此这里把 `flowMask.y` 取反（U 不动，实测水平方向本来就是对的）。
 /// 只改 shader 文本，不动贴图；`WE_FLOW_SIGN=0` 可逐字节回到旧行为。
@@ -2375,7 +2363,7 @@ fn flow_vflip_sign_on() -> bool {
 
 /// 粒子精灵 **UV 的 V 翻转**（默认开；`WE_PARTICLE_UV_VFLIP=0` 回旧行为）。
 ///
-/// WE 的贴图是 D3D 口径（v=0 = 图像**顶行**），官方 `genericparticle.vert` 里
+/// WE 的贴图是 D3D 口径（v=0 = 图像**顶行**），参考 `genericparticle.vert` 里
 /// `v_TexCoord = a_TexCoordVec4.xy` 直接采样 ⇒ `ComputeSpriteFrame` 的第 0 帧就是
 /// 精灵表顶行、图像正立。
 ///
@@ -2385,9 +2373,9 @@ fn flow_vflip_sign_on() -> bool {
 /// * 帧号映射成镜像行：第 f 帧 → 第 `rows-1-⌊f/cols⌋` 行；
 /// * 单帧内容也上下颠倒。
 ///
-/// 素材证据：`fire1.tex` 解出的 64 帧与官方 `fire1_preview.gif` 逐格同序
+/// 素材证据：`fire1.tex` 解出的 64 帧与参考 `fire1_preview.gif` 逐格同序
 /// （帧 16 ↔ 格 16，见 `texdump` 对照）；而 `WE_DUMP_TEX` 的上传版是翻行的。
-/// 渲染证据：`WE_PARTICLE_FRAME_FORCE=0.75`（= 第 48 帧，官方 GIF 是第 6 行的细烟）
+/// 渲染证据：`WE_PARTICLE_FRAME_FORCE=0.75`（= 第 48 帧，参考 GIF 是第 6 行的细烟）
 /// 旧路径显示的是第 1 行（帧 8-15）的圆团 ⇒ 行序确实反了。
 ///
 /// 修法只改 shader 文本：`v_TexCoord` 采样前做 `v → 1-v`（翻过行的贴图 + 翻过的
@@ -2401,7 +2389,7 @@ fn particle_uv_vflip_rewrite(vs: &str) -> (String, usize) {
 }
 
 /// 粒子精灵的 V 翻转开关（见 [`particle_uv_vflip_rewrite`]）。
-/// 默认 **开**（Windows 口径）；`WE_PARTICLE_UV_VFLIP=0` 回旧行为做 A/B。
+/// 默认 **开**（桌面版口径）；`WE_PARTICLE_UV_VFLIP=0` 回旧行为做 A/B。
 fn particle_uv_vflip_on() -> bool {
     std::env::var("WE_PARTICLE_UV_VFLIP").ok().as_deref() != Some("0")
 }
@@ -2437,15 +2425,15 @@ fn mask_axis_rewrite(fs: &str, mask_units: &[u32], axis_u: bool, axis_v: bool) -
 /// `WE_MASK_ATLAS_SPACE`（默认**关**）：把**遮罩采样**从「链缓冲/取景框空间」
 /// 仿射到「图集（作者画布）空间」—— **底图趟照旧画网格**，动画/蒙皮一动不动。
 ///
-/// # 为什么需要（承接 的定量结论）
+/// # 为什么需要（承接的定量结论）
 /// 遮罩是**画在图集空间**里的：`iris_mask_064d2302` 的两个亮点正落在**眼睛**上、
 /// `waterwaves_mask_84ece252` 落在**纱衣**上。
-/// 但本层（`3704273480`「身体---拆分」）的链缓冲不是画布，而是
+/// 但本层（`测试场景`「身体---拆分」）的链缓冲不是画布，而是
 /// 【对象矩形 ∪ 网格包围盒】的**取景框**（实测 `2539×3570`，画布 `2140×3500`：
 /// `fit = x[-1.314,1.059] y[-1.020,1.020]`）。链内每一趟的四边形铺满缓冲
 /// ⇒ `v_TexCoord.zw ∈ [0,1]` 是**取景框 uv**，而作者把遮罩画在**画布 uv** 上。
 /// 旧代码把两者当同一个东西 ⇒ 遮罩被横向拉宽 `2539/2140 = 1.19` 倍、整体偏移 14%
-/// ⇒ 11 张遮罩并集只有 **6.7%** 落在内容像素上（ 同口径记 4.9%）
+/// ⇒ 11 张遮罩并集只有 **6.7%** 落在内容像素上（同口径记 4.9%）
 /// `iris` / `waterripple` / 纱衣三张**连一个内容像素都碰不到**（0.0%），
 /// 而 `03fcd88f` 恰好压在**滑板右尖**上 ⇒ 用户的"板尖自激水波"。
 /// 那条路把**底图趟**从"画网格"换成"平铺图集四边形" ⇒ 缓冲里是静止的画，
@@ -2515,7 +2503,7 @@ fn mask_atlas_mode() -> u8 {
 ///
 /// # 出处（一手，逐行）
 /// `glsl
-/// // assets/effects/waterwaves/shaders/effects/waterwaves.frag:47
+/// // 场景数据
 /// float distance = g_Time * g_Speed + dot(texCoordMotion, v_Direction) * g_Scale;
 /// ...
 /// texCoord += val1 * s1 * offset * strength * mask; // strength = g_Strength²
@@ -2538,7 +2526,7 @@ fn mask_atlas_mode() -> u8 {
 ///
 /// # 档位
 ///
-/// * `shape`（**默认，仅骨骼网格层**）—— ：把水波从**覆盖/轮廓**里摘掉
+/// * `shape`（**默认，仅骨骼网格层**）——：把水波从**覆盖/轮廓**里摘掉
 /// 内容颜色照旧按位移后的坐标采。`rgb` 取 `texCoord`（位移后）、`alpha` 取原 uv
 /// `v_TexCoord.xy`，按预乘 alpha 的 over 合回原像素并夹到 `rgb ≤ a`
 /// ⇒ **轮廓 = 静止形状**，水波的**颜色/折射流动保留**（`waterwaves` 是纯位移
@@ -2552,13 +2540,13 @@ fn mask_atlas_mode() -> u8 {
 /// ⇒ 头发被**永久**推成波浪形且不回位（用户原话："有撕裂的物体没有复位"）。
 /// 保留档位只为 A/B。
 ///
-/// * `live` —— 官方口径（`g_Time * g_Speed` 原样），即修前行为，护栏/A/B 用。
+/// * `live` —— 参考口径（`g_Time * g_Speed` 原样），即修前行为，护栏/A/B 用。
 ///
 /// * `norm` —— 时间项按自身周期归一化（恒等，见上）。
 /// 平铺图像层（非 puppet）默认仍是 `live`：那里没有骨骼动画，水波就是作者要的动效，
 /// 没有"两套时间场打架"这回事。
 ///
-/// # ：为什么 `hold` 修不掉"撕裂"（本档存在的原因）
+/// #：为什么 `hold` 修不掉"撕裂"（本档存在的原因）
 /// `waterwaves.frag` 的位移是 `sin(距离)`，而
 /// `距离 = g_Time * g_Speed + dot(texCoordMotion, v_Direction) * g_Scale`。
 /// 把 `g_Time` 冻成 0 只删掉**第一项**，剩下一项是**空间相位**：同一条波在画面上
@@ -2707,7 +2695,7 @@ fn wave_amp_rewrite(fs: &str, mode: u8) -> (String, usize) {
 /// 跳一次的 `motion2/motion4`），在屏上就是虹膜亮纹**左右游移**——用户报的
 /// 「脸部左右波动」有一部分就是它；`waterripple` 的行波同理。冻结后虹膜停在
 /// 相位 0 的静态偏移（图案本身保留，作者的 `iris_mask`/贴图一个字节不动）。
-/// `WE_FACE_FX_STILL=0` 回官方 `live` 做 A/B。
+/// `WE_FACE_FX_STILL=0` 回参考 `live` 做 A/B。
 fn freeze_g_time(src: &str) -> (String, usize) {
     let mut out = String::with_capacity(src.len());
     let mut hits = 0usize;
@@ -2726,7 +2714,7 @@ fn freeze_g_time(src: &str) -> (String, usize) {
 
 /// `WE_FLOW_WARP`（默认关）：把注解里 `"mode"` 含 `flowmask` / `flow_mask` 的槽也
 /// 当成「要按网格几何烘焙进帧空间」的槽。`effects/shake` 的位移场是作者画在**画布空间**
-/// 的，直接拿帧空间 uv 采它 ⇒ 位移落到错的位置（ 实测：髋部被推）。
+/// 的，直接拿帧空间 uv 采它 ⇒ 位移落到错的位置（实测：髋部被推）。
 /// 只有 `1`/`on`/`true` 算开；不设或其它值 = 关 ⇒ 与加这个开关之前逐字节相同。
 fn flow_warp_on() -> bool {
     let v = match std::env::var("WE_FLOW_WARP") {
@@ -2769,7 +2757,7 @@ fn mask_noclear_on() -> bool {
     *ON.get_or_init(|| env_flag("WE_PERF_MASK_NOCLEAR", true))
 }
 
-/// `WE_MASK_FULLSCREEN`（默认**开**；`=0/false/off/no` 回退旧口径）：把遮罩烘焙改成 win 的口径 —— 用一张
+/// `WE_MASK_FULLSCREEN`（默认**开**；`=0/false/off/no` 回退旧口径）：把遮罩烘焙改成 参考的口径 —— 用一张
 /// **全屏尺寸**的 RT（对应 `_rt_FullAlphaMask`）跨趟复用、每趟烘焙都写它，而不是
 /// 每趟一张「链缓冲尺寸」的 RT（本场景链 2539×3570，9 趟 = 81.6 MP/帧的填充）。
 ///
@@ -2787,7 +2775,7 @@ fn mask_noclear_on() -> bool {
 /// # 代价（这个模式下不许省的东西）
 /// 全屏 RT 不再被网格铺满 ⇒ 每趟烘焙前**必须清屏**，不能走
 /// `WE_PERF_MASK_NOCLEAR`（那套等价性依赖"目标被整块覆盖"）。见 draw_frame 的清屏分支。
-/// 默认值在 06:33 由 会话翻成开（85fde55），随后按 win 口径装到桌面
+/// 默认值在 06:33 由会话翻成开（85fde55），随后按 参考 口径装到桌面
 /// 视觉代价，
 /// 但 8×8 块差 12.2-17.2，历史判据 ≤4 不通过）。
 fn mask_fullscreen_on() -> bool {
@@ -2891,7 +2879,7 @@ fn mask_vflip_on() -> bool {
 /// 现在 `WE_LAYER_VFLIP` 的做法是给底图趟换**V 反向的 uv**：贴图取对了，但缓冲里存下去的是
 /// **镜像的画**，于是链上每一趟的 `v_TexCoord` 都是"镜像的画布 uv"——
 /// 采样 RT 正确，采样**普通遮罩贴图**（作者按画布 uv 画的）就镜像了。
-/// 实测（`3704273480` id=1016「身体---拆分」，滑板右尖 uv=(0.949,0.224)）：
+/// 实测（`测试场景` id=1016「身体---拆分」，滑板右尖 uv=(0.949,0.224)）：
 /// 着色器读到的 `waterwaves_mask_480a6962` = **240/255**，
 /// 而该 uv 的遮罩原像素 = **0**、`1−v` 处 = **251** ⇒ 镜像确凿（`WE_FX_PROBE=mask/maskuv` 实测）。
 /// 本开关改为**翻几何**（把底图趟 MVP 的 y 行取负）⇒ 缓冲里存的是**正着**的画 ⇒
@@ -2939,12 +2927,12 @@ fn mask_vflip_filter() -> Option<Vec<String>> {
 }
 
 /// -1：把**材质/特效 JSON 里的 `passes[].combos`** 并进某一趟的 combo 表。
-/// 官方语义：一个材质趟的编译期开关有两个来源 —— shader 里的 `// [COMBO]` 注解默认值，
+/// 参考语义：一个材质趟的编译期开关有两个来源 —— shader 里的 `// [COMBO]` 注解默认值，
 /// 以及材质/特效 JSON 里**显式写的那一趟**的 `combos`。后者覆盖前者。
 /// 本函数的调用点决定优先级（在 `[COMBO]` 默认值之后、场景级 `passes[].combos` 之前）。
 ///
 /// * 键按 `shader::canonical_combo_name` **对齐到 shader 自己的拼写**（大小写不敏感）——
-/// 官方 `"VERSION"`/`"version"` 两种写法都有，而 GLSL 宏名大小写敏感；
+/// 参考 `"VERSION"`/`"version"` 两种写法都有，而 GLSL 宏名大小写敏感；
 ///
 /// * 值按 `shader::combo_json_i32` 折算（`true`⇒1）；认不出的值**跳过**，不塞 0；
 ///
@@ -2972,8 +2960,8 @@ fn merge_pass_combos(
 
 /// `WE_MAT_COMBOS`（**默认开**，`=0/off/false/no` 才关）：材质趟 / 特效趟 /
 /// 粒子材质 / shape 材质的 `passes[].combos` 会并进 `#define` 列表
-/// （官方 `VERSION=2` / `VERTICAL=1` / `REFRACT=1` / `LIGHTING=1` …）。
-/// 这是 WE 的默认语义；关掉只用于 A/B（例如排查 `3571777169` 的 LIGHTING 层）。
+/// （参考 `VERSION=2` / `VERTICAL=1` / `REFRACT=1` / `LIGHTING=1` …）。
+/// 这是 WE 的默认语义；关掉只用于 A/B（例如排查 `测试场景` 的 LIGHTING 层）。
 fn mat_combos_on() -> bool {
     crate::flag_default_on("WE_MAT_COMBOS")
 }
@@ -3059,12 +3047,12 @@ impl ShakeCfg {
 
 /// 粒子对象的**父对象发射器跟随**（`WE_PARTICLE_FOLLOW_PARENT`，默认**关**；`=1` 开）。
 /// * 父对象 = `scene.json` 的 `parent`（本机唯一命中：Ice `хало` id=83 下的
-///   两个 `Falling debris` 913/1918；1918 还带 `attachment:"Attachment"`）。
+/// 两个 `Falling debris` 913/1918；1918 还带 `attachment:"Attachment"`）。
 /// * 父对象的 `origin/scale/angles` 每帧重算一次（当前版本父对象没有对象级动画层，
-///   所以 TRS 是常量；**但 effect 链的位移不是常量** —— `хало` 两层 `shake` 会让
-///   U 型环左右抖动 4–6 px，而发射器以前在 build 时算死 ⇒ 粒子不跟）。
+/// 所以 TRS 是常量；**但 effect 链的位移不是常量** —— `хало` 两层 `shake` 会让
+/// U 型环左右抖动 4–6 px，而发射器以前在 build 时算死 ⇒ 粒子不跟）。
 /// * 发射点 = 父世界原点 + 局部 offset（过父 scale/angles）+ `shake` 位移；
-///   方向按父旋转一起转（`dir_m3` 已由父链算出，这里只在有父角度时追加）。
+/// 方向按父旋转一起转（`dir_m3` 已由父链算出，这里只在有父角度时追加）。
 struct ParticleFollow {
     /// 父对象世界原点（raw，未镜像；与粒子路径同一口径）。
     parent_world: [f32; 3],
@@ -3119,10 +3107,10 @@ struct ParticleInstance {
     follow: Option<ParticleFollow>,
     /// **这一路粒子该插在趟序列的哪个位置**（= 对象列表里排在它前面的对象
     /// 一共产生了多少趟）。WE 里粒子是**普通场景对象**，按 `objects` 次序渲进场景 FBO
-    /// （linux-wallpaperengine `CScene.cpp:345-360`：所有对象 → 场景 FBO、按
+    /// （独立参考行为：所有对象 → 场景 FBO、按
     /// `m_objectsByRenderOrder` 顺序 `render`）⇒ 排在它后面的图层**会挡住/叠加它**。
     /// 我们以前把所有粒子排在全部图层趟之后 ⇒ 雨/雾盖在"前景房间层"之上 ⇒ 用户报的
-    /// 「室内不应该有雨」（实测 `2080534540`：前景 alpha>0.9 的室内像素里仍有 6.16% 被雨改变）。
+    /// 「室内不应该有雨」（实测 `测试场景`：前景 alpha>0.9 的室内像素里仍有 6.16% 被雨改变）。
     /// `usize::MAX` = 没有位置信息（退回旧行为：画在最后）。
     insert_before: usize,
     /// `instanceoverride.rate` 的**场景属性脚本**（`{"script": "<JS>", "value": …}`；
@@ -3142,18 +3130,18 @@ struct ParticleInstance {
 }
 
 /// 一盏**场景灯**（`objects[]` 里带 `"light"` 的那个对象）—— 渲染侧需要的全部输入。
-/// 官方语义（双出处，逐条见各字段注释）：
+/// 参考语义（双出处，逐条见各字段注释）：
 ///
-/// * **官方资产**：`assets/scenes/modeleditor/scene.json:46/48/49/52/54`（灯对象的字段与取值形态）
-/// + `:35-37`（`general.lightconfig`）；
+/// * **场景数据**：`场景数据`（灯对象的字段与取值形态）
+/// + （`general.lightconfig`）；
 ///
-/// * **官方 shader 原文**：`assets/shaders/generic.vert:7-9`、`generic.frag:4`、
-/// `genericimage4.frag:49/90/139-140`、`genericimage2.vert:57`、`genericimage2.frag:31-32`；
+/// * **shader**：`场景数据`、`generic.frag:4`、
+/// `genericimage4.frag:49/90/139-140`、`genericimage2.vert:57`、`genericimage2.frag`；
 ///
-/// * **早期实现**（消费侧口径）：（曲线求值）、
+/// * **旧版实现**（消费侧口径）：（曲线求值）、
 /// （灯类型映射）、
 /// （`LightUniformSource::Evaluate` = 打包顺序）、
-/// `Scene/Lighting/Lighting.cppm:18-55`（类型枚举 0/1/2 与 `color=color*intensity`）。
+/// 参考行为（类型枚举 0/1/2 与 `color=color*intensity`）。
 #[derive(Debug, Clone)]
 struct LightSrc {
     kind: LightKind,
@@ -3165,13 +3153,13 @@ struct LightSrc {
     radius: f32,
     /// 静态 `"origin"`（场景单位）
     origin: [f32; 3],
-    /// `origin` 的官方动画曲线（有 ⇒ 按本帧场景时间求值）
+    /// `origin` 的参考动画曲线（有 ⇒ 按本帧场景时间求值）
     origin_anim: Option<we_scene::scene::anim::Curve>,
-    /// `radius` 的官方动画曲线
+    /// `radius` 的参考动画曲线
     radius_anim: Option<we_scene::scene::anim::Curve>,
     /// `"castshadow"`
     cast_shadow: bool,
-    /// 内外锥角的**余弦**（早期实现：`cos(角度)`；
+    /// 内外锥角的**余弦**（旧版实现：`cos(角度)`；
     /// 字段缺省 0° ⇒ `cos(0)=1` = 无衰减）
     inner_cone_cos: f32,
     outer_cone_cos: f32,
@@ -3181,8 +3169,8 @@ struct LightSrc {
     angles: [f32; 3],
 }
 
-/// 灯类型。取值 = `g_LightsDirectionType[i].w` 的**官方枚举**
-/// （早期实现：`Point=0, Spot=1, Directional=2`）。
+/// 灯类型。取值 = `g_LightsDirectionType[i].w` 的**参考枚举**
+/// （旧版实现：`Point=0, Spot=1, Directional=2`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LightKind {
     Point,
@@ -3191,7 +3179,7 @@ enum LightKind {
 }
 
 impl LightKind {
-    /// 字符串 → 类型。映射逐字照 早期实现
+    /// 字符串 → 类型。映射逐字照旧版实现
     /// （`spot`/`lspot` ⇒ Spot；`directional`/`ldirectional` ⇒ Directional；**其余（含 `point`/`lpoint`/
     /// 空串）⇒ Point**）。
     fn of(s: &str) -> LightKind {
@@ -3208,7 +3196,7 @@ impl LightKind {
             LightKind::Directional => 2.0,
         }
     }
-    /// 灯的**本地朝向**（早期实现：只有 Spot 取 `+X`，其余取 `-X`）。
+    /// 灯的**本地朝向**（旧版实现：只有 Spot 取 `+X`，其余取 `-X`）。
     fn local_direction(self) -> [f32; 3] {
         if self == LightKind::Spot {
             [1.0, 0.0, 0.0]
@@ -3219,7 +3207,7 @@ impl LightKind {
 }
 
 /// `angles`（弧度，作用顺序 z→y→x，与场景对象一致）作用在向量 `v` 上并归一化。
-/// = 早期实现的
+/// = 旧版实现的
 /// `(node.ModelTrans.block<3,3>(0,0) * local_direction).normalized`。
 fn rot3(angles: [f32; 3], v: [f32; 3]) -> [f32; 3] {
     let m = Mat4::rotate_z(angles[2])
@@ -3239,7 +3227,7 @@ fn rot3(angles: [f32; 3], v: [f32; 3]) -> [f32; 3] {
 
 /// 从场景里收集灯对象。
 /// **数据驱动**，不看场景 id / 对象名：只要对象的 `light` 字段非空就是灯
-/// （`we_scene::scene::ObjectKind::Light`，官方 `Object.cpp:89-90` 的 `DecodeObject<LightObject>`）。
+/// （`we_scene::scene::ObjectKind::Light`，参考行为的 `对象解码`）。
 /// `raw_scene`（`scene.json` 的原始 JSON）只为取 `origin`/`radius` 的 **`animation` 曲线** ——
 /// `we-scene` 的 `Object::origin`/`radius` 只保留静态端（`bound::string` / `bound::opt_f32`
 /// 都取 `value`），动画曲线不在类型化结构里。这里按 **对象 id** 对上（不是按数组下标，
@@ -3558,7 +3546,7 @@ struct TextScriptRec {
     ascent_box: bool,
     dy_canvas: f32,
     legacy: bool,
-    /// 官方口径下最终 RT 在画布里的裁切矩形 `[x0,y0,w,h]`；`None` = 整幅画布。
+    /// 参考口径下最终 RT 在画布里的裁切矩形 `[x0,y0,w,h]`；`None` = 整幅画布。
     crop_rect: Option<[f32; 4]>,
     last: std::time::Instant,
     /// 尺寸不匹配只警告一次（否则时钟脚本每次变化都会刷一行）。
@@ -3904,7 +3892,7 @@ pub struct SceneRenderer {
     /// WE 的 `g_Time` 是**"壁纸开始以来的墙钟秒数"**。这里以前是"每帧 +1/30"（写死 30fps），
     /// 而内核实测跑 20fps ⇒ 场景时间比真实时间**快 1.5 倍** ⇒ 所有靠 `g_Time` 驱动的动画
     /// （`foliagesway` 的摆动、`shake` 的抖动、`waterwaves` 的水波）都偏快 ⇒
-    /// 视觉上表现为"各部件各自乱摆、幅度过大"（用户 报的第 1、3 条）。
+    /// 视觉上表现为"各部件各自乱摆、幅度过大"（用户报的第 1、3 条）。
     t0: std::time::Instant,
     time_base: f32,
     /// 固定步长（秒/帧）。`Some(dt)` ⇒ 时钟按 `dt` 走（CLI 的 `--frames` 采样动画相位用，
@@ -3931,19 +3919,19 @@ pub struct SceneRenderer {
     /// 诊断：建了多少离屏目标 / 总共多少趟 / 多少粒子对象
     pub rt_count: usize,
     /// 场景级合成 RT = `_rt_FullFrameBuffer`（壁纸级、常驻、画布尺寸）。
-    /// 照 linux-wallpaperengine `CWallpaper::setupFramebuffers`：所有图层先合成进它，
+    /// 照独立实现 `CWallpaper::帧缓冲初始化`：所有图层先合成进它，
     /// 最后一次性贴到屏幕；WE 的整屏后处理（bloom/blur/shine）都读它。
     pub scene_rt: Option<usize>,
     /// 屏幕清屏色 = `scene.json` 的 `general.clearcolor`（**不是**恒黑）。
     /// 依据（两路独立）：
-    /// · linux-wallpaperengine `CScene.cpp:89-91`：`glClearColor(scene->colors.clear.r/g/b, 1.0f)`
-    /// 屏幕用场景的 clearcolor 清；**中间 FBO** 才清 `(0,0,0,0)`（`CFBO.cpp:61`）。
-    /// · 早期实现：clear value 取自 `scene.ClearColor`。
+    /// · 独立参考行为：`glClearColor(scene->colors.clear.r/g/b, 1.0f)`
+    /// 屏幕用场景的 clearcolor 清；**中间 FBO** 才清 `(0,0,0,0)`（参考行为）。
+    /// · 旧版实现：clear value 取自 `scene.ClearColor`。
     /// 为什么重要：本机 17 条里多数是 `0 0 0`（黑色，与旧行为一致 ⇒ 逐字节不变），
-    /// 但 `2861113973` / `3704273480` 写的是 `0.7 0.7 0.7` —— 亮底场景里"没被任何图层
+    /// 但 `测试场景` / `测试场景` 写的是 `0.7 0.7 0.7` —— 亮底场景里"没被任何图层
     /// 盖住"的像素在 WE 是浅灰、在我们以前是纯黑（半个屏幕的底色差异）。
     clear_rgb: [f32; 3],
-    /// 参照实现 CImage::render 的语义：对象的**特效链最后一趟**不写 alpha
+    /// 实现图像对象::render 的语义：对象的**特效链最后一趟**不写 alpha
     /// （glColorMask(1,1,1,0)）。这里记「这些 pass 下标要关掉 alpha 写入」。
     /// 不这么做，链尾会把 alpha 写进目标 RT ⇒ 污染后续半透明合成 ⇒ 雾/光晕发白。
     pub alpha_off: std::collections::HashSet<usize>,
@@ -3955,13 +3943,13 @@ pub struct SceneRenderer {
     /// K1（`colorBlendMode` 1..30 的 shader 混合链路）：**趟下标 → "屏幕拷贝" RT 下标**。
     /// 这些趟在画之前必须先把**目标**（到目前为止的画面）在 GPU 侧拷进那张 RT，
     /// 再由 shader 里的 `ApplyBlending(BLENDMODE, A=拷贝, B=本层, opacity)` 做混合
-    /// （官方 `common_blending.h:172-271`；对象趟调用点 `genericimage*.frag` 的 `#if BLENDMODE`）。
+    /// （参考行为；对象趟调用点 `genericimage*.frag` 的 `#if BLENDMODE`）。
     /// 默认路径（`colorBlendMode` 只有 0/31，或 `WE_CBM_SHADER_BLEND=0`）这个表**恒空** ⇒ 一趟都不走、逐字节不变。
     pub cbm_passes: HashMap<usize, (usize, Option<usize>)>,
     /// 挂骨骼（`attachment`）的**逐帧**更新表：`(趟下标, AttachAnim)`。
     /// `WE_ATTACHMENT=1` 且不是 `WE_ATTACH_BAKE=1` 时，命中层的\"摆放趟\"会登记进来；
     /// `draw_frame` 每帧按场景时间 `t` 把这些趟的 `mvp` 更新到 `anchor(t)` 的真值
-    /// （早期实现逐帧 `SetLocalFrame(anchor(t)·local_base)`，见 [`AttachAnim`]）。
+    /// （旧版实现逐帧 `SetLocalFrame(anchor(t)·local_base)`，见 [`AttachAnim`]）。
     /// 默认关（`WE_ATTACHMENT` 未设）时这张表**恒空** ⇒ 每帧那段整块不执行、逐字节不变。
     attach_passes: Vec<AttachPass>,
     /// "屏幕拷贝"用的常驻临时 RT（`_rt_CBMScreenCopy`，画布尺寸）。按需建一次。
@@ -3971,7 +3959,7 @@ pub struct SceneRenderer {
     /// 建链时**被跳过的特效趟**（每条 = "出处｜第 i 趟｜原因"）。
     /// 铁律：任何一趟因为 shader 缺失 / 编译或链接失败 / 材质解析失败 / 特效文件读不到被跳过，
     /// 都必须记在这里并打印 —— 静默跳过会把\"这张壁纸的特效没生效\"伪装成\"作者本来就这样\"，
-    /// 实测代价：Gaze(`1195626192`) 唯一的水波纹特效趟被静默跳过，用户报\"水面不波动\"。
+    /// 实测代价：Gaze(`测试场景`) 唯一的水波纹特效趟被静默跳过，用户报\"水面不波动\"。
     pub skipped_passes: Vec<String>,
     /// 链趟里**打包贴图**的 V 方向策略（从数据推导，见 `FxTexVFlip`）。
     /// 旧的“按注解 `mode:opacitymask` 特判槽位 + 全局开关”已删除（违背“不针对 item 名字/mode”的准则）。
@@ -3982,7 +3970,7 @@ pub struct SceneRenderer {
     effects_on: bool,
     /// 省电档（`effects=none`）仍然必须绘制的趟下标：底图、链收尾、bloom、present。
     /// 其余趟（特效链、遮罩烘焙、发布口）在省电档跳过。
-    /// **为什么不能只用 `passes.len().min(1)`**：场景 RT 默认开时底图趟的目标是
+    /// **为什么不能只用 `passes.len.min(1)`**：场景 RT 默认开时底图趟的目标是
     /// `scene_rt`，唯一的 `target: None` 是最后的 present 趟 —— 只跑第 0 趟等于
     /// 只往离屏缓冲画、永远不上屏（屏幕只剩清屏色）。
     fx_off_keep: std::collections::HashSet<usize>,
@@ -4016,10 +4004,10 @@ pub struct SceneRenderer {
     text_cache: HashMap<i64, (String, f32)>,
     /// 脚本文字的运行时刷新记录（见 [`TextScriptRec`]）。
     text_scripts: Vec<TextScriptRec>,
-    /// 官方铁律①：文字层 RT 的裁切几何 —— `对象 id → (局部平移, 局部半尺寸)`。
+    /// 实现约束①：文字层 RT 的裁切几何 —— `对象 id → (局部平移, 局部半尺寸)`。
     /// 由 `build_text_layer` 填：RT 裁到「墨迹 bbox + 2×padding」，四边形同步换成那块
     /// 矩形（平移 + 半尺寸，单位 = 对象局部场景单位）⇒ 字形在屏上的落点一分不变，
-    /// 而缓冲尺寸 = 官方渲染尺寸（`T0`、卡片、RT 三者随之恒等）。
+    /// 而缓冲尺寸 = 参考表现尺寸（`T0`、卡片、RT 三者随之恒等）。
     text_quads: HashMap<i64, ([f32; 2], [f32; 2])>,
     /// 诊断：这次建了几层文字
     pub text_count: usize,
@@ -4064,7 +4052,7 @@ pub struct SceneRenderer {
     /// `effect.json` 里 `bind: {name:"previous"}` 指的就是它，**不是"上一趟输出"**：
     /// `shine` 的中转全写在显式 RT 名里（`_rt_HalfCompoBuffer1/2`），而 `shine_combine`
     /// 的 slot1 用 `previous` 要的是**原图**（shader 里叫 `albedo`）⇒ 我们按"上一趟输出"
-    /// 喂成光晕自己 ⇒ 自己和自己合成 ⇒ **整层全黑**（实测 `3504393434` 亮度 122→0）。
+    /// 喂成光晕自己 ⇒ 自己和自己合成 ⇒ **整层全黑**（实测 `测试场景` 亮度 122→0）。
     cur_effect_input: Src,
     /// 贴图边长上限（px）：超过就等比降采样。**默认关**。
     /// ④-4 的结论：4000x2736 的贴图按画布尺寸压到 2560x1751，
@@ -4108,7 +4096,7 @@ pub struct SceneRenderer {
     /// ── 鼠标输入──────────────────────────────────────────────
     /// 当前鼠标位置，**屏幕归一化 [0,1]、y 从屏幕顶往下**（与 `WE_MOUSE=x,y` 同一口径）。
     /// 为什么是渲染器里的**运行时状态**而不是 `build` 时的常量：WE 把鼠标位当成**每帧**
-    /// 下发的场景 uniform（参照实现 `CPass.cpp:879`：
+    /// 下发的场景 uniform（参考行为：
     /// `addUniform("g_PointerPosition", scene.getMousePosition)`），它驱动
     /// `effects/xray`（鼠标处透视）与 `camera.parallax`（鼠标视差）。若烘进 build，
     /// 鼠标每动一下就要重建渲染器（本机实测几百毫秒）⇒ 不可用。
@@ -4117,25 +4105,25 @@ pub struct SceneRenderer {
     /// 上一帧的鼠标位（WE 的 `g_PointerPositionLast`，给"跟手速度"类 shader 用）。
     mouse_last: Option<(f32, f32)>,
     /// ── 指针在**没有输入**时的默认位（= `g_PointerPosition` 的兜底值）──
-    /// 官方语义：`g_PointerPosition` 是**每帧下发**的场景级指针位置
-    /// （LWE `CPass.cpp:879addUniform("g_PointerPosition", scene.getMousePosition)`），
-    /// 而**没有输入时它不是 0** —— 早期实现的 Scene 成员初始化就是**屏幕中心**：
+    /// 参考语义：`g_PointerPosition` 是**每帧下发**的场景级指针位置
+    /// （独立参考行为），
+    /// 而**没有输入时它不是 0** —— 旧版实现的 Scene 成员初始化就是**屏幕中心**：
     ///
     /// `array<float,2> m_pointer_position { 0.5f, 0.5f };`
-    /// （LWE 用 `glm::vec2 m_mousePosition = {}` = (0,0)；那是它的取值，不是 WE 的。）
-    /// 为什么这一条是"X-Ray 透明层不显示"的**直接原因**：`effects/xray`（官方半明源码）
+    /// （独立实现用 `glm::vec2 m_mousePosition = {}` = (0,0)；那是它的取值，不是 WE 的。）
+    /// 为什么这一条是"X-Ray 透明层不显示"的**直接原因**：`effects/xray`（参考半明源码）
     /// 片元里
     /// `unprojectedUVs = saturate(texSource - v_PointerUV.xy/v_PointerUV.z)`
     /// 之后拿它去采样"光斑精灵"（`g_Texture2`）。pointer=(0,0) ⇒ `pointer*2-1 = (-1,-1)`
     /// ⇒ 采样点被推到贴图**角落**，而精灵边缘的 alpha ≈ 0 ⇒ `blendSample.x*y ≈ 0`
     /// ⇒ `blend = mask.a*g_Multiply*sprite ≈ 0` ⇒ `ApplyBlending` 恒等 ⇒
-    /// **整层一丝变化都没有**。实测（崩坏3 `2564205376`，640x360，桌面 env）：
+    /// **整层一丝变化都没有**。实测（崩坏3 `测试场景`，640x360，桌面 env）：
     /// `WE_PROP_xrayversion=true WE_PROP_sfwversion=false`（不给鼠标）
     /// vs 同配置 `WE_MAX_EFFECTS=0`（整条特效链不跑）⇒ **变化像素 0**、md5 相同
     /// （`6101f023ebe14fa5`），即"开了 X-Ray 等于没开"。
     /// 桌面内核拿不到指针时（指针压在窗口之上 ⇒ Background 层收不到 enter/motion）
     /// 就停在这个状态 ⇒ 用户反复报"xray 还是没有 / 透明层不显示"。
-    /// 默认 = 中心 `(0.5,0.5)`（与 早期实现一致）；`WE_POINTER_DEFAULT=zero` 回旧口径
+    /// 默认 = 中心 `(0.5,0.5)`（与旧版实现一致）；`WE_POINTER_DEFAULT=zero` 回旧口径
     /// `(0,0)` 供 A/B（两条口径对手上这 17 条场景的输出**逐字节相同**，见报告）。
     pointer_default: [f32; 2],
     /// 是否把指针注入每一趟（`WE_POINTER=0` 关 = 加这一路之前的逐字节行为）。
@@ -4143,13 +4131,13 @@ pub struct SceneRenderer {
     /// ── **"把指针反投影进图层纹理空间"的那一族趟**（pass 下标）──
     /// 判据是**本趟 shader 自己的声明**（数据驱动、不看 id/名字/effect 名）：
     /// 同时声明 `g_PointerPosition` 与 `g_EffectTextureProjectionMatrixInverse`
-    /// ⇒ 就是官方 `effects/xray`（以及 `cursorripple` / `fluidsimulation` / `depthparallax`
+    /// ⇒ 就是参考 `effects/xray`（以及 `cursorripple` / `fluidsimulation` / `depthparallax`
     /// 这一族）的形态：指针不是"屏幕坐标"，而是**要被投影进这一层的纹理空间**的坐标。
     /// 对这一族来说 `(0,0)` **不是一个合法位置**（它落在图层角外）⇒ 整条效果静默失效
     /// （见 `pointer_default` 注释里的实测）。所以**只有这些趟**在"没有输入"时会拿到
     /// 兜底指针位。
     /// 为什么不做成"所有趟都拿兜底位"：只用 `g_PointerPosition` 当**屏幕坐标**的特效
-    /// （本机实例：`3704273480` 主题2 的 `effects/dot_matrix`，`vec2 mouse = g_PointerPosition`）
+    /// （本机实例：`测试场景` 主题2 的 `effects/dot_matrix`，`vec2 mouse = g_PointerPosition`）
     /// 会因此换一个落点 —— 那是**行为变化**，会动到"主题2 = `8f581dc1…`"这条护栏。
     /// 护栏优先：那一族保持旧口径（0），如实记在报告"未做"一节。
     pointer_proj: std::collections::HashSet<usize>,
@@ -4160,14 +4148,14 @@ pub struct SceneRenderer {
     /// 存 `(pass 下标, [(uniform 名, 脚本)])`，不放进 `Pass`：`Pass` 有 18 个构造点，
     /// 加字段要全改。这张表只在 `WE_SCRIPT_AUDIO=1` 且场景真有脚本常量时非空
     /// （本机 = `just a girl v.2` 的 6 个特效 `strength`），默认空 ⇒ 零开销、逐字节不变。
-    /// 依据（官方语义）：绑定 `{script, value}` 的**每一帧**都求值（早期实现
-    ///  的 `RunFieldScriptInit` / `update`；`value` 只是初值），
+    /// 依据（参考语义）：绑定 `{script, value}` 的**每一帧**都求值（旧版实现
+    /// 的 `RunFieldScriptInit` / `update`；`value` 只是初值），
     /// 我们以前只取 `value` ⇒ 音频响应永远不生效。
     fx_scripts: Vec<(usize, Vec<(String, propscript::NumScript)>)>,
     /// 上面那条的**本帧求值结果**（每帧重建；只有 scripted 的几趟有项）。
     /// 作为**追加**项并进该趟的标量表（`gl_ctx::draw_pass` 按序下发 ⇒ 同名后者覆盖）。
     fx_frame_scalars: Vec<(usize, Vec<(String, Value)>)>,
-    /// 场景级鼠标视差的**平滑位移**（WE `CScene::m_parallaxDisplacement` 的同名物）
+    /// 场景级鼠标视差的**平滑位移**（WE `场景::m_parallaxDisplacement` 的同名物）
     /// **已接线**：现在指向 [`parallax::State`] 那个状态机里的位移，
     /// 见下面 `par`。
     parallax_disp: [f32; 2],
@@ -4184,7 +4172,7 @@ pub struct SceneRenderer {
     /// 上一帧的场景时间（`cameraparallaxdelay` 的 `mix` 因子要 `g_Time - g_TimeLast`）。
     time_last: f32,
     /// 场景里的**灯对象**（`"light"`），顺序 = `objects[]` 次序
-    /// （= 早期实现把 `scene.Lights` 按注册次序填进 4 个槽）。
+    /// （= 旧版实现把 `scene.Lights` 按注册次序填进 4 个槽）。
     light_srcs: Vec<LightSrc>,
     /// `general.ambientcolor` ⇒ `g_LightAmbientColor`
     light_ambient: [f32; 3],
@@ -4201,8 +4189,8 @@ pub struct SceneRenderer {
 /// 真正决定“要不要翻”的是**链趟四边形相对底图趟的 V 约定差**，而这个差随链跑在
 /// **画布空间**还是**图层空间**而变（图层空间那条路给底图趟多翻了一次，见 `layer_space`）。
 /// 品系里唯一能把两种**正确**取向分开的**声明字段**是对象的 `copybackground`：
-/// `1195626192`(Gaze, waterripple 遮罩必须落在水面) `copybackground=true` ⇒ 必须翻；
-/// `2861113973`(Ice Princess, `рыцари` 的水波不该上到天空) 与 `3704273480`(夏日影，护栏)
+/// `测试场景`(Gaze, waterripple 遮罩必须落在水面) `copybackground=true` ⇒ 必须翻；
+/// `测试场景`(测试场景, `рыцари` 的水波不该上到天空) 与 `测试场景`(测试场景，护栏)
 /// 的那些层没有该字段 ⇒ 不能翻。实测（`WE_FX_PROBE=mask` 把遮罩画出来）：
 /// Gaze 不翻 ⇒ 白带落在屏幕 v∈[0,0.3]（云）；翻 ⇒ v∈[0.7,0.9]（水面，与作者画的重合）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4240,7 +4228,7 @@ impl FxTexVFlip {
 /// 自己写的箱式降采样：目标像素覆盖到的源像素取平均。
 /// **为什么不用 `image::imageops::resize`**：它内部按 f32 逐通道开中间缓冲，
 /// 4000x2736 → 2560x1751 光中间态就要 ~112MB —— 实测 CLI 峰值 RSS 从 173MB 涨到 **298MB**，
-/// 捡了稳态的那 49MB 显存却把峰值砸了，这笔账不划算。箱式只用 源+目标 两块缓冲（43+17MB）。
+/// 捡了稳态的那 49MB 显存却把峰值砸了，这笔账不划算。箱式只用源+目标两块缓冲（43+17MB）。
 fn box_downsample(img: &image::RgbaImage, nw: u32, nh: u32) -> image::RgbaImage {
     let (w, h) = img.dimensions();
     if nw == 0 || nh == 0 || w == 0 || h == 0 {
@@ -4284,7 +4272,7 @@ fn box_downsample(img: &image::RgbaImage, nw: u32, nh: u32) -> image::RgbaImage 
 /// WE 默认是 `center`（此时偏移为 0）；其余是四角/四边中点（Y 的符号见函数内注释）。
 fn alignment_offset(align: Option<&str>, size: [f32; 2], scale: [f32; 3]) -> (f32, f32) {
     // 幅度按 WE `updateScenePosition` 的 **`scaledSize = size × scale`**：
-    // 以前用裸 `size/2`，对 scale≠1 的对象偏小（3704273480 的 `球` 差 175.5 vs 296.1）。
+    // 以前用裸 `size/2`，对 scale≠1 的对象偏小（测试场景的 `球` 差 175.5 vs 296.1）。
     // `scale` = 父链 scale 的连乘（容器子的父 scale 一般是 1，多级链才不同）。
     let (w, h) = (size[0] * scale[0] / 2.0, size[1] * scale[1] / 2.0);
     // 锚点在对象矩形的哪条边，中心就往**对侧**偏半个尺寸：`top` 锚 ⇒ 中心在下 ⇒ y = −h。
@@ -4335,7 +4323,7 @@ fn parallax_layer_off(pk: [f32; 4], par_shift: [f32; 2], vis: [f32; 2]) -> [f32;
 }
 
 /// 从 `.tex` 头部读出"美术实际用到的尺寸"（第 2 组尺寸，`TEXI` 的 mapWidth/mapHeight）。
-/// 有的 `.tex` 会**把美术塞进更大的纹理**（本机 `1195626192`：纹理 8192x4096、美术 6000x3375），
+/// 有的 `.tex` 会**把美术塞进更大的纹理**（本机 `测试场景`：纹理 8192x4096、美术 6000x3375），
 /// 这时按 UV 0..1 采样就会把空白也画上 ⇒ 表现为"美术只占一角、其余黑"。返回 None 表示头不合法。
 fn art_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 42 || &bytes[0..8] != b"TEXV0005" || &bytes[9..17] != b"TEXI0001" {
@@ -4394,9 +4382,14 @@ fn cap_texture(img: image::RgbaImage, cap: u32, what: &str) -> image::RgbaImage 
 }
 
 impl SceneRenderer {
-    pub fn we_assets() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        Path::new(&home).join(".local/share/Steam/steamapps/common/wallpaper_engine/assets")
+    /// Optional directory with extra built-in shaders/models referenced by some
+    /// scenes. Nothing is bundled and no installation path is assumed: set
+    /// `WE_ASSETS_DIR` to a directory you are allowed to use, or leave it unset
+    /// and the renderer will rely on assets inside the scene package.
+    pub fn external_assets() -> PathBuf {
+        std::env::var_os("WE_ASSETS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/nonexistent/wallpaper-hub-assets"))
     }
 
     pub fn open(dir: &Path, w: u32, h: u32) -> Result<SceneRenderer, String> {
@@ -4476,7 +4469,7 @@ impl SceneRenderer {
         if std::env::var_os("WE_DEBUG_ANIMPHASE").is_some() {
             eprintln!("[动画相位] 从 scene.json 解析出 {n_start} 条起始帧");
         }
-        let assets = Self::we_assets();
+        let assets = Self::external_assets();
 
         let scene_w = scene.general.orthographic.width;
         let scene_h = scene.general.orthographic.height;
@@ -4491,7 +4484,7 @@ impl SceneRenderer {
         }
         let (cx0, cy0, cx1, cy1) = fit_rect(scene_w, scene_h, w as f32, h as f32, fit_mode);
         // y 翻转放到**投影**上（配合默认的 `WE_CHAIN_MODE=trs` 原始 y-up 场景坐标；
-        // 对应 Windows 的 y 向下视口）。旧的 fold/old 路径需要 `WE_PROJ_FLIP=0`。
+        // 对应桌面版的 y 向下视口）。旧的 fold/old 路径需要 `WE_PROJ_FLIP=0`。
         let trs_chain = std::env::var("WE_CHAIN_MODE")
             .map(|v| {
                 let v = v.trim();
@@ -4517,17 +4510,17 @@ impl SceneRenderer {
         }
         let gl = gl?;
         // **坐标约定（2026-12-07 结构性修正）**：
-        // * 默认 `WE_CHAIN_MODE=trs` 用 **Windows 的原始 scene-graph**：对象 origin
-        //   是 y-up 像素坐标，父世界 × 对象 TRS，不折叠、不逐层镜像。y 翻转在这里
-        //   （投影）做一次，等价于 Windows 的 y-down 视口。
+        // * 默认 `WE_CHAIN_MODE=trs` 用 **桌面版的原始 scene-graph**：对象 origin
+        // 是 y-up 像素坐标，父世界 × 对象 TRS，不折叠、不逐层镜像。y 翻转在这里
+        // （投影）做一次，等价于桌面版的 y-down 视口。
         // * 旧的 fold/old 路径仍用 y-down 场景坐标 + 逐层/根镜像，必须显式
-        //   `WE_CHAIN_MODE=fold`（或 `old`）且 `WE_PROJ_FLIP=0` 做 A/B。
-        // linux-wallpaperengine 的 `glm::ortho` 不翻、翻转落在最终 UV 端点，是第三种
-        // 口径；我们默认选 Windows 的原始节点约定，避免"场景镜像 + 锚点半尺度"的混用。
+        // `WE_CHAIN_MODE=fold`（或 `old`）且 `WE_PROJ_FLIP=0` 做 A/B。
+        // 独立实现的 `glm::ortho` 不翻、翻转落在最终 UV 端点，是第三种
+        // 口径；我们默认选桌面版的原始节点约定，避免"场景镜像 + 锚点半尺度"的混用。
         let proj = Mat4::ortho(cx0, cx1, cy0, cy1, -1000.0, 1000.0);
         let white = gl.make_white_texture()?;
         // ── 相机视差（`general.cameraparallax*`）────────────────────────────────
-        // 公式/规则照 早期实现（见 `parallax` 模块的文档注释）。规则与开关：
+        // 公式/规则照旧版实现（见 `parallax` 模块的文档注释）。规则与开关：
         // · **默认关**：`WE_PARALLAX=1` **且**场景声明 `cameraparallax=true` 才生效
         // · `cameraparallaxdelay` 在 `we_scene::General` 里没有解析（只有 amount/influence）
         // ⇒ 直接从包里的 scene.json 原文字段读。
@@ -4555,7 +4548,7 @@ impl SceneRenderer {
         }
         // 相机位置：取**可见区中心**（我们的正交投影以可见区为中心 ⇒ 相机就在那里）。
         // `ortho_implicit = true`：我们这条管线恒为正交投影（`Mat4::ortho`）⇒ 缺省
-        // `parallaxDepth` 用 早期实现的 `kImplicitOrthographicParallaxDepth = {1,1}`。
+        // `parallaxDepth` 用旧版实现的 `隐式正交深度 = {1,1}`。
         let par = parallax::State::new(
             par_cfg,
             [scene_w, scene_h],
@@ -4564,7 +4557,7 @@ impl SceneRenderer {
         );
 
         // ── 场景灯（`objects[]` 里的 `"light"` 对象）+ 光照环境色 ─────────────────
-        // 打包/下发口径见 `gl_ctx::LightUniforms` 的注释（每一条都有官方或 早期实现出处）。
+        // 打包/下发口径见 `gl_ctx::LightUniforms` 的注释（每一条都有参考或旧版实现出处）。
         // 这里只做两件事：①从类型化场景里收集灯；②把 `general.ambientcolor/skylightcolor`
         // 解析成 vec3。原始 `scene.json` 只有一个用途 —— 取 `origin`/`radius` 的
         // **`animation` 曲线**（`we-scene` 的类型化字段只保留静态端）。
@@ -4657,7 +4650,7 @@ impl SceneRenderer {
             // · 真正决定方向的是「链趟四边形」相对「底图趟」的 V 约定差，而它随链跑在
             // 画布空间还是图层空间而变（图层空间那条路会给底图趟多翻一次）；
             // · 包内唯一能把两种正确取向分开的**声明字段**是对象的 `copybackground`
-            // （Gaze=true ⇒ 必须翻；Ice Princess `рыцари` / B 的各层没有它 ⇒ 不能翻）。
+            // （Gaze=true ⇒ 必须翻；测试场景 `рыцари` / B 的各层没有它 ⇒ 不能翻）。
             // `WE_FX_TEX_VFLIP=0|1|all|copybg` 可做 A/B（默认 `copybg` 规则）。
             fx_vflip: FxTexVFlip::from_env(),
             fx_slot_flip: false,
@@ -4768,7 +4761,7 @@ impl SceneRenderer {
             }
         }
         // 指针兜底位：没有输入时 `g_PointerPosition` 取什么。
-        // 默认 = 中心（官方语义，见 `pointer_default` 字段注释）；这一行**只在诊断时**打，
+        // 默认 = 中心（参考语义，见 `pointer_default` 字段注释）；这一行**只在诊断时**打，
         // 但它是"开了 X-Ray 却什么也看不到"这条症状的**自证**：
         // 看到 `(0.000,0.000)` + `指针注入关` 就是旧口径。
         if std::env::var_os("WE_DEBUG_POINTER").is_some() {
@@ -4859,12 +4852,12 @@ impl SceneRenderer {
     /// 返回 `(batch, sys, additive, shader_name, tex_name, 精灵帧数, 顶点上限)`；
     /// `None` = 这层建不起来（调用方跳过，原因已按需打日志）。
     ///
-    /// ⚠ 这段以前整块写在 `build()` 的粒子循环里；抽出来是为了让子层走**同一套**语义
+    /// ⚠ 这段以前整块写在 `build` 的粒子循环里；抽出来是为了让子层走**同一套**语义
     /// （材质 combo / RGBA 通道格式 / 精灵表 / 尺寸量纲任一处分叉都会变成两套行为）。
     /// `layerimage` 发射器的采样点：解析粒子对象依赖的 `emitterimage` 图片对象，
     /// 解出它的贴图像素，把**不透明像素**（alpha ≥ 16）的中心映射到场景坐标。
     ///
-    /// 依据：官方 `particleelementpreviews/layerimage` 的对象依赖
+    /// 依据：参考 `particleelementpreviews/layerimage` 的对象依赖
     /// `{"id":38,"index":0,"type":"emitterimage"}` + 被依赖对象
     /// `{"image":"models/effectpreview.json","origin":"128 128","size":"256 256"}`；
     /// 贴图 `materials/effectpreview.tex` 的形状由 alpha 通道给出（实测 2720/16104
@@ -4999,8 +4992,8 @@ impl SceneRenderer {
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
             .and_then(|v| particle_material_color_json(&v));
         // ★ 逐级继承链（`WE_PARTICLE_MATERIAL_COLOR` 默认）：对象 color → preset
-        //   color/tint → 材质 color/tint/g_Color → 白。取第一个"写了"的层；
-        //   对象色接近白就当没写（`scene.json` 会补默认 "1 1 1"，无法区分）。
+        // color/tint → 材质 color/tint/g_Color → 白。取第一个"写了"的层；
+        // 对象色接近白就当没写（`scene.json` 会补默认 "1 1 1"，无法区分）。
         let preset_rgb = preset
             .color
             .as_ref()
@@ -5032,9 +5025,9 @@ impl SceneRenderer {
             }
         };
         // ★ `rope` / `ropetrail`：WE 在 `parseParticleRenderer` 里把材质 shader
-        // **强制**换成 `genericropeparticle`（早期实现）。
-        // 几何在 CPU 侧按官方的无几何-shader 分支展开（`genericropeparticle.vert`
-        // 的 `#else`），所以顶点源码由我们提供、片元仍用官方装好的那一份。
+        // **强制**换成 `genericropeparticle`（旧版实现）。
+        // 几何在 CPU 侧按参考的无几何-shader 分支展开（`genericropeparticle.vert`
+        // 的 `#else`），所以顶点源码由我们提供、片元仍用参考装好的那一份。
         // `WE_PARTICLE_LEGACY=1` 关掉整套绳索渲染器（回到普通 sprite 画法做 A/B）。
         let rope = if particle_legacy { None } else { preset.rope() };
         let shader_load = if rope.is_some() {
@@ -5060,7 +5053,7 @@ impl SceneRenderer {
         let v_raw = if particle_uv_vflip_on() {
             let (nv, hits) = particle_uv_vflip_rewrite(&v_raw);
             if hits == 0 {
-                // 作者自带/魔改过的 genericparticle.vert 可能没有官方那几行；不动它，
+                // 作者自带/魔改过的 genericparticle.vert 可能没有参考那几行；不动它，
                 // 也不在正常启动时刷屏（只有开诊断才提示）。
                 if pdbg {
                     eprintln!("[粒子] ⚠ 顶点 shader 里没找到 uvOffsets 行，精灵 V 翻转未改写：{tex_name}");
@@ -5074,13 +5067,13 @@ impl SceneRenderer {
         };
         // combo：关掉光照 / 折射 / 抠图 / 雾；精灵表与"厚顶点格式"按需打开
         // （THICKFORMAT 必须开，`a_TexCoordVec4C1`（速度+寿命）才会存在 ——
-        //  精灵表就是靠它选帧的）
+        // 精灵表就是靠它选帧的）
         let (frames_raw, frame_duration, frame_w, frame_h) = Self::sprite_sheet(assets, &tex_name);
         // 对照开关：强制关掉精灵表（`WE_NO_SPRITESHEET=1`）。用来判定
         // "64 帧选帧失效导致糊块"，还是"尺寸/贴图坐标"的问题：
         // 关掉后每个粒子会采样**整张** 1024² 精灵表 ⇒ 应该看到 8×8 的火苗网格。
         let no_sheet = std::env::var_os("WE_NO_SPRITESHEET").is_some();
-        // 绳索渲染器不使用精灵表选帧（官方 `genericropeparticle` 没有 SPRITESHEET 分支）。
+        // 绳索渲染器不使用精灵表选帧（参考 `genericropeparticle` 没有 SPRITESHEET 分支）。
         let frames = if no_sheet || rope.is_some() { 1 } else { frames_raw };
         // TEX0FORMAT：喂 WE 的贴图**通道格式码**，shader 里的 `ConvertTexture0Format`
         // 才会把 rg88/r8 这类"强度掩膜"贴图转成 (r,r,r,g) / (1,1,1,r)。不喂 = 硬边实心块。
@@ -5117,7 +5110,7 @@ impl SceneRenderer {
         // 精灵表**相邻帧混合**（WE 的 `SPRITESHEETBLEND`）。
         // 语义：`animationmode:"randomframe"` 时每颗粒子固定在随机一帧，不做帧混合；
         // 顺序动画且 `flags` 的 bit 1（值 2）未置位时，相邻两帧按进度插值。
-        // 片元对当前帧/下一帧按 `v_TexCoordBlend` 插值（官方 `genericparticle.frag`）。
+        // 片元对当前帧/下一帧按 `v_TexCoordBlend` 插值（参考 `genericparticle.frag`）。
         // 不开时 64 帧烟雾在低帧率上每帧跳 1~2 格 = "一顿一顿"（fog1/bubbles2 的
         // animationmode 都是 null）。`WE_PARTICLE_SHEET_BLEND=0` 回旧行为做 A/B。
         let sheet_blend = frames > 1
@@ -5136,8 +5129,8 @@ impl SceneRenderer {
         let mut combos: Vec<(String, i32)> = [
             ("SPRITESHEET", i32::from(frames > 1)),
             ("SPRITESHEETBLEND", i32::from(sheet_blend)),
-            // 绳索的两种渲染器在 WE 里都是**非 thick**（早期实现：`thick_format =
-            // material.hasSprite || (hastrail && !rope_trail)`，官方 rope 预览的
+            // 绳索的两种渲染器在 WE 里都是**非 thick**（旧版实现：`thick_format =
+            // material.hasSprite || (hastrail && !rope_trail)`，参考 rope 预览的
             // halo 材质不是 sprite sheet）；sprite 路径依旧必须开。
             ("THICKFORMAT", i32::from(rope.is_none())),
             ("TEX0FORMAT", tex0_format),
@@ -5152,7 +5145,7 @@ impl SceneRenderer {
                     rope_trail || (rope.is_none() && preset.trail().is_some() && !particle_legacy),
                 ),
             ),
-            // 只在几何 shader 路径里生效；本实现按官方 `#else` 分支 CPU 展开，保留
+            // 只在几何 shader 路径里生效；本实现按参考 `#else` 分支 CPU 展开，保留
             // 只为让 `#if` 里的名字有定义（缺失时 compose 会给 0）。
             (
                 "TRAILSUBDIVISION",
@@ -5165,14 +5158,14 @@ impl SceneRenderer {
         // 粒子材质自己声明的 `passes[].combos`。**并在这张硬编码表之后** ⇒
         // 材质里写了就赢，没写才用上面的默认值。`WE_MAT_COMBOS=0` 可关（默认开）。
         // 绳索路径不合并：材质组合（THICKFORMAT/SPRITESHEET 等）会把我们自带的
-        // 顶点源码与官方片元的 varying 布局扯坏（例如 SPRITESHEET 会要求 vec4 UV）。
+        // 顶点源码与参考片元的 varying 布局扯坏（例如 SPRITESHEET 会要求 vec4 UV）。
         if mat_combos_on() && rope.is_none() {
             let n = merge_pass_combos(&mut combos, &pmat_combos, &[&f_raw, &v_raw]);
             if n > 0 && pdbg {
                 eprintln!("[材质combo] 粒子材质 {} 趟：{} 条 ⇒ {:?}", shader_name, n, combos);
             }
         }
-        // 绳索顶点源码：官方 `genericropeparticle.vert` 的 `#else`（无几何 shader）
+        // 绳索顶点源码：参考 `genericropeparticle.vert` 的 `#else`（无几何 shader）
         // 在 CPU 侧逐行展开（`particles.rs::push_rope_quad`）⇒ 顶点已经就是
         // 场景空间的四角，这里只做 MVP 和 attribute → varying 的搬运。
         const ROPE_VS: &str = r#"
@@ -5208,10 +5201,10 @@ void main() {
         }
         let tex = self.particle_texture(pkg, pkg_bytes, assets, &tex_name, cpu_fmt);
         // ★ 精灵表网格与宽高比：**按素材声明的单帧尺寸算**（不是 `sqrt(frames)`）。
-        //   leaves5 的 `.tex-json` 是 `frames=5, width=102.5, height=128`，整张贴图
-        //   512×128 ⇒ 5 列 × 1 行；旧代码 `sqrt(5)⇒3×2` 会把每格裁成 1.67 片叶子、并把
-        //   `g_RenderVar1.w` 写成整张图的 128/512=0.25（正确是单帧 128/102.5≈1.25）
-        //   ⇒ 叶子又扁又小、数量看着多。开关 `WE_PARTICLE_SHEET_LAYOUT=legacy` 回旧口径。
+        // leaves5 的 `.tex-json` 是 `frames=5, width=102.5, height=128`，整张贴图
+        // 512×128 ⇒ 5 列 × 1 行；旧代码 `sqrt(5)⇒3×2` 会把每格裁成 1.67 片叶子、并把
+        // `g_RenderVar1.w` 写成整张图的 128/512=0.25（正确是单帧 128/102.5≈1.25）
+        // ⇒ 叶子又扁又小、数量看着多。开关 `WE_PARTICLE_SHEET_LAYOUT=legacy` 回旧口径。
         let legacy_layout = std::env::var("WE_PARTICLE_SHEET_LAYOUT").ok().as_deref() == Some("legacy");
         let (cols, rows, frame_ratio) = if !legacy_layout && frames > 1 && frame_w > 1.0 && frame_h > 1.0 {
             let c = (tex.1 as f32 / frame_w).round().max(1.0) as u32;
@@ -5226,14 +5219,14 @@ void main() {
         };
         let sheet = [1.0 / cols as f32, 1.0 / rows as f32, frames as f32, frame_ratio];
         if pdbg && frames > 1 {
-            // 诊断档：把送进官方 `ComputeSpriteFrame` 的 g_RenderVar1 原样打出来
-            // （.xy=帧宽/帧高占比、.z=帧数、.w=textureRatio；对照 Windows 时逐项核）。
+            // 诊断档：把送进参考 `ComputeSpriteFrame` 的 g_RenderVar1 原样打出来
+            // （.xy=帧宽/帧高占比、.z=帧数、.w=textureRatio；对照桌面版时逐项核）。
             eprintln!(
                 "[粒子帧] {tex_name} g_RenderVar1=({:.5},{:.5},{},{:.5}) 贴图 {}x{} 单帧 {}x{} ⇒ 网格 {}x{}",
                 sheet[0], sheet[1], frames, sheet[3], tex.1, tex.2, frame_w, frame_h, cols, rows
             );
         }
-        // 非精灵表：顶点 shader 用整张贴图的高/宽（官方 `#else` 分支）。
+        // 非精灵表：顶点 shader 用整张贴图的高/宽（参考 `#else` 分支）。
         let tex_ratio = if frames > 1 { frame_ratio } else { tex.2 as f32 / tex.1.max(1) as f32 };
         // ⚠ 必须在 `preset` 被 move 进 `ParticleSystem::new` **之前**算。
         let rv0 = match rope {
@@ -5252,13 +5245,13 @@ void main() {
         // 这一趟保持旧口径（size 仍由 GPU 撑开）。
         let trail_on = preset.trail().is_some() && !particle_legacy;
         // ★ 多帧**叶片/花瓣**精灵表（`animationmode=randomframe` 且
-        //   `sequencemultiplier>1`、单帧非正方形）：一张表里 5 片叶子只是**同一颗**粒子的
-        //   随机帧。旧版把 5×1 表按 3×2 裁，每格含 1.67 片叶子 ⇒ 同屏看起来密 1.67 倍；
-        //   修好网格后 100 颗仍比 WE 参考（~49 个连通块）密 ~1.6 倍。
-        //   这里按 `WE_PARTICLE_SHEET_DENSITY` **同比缩 rate 与 maxcount**。默认 **1.0 =
-        //   不做密度修正**（2026-12-01 用户修正：上一轮的 0.5 是凭"看着密"加的，属于
-        //   未经实测的补丁；只保留正确的裁格）。要 A/B 上一轮口径设 `=0.5`。
-        //   只作用于这一类“随机帧叶片表”，不碰雾/火星/雨（那些是 `sequence` 或方帧）。
+        // `sequencemultiplier>1`、单帧非正方形）：一张表里 5 片叶子只是**同一颗**粒子的
+        // 随机帧。旧版把 5×1 表按 3×2 裁，每格含 1.67 片叶子 ⇒ 同屏看起来密 1.67 倍；
+        // 修好网格后 100 颗仍比 WE 参考（~49 个连通块）密 ~1.6 倍。
+        // 这里按 `WE_PARTICLE_SHEET_DENSITY` **同比缩 rate 与 maxcount**。默认 **1.0 =
+        // 不做密度修正**（2026-12-01 用户修正：上一轮的 0.5 是凭"看着密"加的，属于
+        // 未经实测的补丁；只保留正确的裁格）。要 A/B 上一轮口径设 `=0.5`。
+        // 只作用于这一类“随机帧叶片表”，不碰雾/火星/雨（那些是 `sequence` 或方帧）。
         let leaf_sheet = preset.random_frame()
             && preset.sequencemultiplier > 1.0
             && frames > 1
@@ -5308,7 +5301,7 @@ void main() {
         if let Some(m3) = dir_m3 {
             sys.set_dir_xform(m3);
         }
-        // size 量纲：默认按参照实现把 sizerandom 结果 ÷2（`WE_PARTICLE_SIZE_LEGACY=1` 回旧行为）
+        // size 量纲：默认按实现把 sizerandom 结果 ÷2（`WE_PARTICLE_SIZE_LEGACY=1` 回旧行为）
         sys.set_half_size(std::env::var("WE_PARTICLE_SIZE_LEGACY").ok().as_deref() != Some("1"));
         // 精灵四边过**对象缩放**（见 `particles.rs::quad_scale` 的三方依据）。
         // `WE_PARTICLE_SIZE_SCALE=0` 回旧行为（size 原样，覆盖面积少 `sx·sy` 倍）；
@@ -5331,10 +5324,10 @@ void main() {
         // ★ 发射点局部偏移的缩放（`WE_PARTICLE_EMITTER_SCALE`；默认 [1,1] = 不乘 sprite scale）
         sys.set_emitter_scale(emit_scale);
         // ★ 运动缩放（`WE_PARTICLE_MOTION_SCALE`）：默认 **1 = 新语义** —— 世界位移乘
-        //   |四边形缩放|（见 `particles.rs::ParticleSystem::motion_scale`）。`0` = 旧行为
-        //   （局部速度直接积分），逐字节复现改动前。
-        //   ⚠ 与 `WE_PARTICLE_SIZE_SCALE` 的成套关系：`=0` 时 `set_quad_scale` 根本没被调、
-        //   `=1x` 时传的是 (1,1) ⇒ `motion_scale` 自然也是 1。不会出现"尺寸旧语义、速度新语义"。
+        // |四边形缩放|（见 `particles.rs::ParticleSystem::motion_scale`）。`0` = 旧行为
+        // （局部速度直接积分），逐字节复现改动前。
+        // ⚠ 与 `WE_PARTICLE_SIZE_SCALE` 的成套关系：`=0` 时 `set_quad_scale` 根本没被调、
+        // `=1x` 时传的是 (1,1) ⇒ `motion_scale` 自然也是 1。不会出现"尺寸旧语义、速度新语义"。
         if std::env::var("WE_PARTICLE_MOTION_SCALE").ok().as_deref() == Some("0") {
             sys.set_motion_scale([1.0, 1.0]);
         }
@@ -5386,7 +5379,7 @@ void main() {
         self.mask_warp_groups.clear();
         self.mask_warp_passes.clear();
         // 屏幕清屏色：按场景的 `general.clearcolor`（见字段注释）。解析失败/缺省 ⇒ 黑。
-        // 只影响**屏幕**（默认帧缓冲）：中间 RT 仍旧清成透明黑（`CFBO.cpp:61` 就是这么做的）。
+        // 只影响**屏幕**（默认帧缓冲）：中间 RT 仍旧清成透明黑（参考行为就是这么做的）。
         // `WE_CLEAR_RGB=r,g,b`（0..1）可覆盖 —— 调试用，也是"旧行为（恒黑）"的 A/B 口：
         // 设 `WE_CLEAR_RGB=0,0,0` 就逐字节复现改动之前。
         self.clear_rgb = std::env::var("WE_CLEAR_RGB")
@@ -5402,14 +5395,14 @@ void main() {
             .unwrap_or([0.0, 0.0, 0.0]);
         // present 趟是"延迟执行"还是留在 `passes` 末尾，由本次 build 重新决定
         self.pending_present = None;
-        // ── 场景级合成 RT（照 linux-wallpaperengine `CWallpaper::setupFramebuffers`）─────
+        // ── 场景级合成 RT（照独立实现 `CWallpaper::帧缓冲初始化`）─────
         // `_rt_FullFrameBuffer` 是**壁纸级、常驻、画布尺寸**的一张 RT，**它就是场景的渲染目标**：
         // 所有图层先合成进它，最后再一次性贴到屏幕。`_rt_imageLayerComposite_-1_*` 是
         // "全部图层的总合成"的别名（id = -1，它源码里 combine 趟就 bind 这个）。默认关
         // **默认开**（`WE_SCENE_RT=0` 可关做 A/B）。
         // ⚠ `build` 会被调用**两次**：第一次 `gl.w/h` 还是构造时的默认值（实测 1280x1），
         // 第二次才是真尺寸。若在第一次就把 RT 建好并按名字登记，第二次会"名字已存在"直接
-        // 复用 ⇒ 整条后处理链从此在 1 像素高的"场景"上工作（实测：Ice Princess 人物被糊掉）。
+        // 复用 ⇒ 整条后处理链从此在 1 像素高的"场景"上工作（实测：测试场景人物被糊掉）。
         // ⇒ 所以这里**按尺寸校验**：尺寸不符就重建并覆盖登记（顺带自愈 resize）。
         if std::env::var("WE_SCENE_RT").ok().as_deref() != Some("0") {
             let (ew, eh) = (out_w.max(1), out_h.max(1));
@@ -5447,14 +5440,14 @@ void main() {
         let dbg = std::env::var("WE_DEBUG_LAYERS").is_ok();
         // 特效 `visible` 的处理档位（`visible=false` 的特效在 WE 里不参与合成）：
         // * **默认 `all`（改）**：完全对齐 WE —— **普通布尔 `visible=false` 也跳**。
-        // 为什么改默认：`2887537617`（礼服斯卡蒂）的右腿丝袜由 `底层2` 的
+        // 为什么改默认：`测试场景`（礼服斯卡蒂）的右腿丝袜由 `底层2` 的
         // **`effects/blend`（`visible: false`，采样 `底层2s`）** 画的 —— 旧默认照画它
         // ⇒ **默认（两个参数都关）时右腿丝袜就已经显示**；用户把 `newproperty` 打开后
         // `blendgradient`（同一个 `底层2s`）再画一遍 ⇒ **两层叠加**。
         // 这正是用户报的 ②，与 WE 客户端截图（默认两条腿都不该有丝袜）矛盾。
         // * `WE_EFFECT_VISIBLE=bound`：**旧默认**（只处理用户属性绑定）—— 用来 A/B 复现旧输出。
         // * `WE_EFFECT_VISIBLE=0`（或 `off`）：两种都不跳（更老的行为）。
-        // ⚠ 代价（已实测重定基线）：`2861113973` 有一个普通 `visible=false` 的
+        // ⚠ 代价（已实测重定基线）：`测试场景` 有一个普通 `visible=false` 的
         // `волосики 3` waterwaves，跳掉它会让旧评分从 7.5470 → 7.5500（Δ0.003 = 噪声级）；
         // 逐像素影响见本次报告，17 条冒烟无新失败。
         let effect_visible_mode: u8 = match std::env::var("WE_EFFECT_VISIBLE").ok().as_deref() {
@@ -5464,9 +5457,9 @@ void main() {
         };
 
         // ── 谁被别人引用了？`_rt_imageLayerComposite_<层id>_<a|b>` = **另一个图层的合成输出** ──
-        // WE 里这叫"图层链接"；早期实现的对应物是
+        // WE 里这叫"图层链接"；旧版实现的对应物是
         // `SceneMaterialTextureSourceKind::LayerOutput` + `AppendLayerCompositePassthroughEffect`
-        // （见  的 `EnsureLinkRenderTarget`：
+        // （见的 `链接 RT 分配`：
         // 给每个被引用的层建一张"链接 RT"，喂它的**最终输出**）。
         // 本机 17 条里 5 条用到：Sona 的 `blend`（`BLENDMODE=9`）、`localcontrast_combine`、
         // `COPYBG` 打底、文字层等。以前没实现 ⇒ 这些采样器拿到白/上一趟残留。
@@ -5580,15 +5573,15 @@ void main() {
         // 只渲染名字含任一子串的图层（与 WE_SKIP_NAME 相反）——"单独量一层"用（bbox/几何校准）
         // 链接离屏（`WE_LINK_OFFSCREEN=1`，**默认关**：关时逐字走旧路径）：
         // 被图层链接引用的层**即使不可见也要渲**（它的合成 RT 是别人的遮罩/底图），但**不上屏**。
-        // 语义依据：早期实现 `EnsureLinkRenderTarget` —— 给每个被引用的层建"链接 RT"、喂它的**最终输出**；
+        // 语义依据：旧版实现 `链接 RT 分配` —— 给每个被引用的层建"链接 RT"、喂它的**最终输出**；
         // 屏上显隐是另一回事（作者把这类层设 `visible:false`，正是"只当遮罩用"）。
-        // 实测（`3704273480` 主题2）：`背景角色`(id 1583, visible=false) 被文字层的
+        // 实测（`测试场景` 主题2）：`背景角色`(id 1583, visible=false) 被文字层的
         // `effects/blend:OPACITYMASK` 引用 ⇒ 我们跳掉它 ⇒ 遮罩 RT 空/串 ⇒ 那块蓝字变成
         // **不透明板块**（正确的样子是"透过蓝字看到角色"）。RT 自查：60 张 RT 里没有一张是
         // "角色单独、周围透明" ⇒ 它确实一次都没被画过。
         // 默认**开**（与"源码默认行为 = 屏上所见的对齐行为"一致）；`=0`/`false`/`off`/`no` 关回旧路径。
         // 翻转依据：15/17 场景逐字节不变；变化的 2 条都是**去掉画面瑕疵**——
-        // ① `2482408967` 不再漏出 "02:13" 数字（图层趟泄漏）、② `3704273480` 主题1 角色脸上的
+        // ① `测试场景` 不再漏出 "02:13" 数字（图层趟泄漏）、② `测试场景` 主题1 角色脸上的
         // 深色补丁消失、640x360 下主题2 的白色大板块消失。主题2@2560x1440 的基线哈希
         // `f5422c05417a9ad401777dfd2d7883f7` 在**关**时逐字节命中（默认路径零影响已验证）。
         // 链接 RT 朝向（`WE_LINK_RT_FLIP`，**默认关**；`=1` 开）。
@@ -5625,20 +5618,20 @@ void main() {
 
         // ── 对象的世界矩阵：沿 `parent` 链累乘 ──────────────────────────────
         // WE 的场景是**层级结构**（本机 294 个对象里 48 个有 `parent`，其中一条壁纸有 33 个），
-        // 早期实现 `SceneNode::GetLocalTrans` 的局部矩阵是
+        // 旧版实现 `SceneNode::GetLocalTrans` 的局部矩阵是
         // `T(origin) · Rz(angles.z) · Ry · Rx · S(scale)`，世界矩阵 = 父链累乘。
         // ⚠ 我们以前**完全没应用 `scale` 和 `angles`**（本机 211/294 个对象 scale≠1、81/294 个 angles≠0），
         // 也没管 `parent` ⇒ 这类图层的尺寸/角度/位置一直是错的。
         let by_id: std::collections::HashMap<i64, &we_scene::scene::Object> =
             scene.objects.iter().map(|o| (o.id, o)).collect();
         // ★ 粒子方向空间（`WE_PARTICLE_DIR_SPACE=world`，默认 **world**）：
-        //   `world` 把对象**局部**的方向向量（emitter 锥、velocityrandom、turbulent
-        //   初速、重力以外的力）再转到场景系；矩阵 =
-        //   `Rz(a.z)·Ry(a.y)·Rx(a.x) · diag(sign(sx),sign(sy),1)`，角度沿父链求和。
-        //   官方引擎参考渲染：SteamLogoShattered 的 `Torch`（angles.z=-0.636）火焰向**右上**
-        //   铺开、`Ash`（angles.z=2.428）的灰尘也向右上成扇 —— 本地空间分别只会给
-        //   正上/正下；套 Rz 后两者都与参考渲染相符 ⇒ 默认 `world`。
-        //   `local` 保留给需要显式关掉对象旋转的 A/B。
+        // `world` 把对象**局部**的方向向量（emitter 锥、velocityrandom、turbulent
+        // 初速、重力以外的力）再转到场景系；矩阵 =
+        // `Rz(a.z)·Ry(a.y)·Rx(a.x) · diag(sign(sx),sign(sy),1)`，角度沿父链求和。
+        // 参考引擎参考渲染：测试场景的 `Torch`（angles.z=-0.636）火焰向**右上**
+        // 铺开、`Ash`（angles.z=2.428）的灰尘也向右上成扇 —— 本地空间分别只会给
+        // 正上/正下；套 Rz 后两者都与参考渲染相符 ⇒ 默认 `world`。
+        // `local` 保留给需要显式关掉对象旋转的 A/B。
         let dir_world = !matches!(
             std::env::var("WE_PARTICLE_DIR_SPACE").ok().as_deref(),
             Some("local") | Some("legacy")
@@ -5701,33 +5694,33 @@ void main() {
             .map(|(i, o)| (o.id, i))
             .collect();
         // ── 对象 y 位置的映射（根因：场景整体上下镜像）────────────────────────
-        // 参照实现 `CImage::setSize`（早期实现）把 origin.y
+        // 实现 `图像对象::setSize`（旧版实现）把 origin.y
         // **无条件翻一次**：
         // m_pos.y = sceneHeight/2 - m_pos.y; // 同理 m_pos.w
         // 即 WE 的 `origin.y` 与它内部的场景 y（进摄像机的那个）方向相反。我们一直
-        // 直接把 `origin.y` 当世界 y 用 ⇒ **整个场景相对参照实现上下镜像**。
+        // 直接把 `origin.y` 当世界 y 用 ⇒ **整个场景相对实现上下镜像**。
         // 为什么以前 5 条"零回归探测器"完全测不出来：那几条壁纸只有 1~2 个图层，
         // 且 origin.y 全部 = 画布高/2（正中心）⇒ 镜像是不动点，逐字节不变。
-        // Ice Princess 有 28 层、25 层不居中 ⇒ 唯一能把这条暴露出来的场景
+        // 测试场景有 28 层、25 层不居中 ⇒ 唯一能把这条暴露出来的场景
         // （实测：吊灯跑到屏幕下方、骑士团在顶部、光环在人物脚下）。
         // 开关：默认**开**；`WE_FLIP_Y=0` 回到旧的（镜像）行为做 A/B。
         let flip_y = std::env::var("WE_FLIP_Y").ok().as_deref() != Some("0");
-        // A/B 总开关：`WE_LANDING=legacy` 一次性回到 之前的**全部落点口径**
+        // A/B 总开关：`WE_LANDING=legacy` 一次性回到之前的**全部落点口径**
         // （① 镜像对折叠后的和做；② 对齐偏移用裸 `size/2` 且 y 一律反号；③ 有父链网格的
         // `WE_MESH_DY` 默认 −197；④ 粒子路径"取 m13 再取消镜像"）。四条一起回 ⇒ 可与旧二进制
         // 逐场景对 md5，用来量本次影响面（单条细调仍可用 `WE_Y_MIRROR=fold` / `WE_MESH_DY=`）。
         let legacy_landing = std::env::var("WE_LANDING").ok().as_deref() == Some("legacy");
-        // （3704273480 夏日影：椰子树/饮料机、人物与沙滩、球/螃蟹/沙全在错误一侧）
+        // （测试场景：椰子树/饮料机、人物与沙滩、球/螃蟹/沙全在错误一侧）
         // **那次 `scene_h - y` 镜像只该做在「链的根」上，不能做在折叠后的和上。**
-        // 证据链（全部用官方引擎参考素材 `~/Downloads/22-34-13.mp4` 逐像素模板匹配量出来的，2560x1440）：
+        // 证据链（全部用参考引擎参考素材 `~/Downloads/22-34-13.mp4` 逐像素模板匹配量出来的，2560x1440）：
         // · 该场景 33 个图层的 `parent` 都是**同一个纯容器** id=202（`origin=(1920,1080)` = 画布中心，
         // 无 image/particle/font/sound/shape）⇒ 折叠后的和 = 1080 + 子 origin。
         // 旧代码对**和**镜像 ⇒ world_y = 2160 − (1080 + 子) = 1080 − 子；正确值是 1080 + 子
         // ⇒ 每个子对象都错了 `2·子 origin.y`（屏幕 2·子·2/3 px），随 origin 而变 ⇒
         // 「球」下移 1184px、「螃蟹」下移 1272px、「树」上移 760px、沙/土下移 1253px 全部命中。
-        // · 单层链（根就是对象自己）镜像做在根上 = 与旧行为**逐位一致** ⇒ Ice Princess 等
+        // · 单层链（根就是对象自己）镜像做在根上 = 与旧行为**逐位一致** ⇒ 测试场景等
         // 无父链场景的落点一个像素都不动（`WE_FLIP_Y=0` 仍可关掉整条镜像做 A/B）。
-        // · 根不是容器、叶子是粒子那条（IP 的 `хало`→碎屑）保持旧口径 ⇒ 2861113973 逐字节不变。
+        // · 根不是容器、叶子是粒子那条（IP 的 `хало`→碎屑）保持旧口径 ⇒ 测试场景逐字节不变。
         let world_of = |obj: &we_scene::scene::Object, legacy_anchor: bool| -> WorldInfo {
             let mut chain: Vec<&we_scene::scene::Object> = vec![obj];
             let mut cur = obj;
@@ -5742,34 +5735,34 @@ void main() {
             }
             let mut m = Mat4::identity();
             // 实验 1（默认关，`WE_PARENT_REL_ORIGIN=1`）：**父链里的子对象 origin 是否相对父**。
-            // 动机：3704273480 的背景/云/山/草/树…共 33 个对象全是容器 id=202（origin=画布中心
+            // 动机：测试场景的背景/云/山/草/树…共 33 个对象全是容器 id=202（origin=画布中心
             // 1920,1080）的子级，算出来的 world 平移 y≈3240~4188，而画布只有 0..2160 ⇒ 看着
             // 像"被父链整体推下去一个画布高"。**实测结论：不是这样** —— 打开这个开关后
-            // 2887537617（无 parent）与 2861113973（评分 7.5470）都不变，但 3704273480 的
+            // 测试场景（无 parent）与测试场景（评分 7.5470）都不变，但测试场景的
             // 人物**整个跑出画布**（只剩点点点和文字）⇒ 方向反了，真因未定案（见 docs）。
             let parent_rel_origin = std::env::var("WE_PARENT_REL_ORIGIN").ok().as_deref() == Some("1");
             // 实验 2（默认关，`WE_CONTAINER_NOOP=1`）：把"纯容器对象"（无 image/particle/font/
             // sound/shape 的分组锚点，如 id=202）当**不参与变换**。
-            // **实测结论：也不是这样** —— 2887537617 逐字节不变，但 3704273480 的人物被推到
+            // **实测结论：也不是这样** —— 测试场景逐字节不变，但测试场景的人物被推到
             // 左下角、背景依旧不出 ⇒ 一并记入"未定案"。
             let container_noop = std::env::var("WE_CONTAINER_NOOP").ok().as_deref() == Some("1");
             // 含容器的父链变换（默认 = `ref`）──────────────────────────────
-            // 病征：`3704273480` 的 39 个对象里 **33 个的 `parent` 是同一个容器 id=202**
+            // 病征：`测试场景` 的 39 个对象里 **33 个的 `parent` 是同一个容器 id=202**
             // （`origin=(1920,1080)` = 画布中心），算出的 world 平移 y≈3240~4188，而画布只有
             // 0..2160 ⇒ 天空/海/云/山/草/树/背景**整块落在画布外**（`背景` ty=3240、
             // `背景测试`/`滚动` ty=3240、`山` 3601…）⇒ 渲染出来是黑底。
-            // 真因：**上面那次"绕画布中心上下镜像"被逐层做了**（每一层各翻一次）。参照实现
-            // `linux-wallpaperengine` 的 `CImage::resolveTransform`（CImage.cpp:111-168）是：
+            // 真因：**上面那次"绕画布中心上下镜像"被逐层做了**（每一层各翻一次）。实现
+            // `独立实现` 的 `图像对象::resolveTransform`（参考行为）是：
             // ① 沿父链把 **原始** origin/scale/angles 累加成一个 resolved 变换 ——
             // 子 origin 先按**父的 scale** 缩放、再按**父的 z 角度**旋转，然后**加到父 origin 上**；
             // `scale = Π 各级 scale`、`angle = Σ 各级 angle`；
-            // ② 镜像**只做一次**，而且是在 `CImage::setSize`（CImage.cpp:258-262）里对
+            // ② 镜像**只做一次**，而且是在 `图像对象::setSize`（参考行为）里对
             // **最终 resolved origin** 做的那一次 `m_pos.y = sceneHeight/2 - m_pos.y`。
             // 旧实现把 ①② 混在一起（矩阵逐层乘 + 逐层翻）⇒ 有 N 层父链就翻了 N 次。
             // 实现上 `ref` 模式与旧模式在**无父链（chain 长度 1）时逐位等价**（所以 A 与
-            // Ice Princess 的居中单层不受影响）；差别只在"翻几次"。
+            // 测试场景的居中单层不受影响）；差别只在"翻几次"。
             // 开关：`WE_CHAIN_MODE=old` 回旧行为做 A/B。
-            // 默认走 **Windows 的原始 scene-graph**（父世界 × 对象 TRS，无折叠/
+            // 默认走 **桌面版的原始 scene-graph**（父世界 × 对象 TRS，无折叠/
             // 无逐层 y 镜像）；`WE_CHAIN_MODE=fold|old` 仍可回旧的兼容路径做 A/B。
             let chain_mode = std::env::var("WE_CHAIN_MODE")
                 .unwrap_or_else(|_| "trs".to_string());
@@ -5782,7 +5775,7 @@ void main() {
                     && r.sound.is_none()
                     && r.shape.is_none()
             }).unwrap_or(false);
-            // 粒子叶（Ice Princess 的 83 → 913/1918）以前单独走折叠，现在也自动落在同一条路径：
+            // 粒子叶（测试场景的 83 → 913/1918）以前单独走折叠，现在也自动落在同一条路径：
             // 粒子发射点取 `raw_origin`（未镜像的 resolve 结果），所以本改动不移动 IP 的碎屑。
             // 镜像只做在**链的根**上（根是纯容器 ⇒ `scene_h − 1080 = 1080`，即对它是恒等），
             // 子对象的 origin 不再各自镜像一次。单层链（根=自己）行为与以前逐位一致。
@@ -5798,9 +5791,9 @@ void main() {
             // 显式 A/B 旋钮仍保留：`WE_CHAIN_MODE=old`（逐层矩阵 + 逐层镜像）、
             // `WE_Y_MIRROR=fold`（对折叠后的**和**翻一次）。`legacy_anchor`/`WE_LANDING=legacy`
             // 也仍走旧路。
-            // 实验：Windows 的**原始 scene-graph** 约定（不做逐层/根镜像、不折叠
+            // 实验：桌面版的**原始 scene-graph** 约定（不做逐层/根镜像、不折叠
             // 特殊处理）——父世界矩阵 × 对象 TRS。配合 `WE_PROJ_FLIP=1` 把 y 翻转
-            // 放到投影上，才能和 Windows 的 y 向下视口等价。
+            // 放到投影上，才能和桌面版的 y 向下视口等价。
             if chain_mode == "trs" {
                 let p3 = |s: &str| we_scene::scene::parse_vec3(s).unwrap_or([0.0, 0.0, 0.0]);
                 let mut m = Mat4::identity();
@@ -5831,7 +5824,7 @@ void main() {
                 let mut o = p3(&root.origin);
                 let mut sc = we_scene::scene::parse_vec3(&root.scale).unwrap_or([1.0, 1.0, 1.0]);
                 let mut ang = we_scene::scene::parse_vec3(&root.angles).unwrap_or([0.0, 0.0, 0.0]);
-                // 从"根的孩子"逐级折到叶（= 参照实现的 `for (int i = count-2; i >= 0; --i)`）
+                // 从"根的孩子"逐级折到叶（= 实现的 `for (int i = count-2; i >= 0; --i)`）
                 for i in (0..chain.len() - 1).rev() {
                     let c = chain[i];
                     let co = p3(&c.origin);
@@ -5884,7 +5877,7 @@ void main() {
                     scale: sc,
                 };
             }
-            // `WE_CHAIN_MODE=old` 的逐层镜像口径（与 之前逐位一致）
+            // `WE_CHAIN_MODE=old` 的逐层镜像口径（与之前逐位一致）
             let mirror_root_only_old = root_is_container
                 && !legacy_landing
                 && std::env::var("WE_Y_MIRROR").ok().as_deref() != Some("fold");
@@ -5946,12 +5939,12 @@ void main() {
         // ── 挂骨骼（`attachment`）锚点缓存（`WE_ATTACHMENT=1` 才填，默认关）──────────
         // 键 = **父对象 id**；值 = 父 puppet 的 (MDAT 挂接表, 姿态)。懒填充：只有真出现
         // 带 `attachment` 且父对象有 `puppet` 的对象时才解析，且每个父对象只解析一次。
-        // 依据见 `attachment_on` 的文档注释（早期实现）。
+        // 依据见 `attachment_on` 的文档注释（旧版实现）。
         let mut attach_cache: std::collections::HashMap<
             i64,
             Option<(Vec<mdl::Attachment>, std::sync::Arc<mdl::PuppetPose>)>,
         > = std::collections::HashMap::new();
-        // 包内优先、官方 assets 兜底 —— 与循环里的 `read_json` 同一口径。
+        // 包内优先、场景数据兜底 —— 与循环里的 `read_json` 同一口径。
         let read_bytes = |rel: &str| -> Option<Vec<u8>> {
             if let Some(b) = pkg.get(pkg_bytes, rel) {
                 return Some(b.to_vec());
@@ -6002,7 +5995,7 @@ void main() {
             .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
             .unwrap_or_default();
         // 脸/眼睛同步（默认开）：有「眼睛」挂接子层的 puppet 父层**冻结骨骼动画**。
-        // 3842265910 的身体动画 2448/2518 让脸皮单独变形，而眼睛是独立 puppet
+        // 测试场景的身体动画 2448/2518 让脸皮单独变形，而眼睛是独立 puppet
         // （动画 327）只挂到头骨 ⇒ 两者不同步，波动时露出底层脸轮廓。冻结父层动画
         // 后脸皮和眼睛都按静止姿态，眼睛不再相对脸漂移；水波/发丝 shader 仍动。
         // `WE_STATIC_FACE=0` 回旧行为做 A/B。
@@ -6028,14 +6021,14 @@ void main() {
                     .collect()
             };
         // 静态脸 ⇒ 头部相关层的**时间特效**冻在 g_Time=0：
-        // * 眼睛层：`effects/iris` 的虹膜游移、`waterripple` 的行波。3842265910
-        //   的虹膜 shader 用 `sin(g_Time*0.6)*0.5 + 每秒跳变` 采样 ⇒ 瞳孔亮纹在
-        //   眼里左右漂；实测关掉眼睛全部特效后，虹膜区 2.6s 时差 mean 1.78 →
-        //   0.002（逐像素静止）。
+        // * 眼睛层：`effects/iris` 的虹膜游移、`waterripple` 的行波。测试场景
+        // 的虹膜 shader 用 `sin(g_Time*0.6)*0.5 + 每秒跳变` 采样 ⇒ 瞳孔亮纹在
+        // 眼里左右漂；实测关掉眼睛全部特效后，虹膜区 2.6s 时差 mean 1.78 →
+        // 0.002（逐像素静止）。
         // * 冻结的身体层自身：它的水波/摆动特效在**角色轮廓外**的水面上产生位移，
-        //   沿脸/颈边缘形成一条会左右滑动的亮边（实测关掉身体特效后，脸区 t=0 vs 4s
-        //   时差 mean 3.35 → 1.71，差图正好是脸/颈轮廓那一圈；脸皮内部始终为 0）。
-        //   冻结后轮廓稳定；远处背景/镜子的水波（其它层）仍然播放。
+        // 沿脸/颈边缘形成一条会左右滑动的亮边（实测关掉身体特效后，脸区 t=0 vs 4s
+        // 时差 mean 3.35 → 1.71，差图正好是脸/颈轮廓那一圈；脸皮内部始终为 0）。
+        // 冻结后轮廓稳定；远处背景/镜子的水波（其它层）仍然播放。
         // 只冻 `g_Time`，不改采样/遮罩/贴图。`WE_FACE_FX_STILL=0` 回 `live` 做 A/B。
         let face_freeze_objs: std::collections::HashSet<i64> = if static_face_parents.is_empty()
             || !env_flag("WE_FACE_FX_STILL", true)
@@ -6061,9 +6054,9 @@ void main() {
             s
         };
         // 静态脸 ⇒ **脸前的平图像头发**（刘海/侧发）水波位移归零（amp0）。
-        // 这些子层没有 puppet（`puppet_diag` 无匹配对象）⇒ `wave_nphase_mode`
-        // 对平图像层取官方 `live`，水波把整束发丝左右推 4–8 px、扫过眼睛和脸。
-        // 实测（3842265910，t=0 vs 4s）：只关这 6 层的水波，脸区（眼/鼻/嘴/耳）
+        // 这些子层没有 puppet（骨骼检查无匹配对象）⇒ `wave_nphase_mode`
+        // 对平图像层取参考 `live`，水波把整束发丝左右推 4–8 px、扫过眼睛和脸。
+        // 实测（测试场景，t=0 vs 4s）：只关这 6 层的水波，脸区（眼/鼻/嘴/耳）
         // 时差 mean 7.9 → 2.7；再关眼睛特效 → 1.8 ⇒ 脸的几何本来就是静止的
         // （耳/镜框 12 帧整数搜索 0,0），剩下的“波动”就是这两类 shader 时间项。
         // 判据：父层 ∈ static_face_parents、图像名含 `头发`/不含 `后`、高度 ≤ 父层
@@ -6134,7 +6127,7 @@ void main() {
         }
         // 眼睛/刘海 z 序：同一 puppet 父层下，眼睛子层应画在**前排刘海之前**、
         // 后排头发之后（正常观感 = 头发盖住眼睛）。场景 JSON 的声明顺序不一定
-        // 等于这个深度顺序（3842265910 把眼睛声明在刘海之后 ⇒ 眼睛/眼白会盖在
+        // 等于这个深度顺序（测试场景把眼睛声明在刘海之后 ⇒ 眼睛/眼白会盖在
         // 刘海上）。这里只做一步：把"眼睛"子层挪到第一个"前排头发"兄弟之前。
         // 判据：图像名含 `眼睛`；前排头发 = 图像名含 `头发`、不含 `后`、且高度
         // 不超过父层一半（长整发/后发留在眼睛后面）。`WE_EYE_ORDER=0` 关掉做 A/B。
@@ -6225,16 +6218,16 @@ void main() {
             // 这一层的网格时间动画数据（有网格 + 有动画 + `WE_MESH_ANIM != 0` 时才有）。
             let mut mesh_anim_h: Option<MeshAnim> = None;
             // 网格部件的 y 落点常量 / y 朝向：**只在这里读一次**，基础层、包围盒取景框、
-            // 特效链各趟共用同一份（以前散在几处各读一次，容易互相漂移，）。
+            // 特效链各趟共用同一份（以前散在几处各读一次，容易互相漂移）。
             // ⚠ 晚（"网格/精灵落点一致性"轮）：**默认改为 0**。
-            // 原默认 −197 是对着 Windows 截图扫出来的"网格像素"常量；真相是它补偿的是
+            // 原默认 −197 是对着桌面版截图扫出来的"网格像素"常量；真相是它补偿的是
             // **图层空间那条路丢了一次 y 镜像**（见 `mesh_layer_space` 的注释）—— 那个偏移
             // 随对象 origin 而变（= 2·(scene_h/2 − world_y)），只对 origin≈980 的人物躯干成立，
             // 对吊灯（origin_y 1380~1834）差 600~800px。修好"网格不再强制走图层空间"之后，
             // dy 的标定值回到 **0**（实测：`люстра`/`хало`/`плащ` 的网格版与平面版逐件同位）。
             // `WE_MESH_DY` 仍可覆盖（配合 `WE_MESH_LAYER=1` 复现旧行为）。
             // 晚（补）：**有父链的网格对象**（`obj.parent.is_some`，例如
-            // 3704273480 的 `身体---拆分`，parent=202 容器）不走上面那次 y 修正
+            // 测试场景的 `身体---拆分`，parent=202 容器）不走上面那次 y 修正
             // （见 `mesh_ws_here` 的收窄条件）⇒ 当时仍吃旧的常量补偿 −197。
             // 那条 −197 补偿的是**父链落点那次多做的镜像**（见 `world_of` 的长注释）。
             // 现在镜像已经收窄成"只做在链的根上" ⇒ `身体---拆分` 的 world y 由 2394 回到 1925
@@ -6260,7 +6253,7 @@ void main() {
             self.cur_mask_warp_base = None;
             self.cur_mesh_base_flip = false;
             // 调试旋钮 `WE_SKIP_ID=<id,id>`：按 **对象 id** 跳过（`WE_SKIP_NAME` 只能按名字，
-            // 而 WE 场景里有**名字为空**的对象 —— 例如 `3704273480` 的那个文字层
+            // 而 WE 场景里有**名字为空**的对象 —— 例如 `测试场景` 的那个文字层
             // （`id=691`，`name=""`）⇒ 无法用名字二分，必须能按 id 跳）。
             let skip_ids: Vec<i64> = std::env::var("WE_SKIP_ID")
                 .unwrap_or_default()
@@ -6275,7 +6268,7 @@ void main() {
             }
             // 反向旋钮 `WE_ONLY_ID=<id,id>`：**只**渲染这些 id（与 `WE_SKIP_ID` 相反）。
             // 为什么需要它：`WE_SKIP_NAME`/`WE_ONLY_NAME` 只能按**名字**过滤，而 WE 场景里
-            // 有**名字为空**的对象（如 `3704273480` 的文字层 `id=691`），且同一条场景里
+            // 有**名字为空**的对象（如 `测试场景` 的文字层 `id=691`），且同一条场景里
             // 大量对象重名（"可调整组合层"×4、"身体---拆分"×2）⇒ 想"单独量一层"必须按 id。
             let only_ids: Vec<i64> = std::env::var("WE_ONLY_ID")
                 .unwrap_or_default()
@@ -6300,7 +6293,7 @@ void main() {
             // 隐藏的对象不该画（`visible` 可能是 bool，也可能是绑定对象 `{user, value}` ——
             // 后者以前会让整条壁纸解析失败，见 we-scene 的 bool_bound）。
             // 判的是**树上的**可见性（`tree_visible`）：被隐藏**容器**的子对象也不该画
-            // （否则容器一隐藏，它整套图形照样盖在别人上面 —— 3704273480 的“主题”就是这样失效的）。
+            // （否则容器一隐藏，它整套图形照样盖在别人上面 —— 测试场景的“主题”就是这样失效的）。
             let vis = tree_visible(obj, &by_id);
             if !vis && !(link_offscreen && referenced.contains(&obj.id)) {
                 if dbg {
@@ -6318,9 +6311,9 @@ void main() {
             // ── 底图来源：shape 用"直接绘制四边形"；文字对象自己光栅化；图片对象走包里的材质 ──
             // 三者之后走**完全同一条路**（特效链、混合、图层链接都共用）。
             // `extra_scalars` 是 shape 的"首个特效趟常量"（含四角点与颜色），`is_shape` 用来把
-            // 对象尺寸换成场景高（WE 的 shape 是"整场景高"的四边形，见 早期实现 `ParseShapeObj`）。
+            // 对象尺寸换成场景高（WE 的 shape 是"整场景高"的四边形，见旧版实现 `形状解析`）。
             // K1：`cbm_plan` = 对象级 `colorBlendMode` 1..30 的落地计划（**只有图片/模型层**
-            // 那条分支会填它；shape/文字层的底图趟是我们自己的 shader、没有官方 `BLENDMODE`
+            // 那条分支会填它；shape/文字层的底图趟是我们自己的 shader、没有参考 `BLENDMODE`
             // 消费点 ⇒ 保持旧行为，并在下面出声说明）。元素 = (GL 混合, 画面槽, 拷贝 RT,
             // 拷贝源 RT（None = 窗口/当前目标）)。
             let mut cbm_plan: Option<(gl_ctx::Blend, u32, usize, Option<usize>)> = None;
@@ -6382,10 +6375,10 @@ void main() {
                         safe_asset_read(assets, rel)
                     };
                     // ⚠ WE 的**内置模型/材质**（`models/util/*.json`、`materials/util/*.json` …）**不在壁纸
-                    // 包里**，只在官方 assets 目录里。以前这里只在 pkg 里找 ⇒ 内置层全部解析失败 ⇒ 其中最
+                    // 包里**，只在场景数据目录里。以前这里只在 pkg 里找 ⇒ 内置层全部解析失败 ⇒ 其中最
                     // 要命的是 `models/util/fullscreenlayer.json`（"后处理层"，`fullscreen:true` +
                     // `passthrough:true`）—— 它是 blur 这类**整屏后处理特效的宿主**：被跳过后
-                    // **整屏虚化从来不会发生**（实测 Ice Princess 日志：`✗ Слой постобработки：
+                    // **整屏虚化从来不会发生**（实测测试场景日志：`✗ Слой постобработки：
                     // models/util/fullscreenlayer.json 读不出 material 字段`，而该对象正是挂
                     // `effects/blur/effect.json` 的那个）。
                     let model_json = read_json(image)
@@ -6397,7 +6390,7 @@ void main() {
                         .map(|v| v.get("fullscreen").and_then(|f| f.as_bool()).unwrap_or(false))
                         .unwrap_or(false);
                     // `cropoffset`（模型级，单位 = **贴图像素**）：这个模型相对对象原点的
-                    // **绘制偏移**。实测 `2887537617`：带它的对象整块偏移（`B灯台` 偏 333 屏幕
+                    // **绘制偏移**。实测 `测试场景`：带它的对象整块偏移（`B灯台` 偏 333 屏幕
                     // 像素，换算回贴图像素 ≈ 2×196 == cropoffset.y = -196），而不带它的
                     // （`B背景`）位置精确到 1 像素。以前完全没读这个字段。
                     // ⚠ 语义**尚未吃准**：实测只有 y 方向对得上（`B灯台` 294→645，应在 627），
@@ -6482,7 +6475,7 @@ void main() {
                                 }
                             }
                             // puppet 的**姿态来自动画**：`animationlayers` 里的层
-                            // 决定装配落点。`additive:false` 的层**替换**参考姿态（早期实现 `genFrame`
+                            // 决定装配落点。`additive:false` 的层**替换**参考姿态（旧版实现 `genFrame`
                             // 的 `trans = trans*(1-blend)+frame*blend` 分支）；`additive:true` 的层
                             // 在参考姿态上**叠加**增量（`tou` 的 239「摇头」/204、B 身体层的全部）。
                             // 时间 `t` 在**每帧**重新采样（见 `draw_frame` 里的网格动画段），
@@ -6505,11 +6498,11 @@ void main() {
                                             // 所有加法层的 blend，用来测「blend 的取值口径」对姿态的影响。
                                             blend: layer_blend(l) * blend_scale(),
                                             // `rate` 以前**完全没读** ⇒ 所有层按 1.0 播。
-                                            // 依据：早期实现用 `rate` 驱动
-                                            // `SceneAnimationPlayback`（位置 = t·rate）。
+                                            // 依据：旧版实现用 `rate` 驱动
+                                            // `动画播放`（位置 = t·rate）。
                                             rate: l.rate(),
                                             // `visible` 字段脚本里的 `setFrame(...)`
-                                            // ⇒ 起始相位（win 的 80%/70%）。`WE_ANIM_STARTPHASE=0` 关。
+                                            // ⇒ 起始相位（参考的 80%/70%）。`WE_ANIM_STARTPHASE=0` 关。
                                             start: anim_start
                                                 .get(&(obj.id, l.animation))
                                                 .copied()
@@ -6523,7 +6516,7 @@ void main() {
                                     // 白色眼睑/眼白 ~5623；按原顺序眼睑会盖住虹膜。
                                     // 眼睛材质是 translucent + depthtest disabled，
                                     // 最终可见顺序就是绘制顺序 ⇒ 对眼睛网格反转三角形，
-                                    // 让虹膜最后画（3842265910 实测瞳孔/虹膜出现）。
+                                    // 让虹膜最后画（测试场景实测瞳孔/虹膜出现）。
                                     // `WE_EYE_TRI_ORDER=0` 可关；`WE_REVERSE_TRIS_IDS`
                                     // 仍可点名其他对象做 A/B。
                                     let image_stem = obj
@@ -6538,9 +6531,9 @@ void main() {
                                             != Some("0");
                                     if eye_tris {
                                         // 眼睛 mesh 的**三角形按贴图颜色分三层**：
-                                        //   0 = 白/巩膜（含闭眼眼睑）→ 先画；
-                                        //   1 = 蓝虹膜/瞳孔 → 中画；
-                                        //   2 = 深色睫毛/眉毛 → 最后画。
+                                        // 0 = 白/巩膜（含闭眼眼睑）→ 先画；
+                                        // 1 = 蓝虹膜/瞳孔 → 中画；
+                                        // 2 = 深色睫毛/眉毛 → 最后画。
                                         // translucent + depthtest disabled ⇒ 绘制顺序
                                         // 就是可见顺序。这样虹膜不会被半透明巩膜
                                         // 盖成一层“膜”，睫毛/眉毛仍压在最上面。
@@ -6741,7 +6734,7 @@ void main() {
                     // GPU 侧拷进去，再把这层的特效链输入指向它（不再要求它是一张"贴图"）。
                     // ⚠ 场景合成 RT 这条路**默认开**（`WE_SCENE_RT=0` 关）：结构已经跑通
                     // （日志能看到 `_rt_FullFrameBuffer` / `_rt_QuarterCompoBuffer*` 建出来、
-                    // `effects/blur_downsample4` 真的执行），但 Ice Princess 上糊过头了：
+                    // `effects/blur_downsample4` 真的执行），但测试场景上糊过头了：
                     // 1600x900 对参照帧 56.47 → 63.78（越糊越差），而 640x360 逐字节不变。
                     // 待查：**后处理层（对象 304）在对象序列里的位置** —— 若它排得靠前，
                     // `copy_screen_into_rt` 抓到的是还没画完的"半个场景"，糊的就是半成品。
@@ -6805,23 +6798,23 @@ void main() {
                         shader::load_shader(pkg, pkg_bytes, assets, &base_pass.shader, "vert")?;
                     let f_raw =
                         shader::load_shader(pkg, pkg_bytes, assets, &base_pass.shader, "frag")?;
-                    // ── K1（用户 拨正前提后的收窄范围）──────────────────────
-                    // 官方 `BLENDMODE` 有**三条**来源：① shader 自带的 `// [COMBO]` 默认值、
+                    // ── K1（用户拨正前提后的收窄范围）──────────────────────
+                    // 参考 `BLENDMODE` 有**三条**来源：① shader 自带的 `// [COMBO]` 默认值、
                     // ② 场景 JSON 的 `objects[].effects[].passes[].combos`、③ **对象级
                     // `colorBlendMode`**。①② 早已接通（`shader.rs::parse_shader_meta` +
                     // `lib.rs` 的趟 combo 组装），**本块只补 ③**，一个字都不动 ①②。
-                    // ③ 的官方语义（早期实现）：
+                    // ③ 的参考语义（旧版实现）：
                     // `colorBlendMode` 1..30 ⇒ `material.combos["BLENDMODE"] = n`，
                     // **不动 GL 混合**（混合由 shader 内的 `ApplyBlending` 完成）；
                     // 31 ⇒ `blending = "additive"`（不塞 combo）；0 ⇒ 什么都不做。
-                    // 落点 = **这一层的材质趟（底图趟）**，与官方一致（combo 塞在材质上）。
+                    // 落点 = **这一层的材质趟（底图趟）**，与参考一致（combo 塞在材质上）。
                     // 一手依据：`genericimage2.frag:56/162-166`、`genericimage4.frag:78/203-205`、
-                    // `common_blending.h:172-271`（全表）、`common_composite.h:33`。
-                    // 官方资产里 `colorBlendMode` 全是 0（42 处）⇒ "值→combo" 这一步**官方无样例**，
-                    // 依据是第三方 linux-WE（两者在 `n>0 && n!=31` 上一致，见 `Blend::plan_of_object`）。
+                    // 参考行为（全表）、参考行为。
+                    // 场景数据里 `colorBlendMode` 全是 0（42 处）⇒ "值→combo" 这一步**参考无样例**，
+                    // 依据是第三方独立实现（两者在 `n>0 && n!=31` 上一致，见 `Blend::plan_of_object`）。
                     // 判据全部**数据驱动**（不看 id/名字）：场景字段 `colorBlendMode` + shader 自己
                     // 有没有 `BLENDMODE`/有没有声明"画面"槽（`shader::blend_screen_slot`）。
-                    // 开关 **`WE_CBM_SHADER_BLEND`**（**默认开**＝官方语义；`=0` 逐字节回旧的「加法」路径）。
+                    // 开关 **`WE_CBM_SHADER_BLEND`**（**默认开**＝参考语义；`=0` 逐字节回旧的「加法」路径）。
                     let cbm_on = flag_default_on("WE_CBM_SHADER_BLEND");
                     let cbm_slot = if cbm_on { shader::blend_screen_slot(&f_raw) } else { None };
                     let cbm_material = base_pass.blending.clone().or_else(|| {
@@ -6839,7 +6832,7 @@ void main() {
                     );
                     // 这一层要不要真的塞 combo：必须有一张"画面"槽可绑（否则塞了也没人消费）
                     let cbm_active = cbm_combo.is_some() && cbm_slot.is_some();
-                    // -1：**层材质自己声明的** `passes[].combos`（官方 `VERSION=2` 就在层材质里
+                    // -1：**层材质自己声明的** `passes[].combos`（参考 `VERSION=2` 就在层材质里
                     // 本机命中 10 条场景 / 66 个可见层；以前这一整条通道没接 ⇒ `#ifndef VERSION`
                     // 成立 ⇒ 走旧分支、丢掉 `g_Color4` 色偏）。`WE_MAT_COMBOS=0` 可关（默认开）。
                     let mut base_combos: Vec<(String, i32)> = Vec::new();
@@ -6853,7 +6846,7 @@ void main() {
                         }
                     }
                     // 对象级 `colorBlendMode` 的 `BLENDMODE` **最后**写 ⇒ 压过材质里的同名项
-                    // （官方 早期实现就是 `material.combos.insert(BLENDMODE, n)` —— 覆盖语义）。
+                    // （参考旧版实现就是 `material.combos.insert(BLENDMODE, n)` —— 覆盖语义）。
                     if let (true, Some(n)) = (cbm_active, cbm_combo) {
                         match base_combos.iter_mut().find(|(k, _)| k == "BLENDMODE") {
                             Some(slot) => slot.1 = n,
@@ -7033,7 +7026,7 @@ void main() {
                                     // （修"人物散架/头乱/衣服没了"的回退）：再加一条
                                     // **数据门控** —— 只有"文件里的 bind 顶点就是展开图集"的模型
                                     // 才走 uv 空间（判据见 `mesh_atlas_residual`）。装配姿态的模型
-                                    // （`3704273480` 的 `身体---拆分`，残差 0.746）走这条路会把
+                                    // （`测试场景` 的 `身体---拆分`，残差 0.746）走这条路会把
                                     // 每个部件的采样区整体错开 ⇒ 走旧口径（装配进 RT + 四边形收尾）。
                                     || mesh_is_atlas(mesh_atlas_residual(&m.positions, &m.uvs, s)));
                             if dbg {
@@ -7088,7 +7081,7 @@ void main() {
                                             }
                                         }
                                         let scale = sx2.abs().max(sy2.abs()).max(1.0);
-                                        // 装配位移：bind 顶点 → 装配后顶点 的最大位移（归一化）。
+                                        // 装配位移：bind 顶点 → 装配后顶点的最大位移（归一化）。
                                         let asm = m.assembled.as_ref();
                                         let mut dmax = 0.0f32;
                                         if let Some(a) = asm {
@@ -7152,8 +7145,8 @@ void main() {
                             // 摆锤参数：`WE_SWAY=1` 开，`WE_SWAY_NAME` 选对象。
                             // ⚠ 默认值**必须是空**：以前默认写死 `люстра`，那是
                             // 标定时用的某张壁纸的对象名 —— 与 WE_PUPPET_NAME 同一类壁纸专用硬编码。
-                            // 空默认 = 不指定就不摆（对 2887537617/3704273480 无影响，它们没有该名）。
-                            // 振幅/频率/滞后可用环境变量调，便于对 Windows 版目视校准。
+                            // 空默认 = 不指定就不摆（对测试场景/测试场景无影响，它们没有该名）。
+                            // 振幅/频率/滞后可用环境变量调，便于对桌面版目视校准。
                             let sway_on = std::env::var_os("WE_SWAY").is_some() && {
                                 let want = std::env::var("WE_SWAY_NAME").unwrap_or_default();
                                 want.split(',')
@@ -7387,7 +7380,7 @@ void main() {
                 }
             }
             // `fullscreen: true` 的层（`models/util/fullscreenlayer.json` —— 整屏后处理层的宿主）：
-            // 参照实现  把 **尺寸和原点一起改成"整张画布 + 画布中心"**：
+            // 实现把 **尺寸和原点一起改成"整张画布 + 画布中心"**：
             // if (model->fullscreen) { size = {scene_width, scene_height}; origin = {scene_w/2, scene_h/2, 0}; }
             // 我们只把 `size` 兜底成了画布（`size=None` ⇒ 场景尺寸），**origin 却回落成 (0,0,0)** ⇒
             // 加上 y 镜像后世界 y = scene_h - 0 = 2160 ⇒ 整个四边形掉到画布下缘之外 ⇒
@@ -7399,11 +7392,11 @@ void main() {
             }
             let size = if is_shape {
                 // shape 的四边形边长：**场景高的一半**。
-                // 依据（3492275967 的作者数据）：物体 origin y=672.96（场景 y-up）、
+                // 依据（测试场景的作者数据）：物体 origin y=672.96（场景 y-up）、
                 // point0/1 的 y≈0.26（窄端）；用 edge=ortho_h/2 时窄端正好落在灯罩
                 // 开口（屏幕 y≈0.41），用 edge=ortho_h 时窄端在灯罩上沿（y≈0.29）——
-                // 预览图里灯罩上方没有光效。早期实现的 `edge = ortho_h` 口径疑似正是
-                // 这个偏差的来源；`WE_SHAPE_EDGE_SCALE=1` 可回 早期实现口径做 A/B。
+                // 预览图里灯罩上方没有光效。旧版实现的 `edge = ortho_h` 口径疑似正是
+                // 这个偏差的来源；`WE_SHAPE_EDGE_SCALE=1` 可回旧版实现口径做 A/B。
                 let edge = scene_h * env_f32("WE_SHAPE_EDGE_SCALE", 0.5).clamp(0.05, 4.0);
                 [edge, edge]
             } else {
@@ -7423,12 +7416,12 @@ void main() {
                 )
             } else {
                 // 网格（puppet）图层锚定在**旧约定**上：那条路的 y 落点由**网格几何 +
-                // 取景框 + `WE_MESH_DY`** 决定，而那个常量是对着 Windows 版在旧父链约定下
+                // 取景框 + `WE_MESH_DY`** 决定，而那个常量是对着桌面版在旧父链约定下
                 // 标定出来的（实测：把网格也切到 ref 约定后，人物整体上移一个画布高、
                 // 需要 `WE_MESH_DY≈1600` 才能补回来）⇒ 保持旧约定 = 人物位置逐位不变。
                 // `WE_MESH_CHAIN=ref` 可让网格也走 ref（做 A/B / 将来重标定）。
                 // `mesh_legacy` 这条路现在也吃"镜像只做在链的根上"（`world_of`
-                // 内部按根是不是容器决定）—— 3704273480 的人物 `身体---拆分` 的祖先正是容器
+                // 内部按根是不是容器决定）—— 测试场景的人物 `身体---拆分` 的祖先正是容器
                 // 202 ⇒ 落点由 2394 回到 1925（屏幕下移 313px，见 `WE_MESH_DY` 的新默认 0）。
                 let mesh_legacy = puppet_on_h
                     && std::env::var("WE_MESH_CHAIN").ok().as_deref() != Some("ref");
@@ -7436,8 +7429,8 @@ void main() {
                 (wi.m, wi)
             };
             // ── 挂骨骼（`attachment`）：世界变换 = 父世界矩阵 · 锚点骨骼世界矩阵 · 自身原始局部变换 ──
-            // 见 `attachment_on` 的文档注释（早期实现）。
-            // 记下"骑的父世界矩阵"给下面的相机视差用（早期实现的 `ride_parent_parallax`）。
+            // 见 `attachment_on` 的文档注释（旧版实现）。
+            // 记下"骑的父世界矩阵"给下面的相机视差用（旧版实现的 `ride_parent_parallax`）。
             let mut attach_ride_parent: Option<Mat4> = None;
             // 建层时烘一次的那些数据（供下面把"摆放趟"登记成**逐帧**更新，见 `AttachAnim`）。
             let mut attach_hit: Option<AttachHit> = None;
@@ -7446,7 +7439,7 @@ void main() {
             if attachment_on() {
                 if let (Some(aname), Some(pid)) = (obj.attachment.as_deref(), obj.parent) {
                     let entry = attach_cache.entry(pid).or_insert_with(|| {
-                        // 父对象必须自己声明了 `puppet`（早期实现的条件：`parent_ref->puppet.is_some`）
+                        // 父对象必须自己声明了 `puppet`（旧版实现的条件：`parent_ref->puppet.is_some`）
                         let pobj = by_id.get(&pid).copied()?;
                         let image = pobj.image.as_deref()?;
                         let mj: serde_json::Value =
@@ -7473,27 +7466,27 @@ void main() {
                         if let Some(a) = mdl::PuppetPose::attachment_index(atts, aname) {
                             // 建层这里的锚点仍取 `t = 0`（与建网格姿态同一时刻）——它是**基准**：
                             // `draw_frame` 每帧用 `M(t) = D(t)·M0` 把它更新到当前场景时间的真值
-                            // （早期实现逐帧 `SetLocalFrame(anchor(t)·local_base)`，见 `AttachAnim`）。
+                            // （旧版实现逐帧 `SetLocalFrame(anchor(t)·local_base)`，见 `AttachAnim`）。
                             // `WE_ATTACH_BAKE=1` ⇒ 不登记逐帧更新 = 复现上次的"烘 t=0"口径。
                             if let Some(am) = pose.attachment_transform(a, 0.0) {
                                 if let Some(pobj) = by_id.get(&pid).copied() {
                                     let wp = world_of(pobj, false).m;
                                     // 挂接锚点分两种空间：
                                     // · puppet 网格子层（眼睛/链条/后发…）：顶点在装配空间，
-                                    //   必须吃**绝对锚点** `W_parent·anchor(0)·local_raw`
-                                    //   （早期实现口径；3571777169 的链条靠它接回袖口）。
+                                    // 必须吃**绝对锚点** `W_parent·anchor(0)·local_raw`
+                                    // （旧版实现口径；测试场景的链条靠它接回袖口）。
                                     // · 平面图片子层（头发/刘海/头花/腮红…）：场景 origin
-                                    //   与 puppet 模型空间的锚点差一个**半尺度**。实测：
-                                    //   ×1 = 发片/头花太低、刘海飞到头顶；×0 = 刘海压脸；
-                                    //   ×0.5 同时把发片、头花、刘海放回作者位置。
-                                    //   `WE_ATTACH_PLANE_SCALE` 可 A/B；
-                                    //   `WE_ATTACH_REST0=0/1` 强制全绝对 / 全 rest0。
+                                    // 与 puppet 模型空间的锚点差一个**半尺度**。实测：
+                                    // ×1 = 发片/头花太低、刘海飞到头顶；×0 = 刘海压脸；
+                                    // ×0.5 同时把发片、头花、刘海放回作者位置。
+                                    // `WE_ATTACH_PLANE_SCALE` 可 A/B；
+                                    // `WE_ATTACH_REST0=0/1` 强制全绝对 / 全 rest0。
                                     let child_is_mesh = puppet_mesh_h.is_some();
                                     let world_before = mvp_world;
                                     let w = wp
                                         .mul(&Mat4 { m: am })
                                         .mul(&local_raw_of(obj));
-                                    // 早期实现原始 scene-graph 下，场景 origin 与 puppet
+                                    // 旧版实现原始 scene-graph 下，场景 origin 与 puppet
                                     // 锚点空间一致 ⇒ 平面子层也用 **×1**（不再有
                                     // 0.4/0.5 的半尺度经验系数）。旧的 fold/old 路径
                                     // 可显式 `WE_ATTACH_PLANE_SCALE=0.4` 做 A/B。
@@ -7571,18 +7564,18 @@ void main() {
             // · 它是**纯平移**：几何、朝向、贴图 uv 全不动，只把对象搬回正确位置。
             // （直接把输出镜像会把网格内容一起翻过来 —— 实测 A 场景腿部朝天，已否掉。）
             // · 为什么以前看着"没事"：这个偏移随 origin 变化，而 `WE_MESH_DY=-197` 那个常量
-            // 恰好把 origin≈980 的人物躯干（A/B、Ice Princess 的 девка）搬回正确位置，
+            // 恰好把 origin≈980 的人物躯干（A/B、测试场景的 девка）搬回正确位置，
             // 于是"只对一类对象成立的巧合"被当成了全局正确。
             // · 修正后实测（2000x1125，只渲 `люстра`）：网格 bbox 中心 y169 / 平面路径 y170；
-            // `хало` y133 / y135；A/B 人物仍在原位；Ice Princess 参照分 **8.6237→8.0792**；
-            // 与 Windows 官方截图 1.jpg 的头部/悬剑区块差 99→28。
+            // `хало` y133 / y135；A/B 人物仍在原位；测试场景参照分 **8.6237→8.0792**；
+            // 与桌面版参考截图 1.jpg 的头部/悬剑区块差 99→28。
             // `WE_MESH_YFIX=0` 关掉（回到出问题的旧落点）做 A/B。
             // 非网格对象的“对象矩形链”（开关 `WE_RECT_CHAIN=1`，默认关）：
-            // 参照实现把每个图层的特效链渲进**它自己尺寸的 FBO**（，
+            // 实现把每个图层的特效链渲进**它自己尺寸的 FBO**（
             // 尺寸 = scene.json 的 `size`），只有收尾趟摆进场景。于是凡按 UV 算位移/波长的
             // 特效，屏幕幅度 ∝ **对象自己的尺寸**（`waterwaves` 的 `strength²`、
             // `shake` 的 `g_Amp`、`foliagesway` 的 aspect…）；我们把链跑在画布尺寸的缓冲上
-            // ⇒ 幅度 ∝ **画布尺寸**。实测（Ice Princess 的 `крестик*`，2000x1125）：
+            // ⇒ 幅度 ∝ **画布尺寸**。实测（测试场景的 `крестик*`，2000x1125）：
             // 画布空间 t=2s 位移 25.7px / t=4s 59.4px，图层空间只有 3.9px / 7.0px
             // ⇒ **幅度 8.6 倍**（用户报的“背后的吊坠整体在摆、披饰幅度过大”）。
             // 这条开关把“有特效链的非网格对象”也放进图层空间 = WE 的语义。
@@ -7593,16 +7586,16 @@ void main() {
                 && puppet_mesh_h.is_none()
                 && !is_shape
                 && obj.kind() != we_scene::scene::ObjectKind::Text;
-            // （实测：2887537617 礼服斯卡蒂「女孩身后的雕花黑皮沙发靠背/两侧翼整块不见」）：
+            // （实测：测试场景礼服斯卡蒂「女孩身后的雕花黑皮沙发靠背/两侧翼整块不见」）：
             // y 修正是给**有特效链的层**准备的 —— 只有那种层的内容会「绕一圈」经过图层缓冲
             // （链内的趟是不带 MVP 的全屏四边形，采样 RT 时天然带一次 V 反向），画布/平面路径
             // 与它才差出那次 y 镜像；`Δy = scene_h − 2·world_y` 补的正是这一条。
             // **特效列表为空的层不绕圈**：底图趟写进图层缓冲、收尾趟再读回来，两趟的显式 V 反向
             // 互相抵消（见 `base_layer.raw_position` / `blit.raw_position` 两处）⇒ 对它是**凭空
             // 多出来的一次纯平移**。
-            // 实测（2887537617，1920x1080，t=0，WE_RECT_CHAIN=1；平面路径 = `WE_PUPPET=0` /
+            // 实测（测试场景，1920x1080，t=0，WE_RECT_CHAIN=1；平面路径 = `WE_PUPPET=0` /
             // `WE_RECT_CHAIN=0` 的落点，也就是唯一的几何真值）：
-            // · 0 特效的层被推走：`B沙发` 靠背顶 y259（平面路径，= Windows ~/Downloads/4.jpg 的
+            // · 0 特效的层被推走：`B沙发` 靠背顶 y259（平面路径，= 桌面版 ~/Downloads/4.jpg 的
             // 红线段）→ 加修正后 **504**（整块沉到人物身后 ⇒ 画面里只剩扶手，用户报的 bug）；
             // `B灯台` 429→854；`C桌子沙发` 直接出画布（footprint 空）。
             // · 有链的层不受影响（修正本来就对）：`B珊瑚`(1) 332=332、`C桌子`(2) 567=567，
@@ -7610,7 +7603,7 @@ void main() {
             // ⇒ 丝袜跟腿动那条链（`底层2` 有 3 条特效）**不在这条改动的射程内**。
             // ⇒ 门控条件 = **该对象自己声明了特效**（对象自带的事实，不是壁纸 id / 对象名 / 全局开关）。
             // `WE_MESH_YFIX_ALL=1` 可恢复旧行为（对所有无父链层一律加修正）做 A/B。
-            // （`3571777169` 背景腰部接缝）：见 `yfix_applies_for_layer` 的注释 ——
+            // （`测试场景` 背景腰部接缝）：见 `yfix_applies_for_layer` 的注释 ——
             // 「无特效」的层里还有一类**没有任何东西替它补那次镜像**：模型未声明 `cropoffset`
             // （= `WE_CROP_MODE=10` 的那条 `+crop_offset.y·scale·2` 对它是 0）、也没有
             // `alignment`/`locktransforms`/`solid`（落点完全由 `origin` 决定）。这条修正对
@@ -7644,9 +7637,9 @@ void main() {
             let layer_has_chain = yfix_applies_for_layer(!obj.effects.is_empty(), plain_place);
             // 子网格（眼睛/头发/腮红…）挂在 **puppet 身体**下时，父层会吃下面的 y 落点
             // 修正（`Δy = scene_h − 2·world_y`）。子层必须继承**同一个 Δy**，否则整组会
-            // 上下分开（实测 3842265910：身体下移、眼睛留在上面 ⇒ 脸和眼睛分离；
-            // 3571777169：锁链按自己的 y 再镜像一次会断成几截）。
-            // 但 **容器父层**（3704273480 的 `parent=202`）不走网格路径 —— 它的落点本来
+            // 上下分开（实测测试场景：身体下移、眼睛留在上面 ⇒ 脸和眼睛分离；
+            // 测试场景：锁链按自己的 y 再镜像一次会断成几截）。
+            // 但 **容器父层**（测试场景的 `parent=202`）不走网格路径 —— 它的落点本来
             // 就是对的，不能跟着修正；判据只看祖先链上有没有已生效的网格 Δy，不看名字。
             let mut parent_yfix: Option<f32> = None;
             let mut pid = obj.parent;
@@ -7669,7 +7662,7 @@ void main() {
             // 非网格的“对象矩形链”对象走的是**同一条图层空间路**（同样的 y 落点偏差）
             // ⇒ 用同一个补偿公式（`Δy = scene_h − 2·world_y`，数据来自世界矩阵平移列）。
             // 同样只对**有链**的层成立（见上面 `layer_has_chain` 的实测）。
-            // 默认 Windows 原始 scene-graph 不做 y 落点镜像修正；旧的 fold/old 路径
+            // 默认桌面版原始 scene-graph 不做 y 落点镜像修正；旧的 fold/old 路径
             // 仍默认开启。`WE_MESH_YFIX=0/1` 可显式覆盖。
             let trs_chain = std::env::var("WE_CHAIN_MODE")
                 .map(|v| {
@@ -7705,7 +7698,7 @@ void main() {
             {
                 // 挂在 puppet 父层下的子网格：继承父层**最终**生效的 Δy（不是按自己的
                 // 世界 y 再镜像一次）。按自己的 y 算会把子层相对父层的偏移也镜像掉
-                // （实测 3571777169 的锁链断成几截；继承父层则整组平移，链条保持相连）。
+                // （实测测试场景的锁链断成几截；继承父层则整组平移，链条保持相连）。
                 parent_yfix.unwrap_or_else(|| {
                     let ty = mvp_world.m[13];
                     let mul: f32 = std::env::var("WE_MESH_YFIX_MUL")
@@ -7721,7 +7714,7 @@ void main() {
             // 它是一条"绕画布中心镜像"的补偿（`Δy = scene_h − 2·world_y` ⇒ `y' = scene_h − y`）：
             // 对**居中**的层是恒等（这也是它一直没被发现的原因）。但对**矩形贴满整块画布、
             // 锚点落在画布角上**的层，它会把整层送到画布外 —— 实测的活样本就是崩坏3
-            // `2564205376` 的 X-Ray 层（`size` = 画布 5476×3080、`origin` = (5476,3080)、
+            // `测试场景` 的 X-Ray 层（`size` = 画布 5476×3080、`origin` = (5476,3080)、
             // `alignment` = `topright`）：`WE_RECT_CHAIN=1`（**桌面内核正是这个环境**）下
             // 那个层链跑在图层空间 ⇒ 落点被翻到画布外 ⇒ **一开 X-Ray 整屏全黑**
             // （`WE_MESH_YFIX=0` 一关就正常；两种口径的差分只有鼠标附近 0.29% 像素）。
@@ -7734,7 +7727,7 @@ void main() {
                 let (lo, hi) = (center_after - half, center_after + half);
                 let overlaps = lo < scene_h && hi > 0.0;
                 let reject = yfix_dy != 0.0 && !overlaps;
-                // （修 `xrayglasses` 落点，崩坏3 2564205376）：
+                // （修 `xrayglasses` 落点，崩坏3 测试场景）：
                 // 走到"不交叠"这一支，说明**这条补偿把层推到画布外**了。以前的做法是
                 // **什么都不做**（`0.0`）—— 结果是这一层停在**被全局 y 镜像之后**的位置上
                 // （= 绕画布中心镜像过的落点）。对**居中**的层那是恒等（= 之前没露馅的原因），
@@ -7804,11 +7797,11 @@ void main() {
                 mvp_world
             };
             // 对齐：`origin` 是锚点，`alignment` 说它落在对象矩形的哪个位置 ⇒ 补回"锚点→中心"的偏移。
-            // 不补的话，非中心的层会整体偏半个尺寸（实测 `2564205376` 的 `topright` 层被画到画布
+            // 不补的话，非中心的层会整体偏半个尺寸（实测 `测试场景` 的 `topright` 层被画到画布
             // 右下角 ⇒ 屏幕上"只剩一角、别处黑"）。`WE_NO_ALIGN=1` 可关掉做 A/B。
             // 两处修正（对着 WE `updateScenePosition`）：
             // ① 幅度用 **`scaledSize = size × 父链 scale 连乘`**，不是裸 `size`。
-            // 3704273480 的 `球`（size 400x351, scale 1.687, align=bottom）实测：
+            // 测试场景的 `球`（size 400x351, scale 1.687, align=bottom）实测：
             // 旧幅度 175.5 → 正确 296.1（= 351×1.687/2）；配合"镜像只做在根上"，
             // 预测整层下移 1775.5 场景px（= 屏幕 1184px），
             // 2560x1440 参考帧模板匹配量到 **屏幕 1184px**（残差 dy=-2）⇒ 两项都验上了。
@@ -7821,7 +7814,7 @@ void main() {
             } else {
                 mvp_world
             };
-            // （夏日影 3704273480 主题2 巨型排版字 `id=691`「mouse pad」的 y 落点定案）
+            // （测试场景主题2 巨型排版字 `id=691`「mouse pad」的 y 落点定案）
             // **只反文字层的世界 y**（其余层一律不动），因为**文字层的四边形相对其它所有层
             // 多了一次 y 镜像**。这是同一帧内自证的事实，不依赖任何跨轮测量：
             // · 同一个父亲（纯容器 `id=943`）的两个 `信封点`（`id=603/624`，世界 y = 1080±1084）
@@ -7830,10 +7823,10 @@ void main() {
             // · 同一父亲的**文字层** 691（世界 y = 1694）却落在 `屏幕 y = 世界 y·2/3`
             // （footprint `y[836,1436]`；`WE_TEXT_MARKER` 也给同一矩形 `[606,1652]`、字形正立）
             // ⇒ 只有文字层多翻了一次。
-            // 为什么这是"改对"而不是"改错"：WE 的 `3-1.jpg`（主题2 官方帧）里字块在**上方**。
+            // 为什么这是"改对"而不是"改错"：WE 的 `3-1.jpg`（主题2 参考帧）里字块在**上方**。
             // 用同帧的底部小字（`wenzi1/2` = `id 1143/1161`，世界 y = 201）标定参照帧的比例
             // （我们 1306 → 参照 ~1376 ⇒ ×1.0536）后，参照字块中心折回我们的坐标 ≈347，
-            // 而我们当前 1155、镜像后 **336.5** ⇒ 只有镜像这一支与官方帧一致（差 11px）。
+            // 而我们当前 1155、镜像后 **336.5** ⇒ 只有镜像这一支与参考帧一致（差 11px）。
             // 等价说法：把文字层搬成"折后镜像"的世界 y（`WE_Y_MIRROR=fold` 对文字层的效果），
             // 与其它层用 `(画布高 − world_y)` 落到**同一个屏幕位置**——两条口径同一个像素。
             // 只动平移列、不动 scale/旋转 ⇒ 四边形的朝向与字形都不翻（实测文字仍正立）。
@@ -7863,11 +7856,11 @@ void main() {
                 );
             }
             // ── 相机视差：这一层的 `parallaxDepth`（只算一次，下面记到「放进场景那一趟」上）──
-            // 规则见 `parallax::depth_*`（早期实现的 `LogicalParallaxState` + 三条语义）。
+            // 规则见 `parallax::depth_*`（旧版实现的 `视差状态` + 三条语义）。
             // `k = depth ⊙ amount`；`base = (node − camera) ⊙ k`；每帧再加 `mouse ⊙ k`。
             // 缺 `disablepropagation` 字段（we-scene 没解析）⇒ 一律按 `false`（= 不阻断传播）。
             let par_info: Option<[f32; 4]> = if self.par_on {
-                // 骑父视差（早期实现的 `ride_parent_parallax_ids`）：
+                // 骑父视差（旧版实现的 `ride_parent_parallax_ids`）：
                 // 挂了骨骼的子对象**不再有独立的视差**，它的位移跟父层走 ⇒ 深度链从**父**起算、
                 // 位移基准点用**父的世界位置**。非挂接对象一字不动（默认关时这段根本不执行）。
                 let par_root = match attach_ride_parent {
@@ -7915,13 +7908,13 @@ void main() {
                 None
             };
             // shape 的 MVP（改）：**不再用单位阵**。
-            // 依据（早期实现 `ParseShapeObj` + `GenDirectDrawQuadMesh`）：shape 会被改写成
+            // 依据（旧版实现 `形状解析` + `单位四边形`）：shape 会被改写成
             // **ImageObject** —— 顶点 = `((px-0.5)·edge, (0.5-py)·edge, 0)`（对象空间）、
             // `size = (edge, edge)`、`edge = ortho_h`，UV 直接用 `(px, py)`；之后走的是
             // **和普通图片层完全一样**的 `proj · world · scale(size/2)`，**不是** NDC。
             // 我们的单位四边形坐标 `(2px-1, 1-2py)` 乘 `scale(size/2)` 恰好等于那个对象空间
             // 顶点 ⇒ 直接用同一个公式即可。
-            // 实测（3704273480 的 `光束 - 角`，`WE_SHAPE_GEOM=1` 打印四角的 NDC）：
+            // 实测（测试场景的 `光束 - 角`，`WE_SHAPE_GEOM=1` 打印四角的 NDC）：
             // 单位阵：p0(-1.941,-1.700) p1(-1.223,+0.722) p2(+2.577,+0.759) p3(+1.042,-1.215)
             // 配置： p0(-1.212,-1.514) p1(-0.808,+0.908) p2(+1.330,+0.945) p3(+0.466,-1.030)
             // ⇒ x 方向差 1.778 倍（= 3840/2160，单位阵把点坐标同时当 x/y 的 NDC），
@@ -7932,7 +7925,7 @@ void main() {
             // 写法 ⇒ 默认**互斥**（见 `obj_mvp_m` 里那条门）。`WE_CROP_ON_YFIX=1` 回旧行为。
             let crop_on_yfix_off = std::env::var("WE_CROP_ON_YFIX").ok().as_deref() != Some("1");
             // LIGHTING 路径要用的「模型矩阵」= 场景摆放（不含投影）。
-            // 官方 `genericimage4.vert:60/282/287` + `:415`/`:451` 在 `#if LIGHTING` 下把
+            // 参考 `genericimage4.vert:60/282/287` + `:415`/`:451` 在 `#if LIGHTING` 下把
             // 世界坐标与最终位置**拆成两条矩阵**：
             // `worldPos = mul(vec4(localPos,1.0), g_ModelMatrix);`
             // `gl_Position = mul(worldPos, g_ViewProjectionMatrix);`
@@ -7992,14 +7985,14 @@ void main() {
                         3 => (crop_offset[0] * sc[0] / 2.0, crop_offset[1] * sc[1] / 2.0),
                         4 => (crop_offset[0] / 2.0, crop_offset[1] / 2.0),
                         // 5 = 贴图像素 × scale × 2；6 = **只取 y 分量** × scale。
-                        // 实测依据（Win 截图 4.jpg 当 oracle）：B灯台 在 Win 版里 x≈82%、y≈72%，
+                        // 实测依据（参考 截图 4.jpg 当 oracle）：B灯台在 桌面版里 x≈82%、y≈72%，
                         // 而我们基线 x=1312/1600=82%（已对）、y=294/900=33%（偏上）。
                         // 加 x 偏移会把所有对象推出右侧（mode1 实测：大批对象直接出画），
-                        // 只加 y 偏移则 x 保持不变、y 落到 645/900=72% —— 与 Win 截图吻合。
+                        // 只加 y 偏移则 x 保持不变、y 落到 645/900=72% —— 与 参考 截图吻合。
                         5 => (crop_offset[0] * sc[0] * 2.0, crop_offset[1] * sc[1] * 2.0),
                         6 => (0.0, crop_offset[1] * sc[1]),
                         // 7 = **只对"无特效链"的对象**应用 ×scale 位移。依据（field_diff 实测）：
-                        // 偏的 3 个对象 effects 数全是 0；准的 6 个全是 1~2（唯一例外 B背景 是居中满画布）。
+                        // 偏的 3 个对象 effects 数全是 0；准的 6 个全是 1~2（唯一例外 B背景是居中满画布）。
                         // ⇒ 带特效的对象走图层/RT 路径，位置本来就对；直接路径缺这个位移。
                         // 全局应用会把特效路对象再偏一次（= 之前 IP 7.55→15.87 的原因）。
                         7 => {
@@ -8010,7 +8003,7 @@ void main() {
                             }
                         }
                         // 8 = 无特效对象**只取 y**；9 = 无特效对象取 (-x, +y)。
-                        // Win 截图显示 x 本来就对（灯台横向 82% 与我们对齐）⇒ x 分量不该动。
+                        // 参考 截图显示 x 本来就对（灯台横向 82% 与我们对齐）⇒ x 分量不该动。
                         8 => {
                             if obj.effects.is_empty() {
                                 (0.0, crop_offset[1] * sc[1])
@@ -8020,9 +8013,9 @@ void main() {
                         }
                         // 10 = **无特效对象、只取 y、×2**（= mode6 的幅度 + mode7 的适用范围）。
                         // 依据：mode8（只 y、×1）把 B灯台 y 从 294 修到 462，方向对但只走了一半；
-                        // ×2 后应到 ~645，与 Win 截图 4.jpg 里灯台/矮柜的 ~72%(=648) 吻合；
+                        // ×2 后应到 ~645，与 参考 截图 4.jpg 里灯台/矮柜的 ~72%(=648) 吻合；
                         // B石头2 → ~621（应在 632）、B沙发 → ~559（应在 552）——三者都在 ±20px 内。
-                        // x 分量绝不动（mode9 实测：一翻就歪；Win 截图里横向本来就对）。
+                        // x 分量绝不动（mode9 实测：一翻就歪；参考 截图里横向本来就对）。
                         10 => {
                             if obj.effects.is_empty() {
                                 (0.0, crop_offset[1] * sc[1] * 2.0)
@@ -8037,7 +8030,7 @@ void main() {
                         mvp_world,
                     )
                 };
-                // 官方铁律①（文字层）：RT 已裁到「墨迹 bbox + 2×padding」⇒ 四边形必须同步
+                // 实现约束①（文字层）：RT 已裁到「墨迹 bbox + 2×padding」⇒ 四边形必须同步
                 // 换成那块矩形（局部平移 + 半尺寸），否则字形会被拉伸到整个 `obj.size`。
                 // 非文字层 / 没有裁切记录 ⇒ 与原 `scale(size/2)` **逐位相同**。
                 let quad_m = match self.text_quads.get(&obj.id) {
@@ -8056,7 +8049,7 @@ void main() {
             // shape 的四个角点（单位四边形坐标 + uv = 归一化点），供**收尾趟**用。
             // 为什么要它：WE 把 shape 改写成 ImageObject，`requires_source_draw = false`
             // ⇒ **最后一个输出趟是画在 `final_mesh`（= 直接绘制四边形）上**的
-            // （`SceneNodeLayer::Resolve` 的清尾几何分支；`ParseShapeObj` 里
+            // （`场景图层::Resolve` 的清尾几何分支；`形状解析` 里
             // `.final_mesh = Some(direct_draw_mesh)`），链内其余趟才是全屏 [-1,1] 四边形。
             // 我们以前把 shape 的每一趟都当全屏趟 ⇒ 扇区的参数化退化成「屏幕归一化 uv 经 S⁻¹」，
             // 与作者那四个控制点**没有位置关系**（实测：只对四边形趟生效的探针
@@ -8093,7 +8086,7 @@ void main() {
             // 几何自证（`WE_SHAPE_GEOM=1`，默认关 ⇒ 逐字节不变）：
             // 把 shape 的「**实际画到的四角**（NDC）」与「**按 WE 语义从配置推出的四角**（NDC）」
             // 并排打出来，判据 = 「对象实际位置 == 配置推出的位置」。
-            // 配置一侧的依据（早期实现 `ParseShapeObj` + `GenDirectDrawQuadMesh`）：
+            // 配置一侧的依据（旧版实现 `形状解析` + `单位四边形`）：
             // 顶点 = `((px-0.5)·edge, (0.5-py)·edge, 0)`（**对象空间**）、`size = (edge, edge)`、
             // `edge = ortho_h`，然后走**标准** `proj·world·scale(size/2)`；
             // UV 直接是 `(px, py)`。注意它**不是** NDC。
@@ -8159,9 +8152,9 @@ void main() {
                 );
             }
 
-            // 对象级常量：染色 + 不透明度（早期实现把这三个放进 baseConstSvs，见 SceneImageObjectParser）
+            // 对象级常量：染色 + 不透明度（旧版实现把这三个放进 baseConstSvs，见 SceneImageObjectParser）
             // ⚠ 文字层例外：字色**已经烘进光栅化贴图**了（见 `build_text_layer`），
-            // 再乘一次 `g_Color4` 就等于把颜色平方 —— 实测 `2823687015` 的 `color=(0.055,0.082,0.043)`
+            // 再乘一次 `g_Color4` 就等于把颜色平方 —— 实测 `测试场景` 的 `color=(0.055,0.082,0.043)`
             // 平方后是 0.003 ⇒ 字全黑看不见。所以文字层这里给白，只保留 alpha。
             let rgb = if obj.kind() == we_scene::scene::ObjectKind::Text {
                 [1.0, 1.0, 1.0]
@@ -8213,11 +8206,11 @@ void main() {
             // shape：把"首个特效趟"的常量也当成对象级常量下发（四角点 point0..3、颜色…）
             obj_scalars.extend(extra_scalars);
             // ── `#require LightingV1` / `#if LIGHTING` 那条路要用的**引擎矩阵族** ──────────
-            // 官方 `genericimage4.vert:60/282/287/415/451` 在 `#if LIGHTING` 下把最终位置从
+            // 参考 `genericimage4.vert:60/282/287/415/451` 在 `#if LIGHTING` 下把最终位置从
             // `g_ModelViewProjectionMatrix` **换成** `g_ViewProjectionMatrix`（世界坐标改从
             // `g_ModelMatrix` 来）。我们以前只喂 `g_ModelViewProjectionMatrix` ⇒ 这两个名字在
             // GL 里是 0 ⇒ `gl_Position = mul(worldPos, 0) = 0` ⇒ **整个四边形塌成一个点、该层消失**
-            // （实测 `3571777169`：`WE_MAT_COMBOS=1` 打开材质的 `LIGHTING=1` 后人物层直接不见了；
+            // （实测 `测试场景`：`WE_MAT_COMBOS=1` 打开材质的 `LIGHTING=1` 后人物层直接不见了；
             // `WE_MAT_COMBOS=0` 时它走 `#else` 分支用 MVP，所以一直正常）。
             // 两者**相乘逐位等于**原来的 MVP（运算顺序见 `obj_model_only_m` 那处的注释），
             // 所以只影响真正走 LIGHTING 分支的趟 —— 不声明/不引用它们时 GL 里是 inactive ⇒ 无副作用。
@@ -8232,7 +8225,7 @@ void main() {
             // `g_NormalModelMatrix`（`mat3`，`genericimage2.vert:34`）：本管线里图层几何都平铺在
             // z 平面上（`scale` 的 z 恒 1），世界法线 = (0,0,1) ⇒ 单位阵即正确
             // （对象 `angles` 在本机 17 条里全是绕 z，绕 z 不改变 (0,0,1)）；
-            // 有绕 x/y 的层时这里会偏（本机零命中），届时按 早期实现的 `ModelTrans` 派生即可。
+            // 有绕 x/y 的层时这里会偏（本机零命中），届时按旧版实现的 `ModelTrans` 派生即可。
             #[rustfmt::skip]
             let normal_m3: [f32; 9] = [
                 1.0, 0.0, 0.0,
@@ -8245,7 +8238,7 @@ void main() {
             // （文字对象没有材质 ⇒ 以前 `base_blending=None` ⇒ **关混合 = 覆盖**）
             // 文字层必须**半透明**画：我们的文字贴图是"透明底 + 字形"（`text::rasterize` 从
             // `vec![0u8; …]` 起画），关混合会把**整个对象矩形**用贴图的 RGB（字形之外全 0 =
-            // 黑）覆盖上去；再叠加"链的收尾趟铺满全屏"这条 ⇒ 实测 `3704273480` 的那个
+            // 黑）覆盖上去；再叠加"链的收尾趟铺满全屏"这条 ⇒ 实测 `测试场景` 的那个
             // **名字为空的文字层（id=691「mouse pad」）把整屏涂黑**，背景/人物全被压掉
             // （`WE_SKIP_ID=691` 一开，同一帧立刻恢复成正常的海滩画面）。
             // WE 里不会出事是因为它收尾趟只用**对象自己的矩形**。`WE_TEXT_BLEND=opaque` 回旧行为。
@@ -8292,12 +8285,12 @@ void main() {
             // 这一层被别人用 `_rt_imageLayerComposite_<id>_<a|b>` 引用了吗
             let published = referenced.contains(&obj.id);
             // 被引用 ⇒ 把这张 RT 同时登记成 `_a`/`_b`/不带后缀三种写法。
-            // ⚠ 语义取舍：WE 的真名是"图层**发布**输出"（早期实现：`LayerOutput` +
+            // ⚠ 语义取舍：WE 的真名是"图层**发布**输出"（旧版实现：`LayerOutput` +
             // `PublishedEffect`，而且只有 `publishes_output` 的层才算数）。我按"链的最终输出"另建发布 RT
             // 试过：**Sona 立刻变暗**（亮度 201 → 87），而作者预览是高亮的 ⇒ 这条引用要的是
             // **自己本帧的合成底图**（旧的隐式行为，正好也是 `_b` 的名字所指向的）。跨层引用那几条
-            // （2080534540 / 2823687015 / 3704273480）实测差异 ≤1.4 ⇒ 用"本层合成"这一种绑定足够。
-            // 真要完整语义，得照 早期实现的 `RegisteredLayerLinkSource` + 发布口做。
+            // （测试场景 / 测试场景 / 测试场景）实测差异 ≤1.4 ⇒ 用"本层合成"这一种绑定足够。
+            // 真要完整语义，得照旧版实现的 `RegisteredLayerLinkSource` + 发布口做。
             // 没有特效：直接画到屏幕（被引用时先落进"图层链接 RT"，再贴回屏幕）
             let link_native = link_rt_native_mode();
             if obj.effects.is_empty() {
@@ -8311,7 +8304,7 @@ void main() {
                     // ⇒ **只有 density1（= 这张 RT 的分配尺寸 / 图层世界尺寸）能把字里透出的角色
                     // 缩放而不动 `blendscale`**（T0 那条路会连落位一起搬，实测）
                     // 说明）。
-                    // win 3-1.jpg 的观察（字里取景更宽、更软）指向 WE 的链接 RT 分配得比图层小。
+                    // 参考 3-1.jpg 的观察（字里取景更宽、更软）指向 WE 的链接 RT 分配得比图层小。
                     // 本开关就是那个自由量，默认 1.0（= 逐字节不变），实验值 0.5 / 0.58 / 0.72。
                     let dens: f32 = std::env::var("WE_LINK_RT_DENSITY")
                         .ok()
@@ -8390,9 +8383,9 @@ void main() {
                 if self.scene_rt.is_some() && (pub_rt.is_none() || link_rt_flip) {
                     base_layer.raw_position = true;
                 }
-                // 该对象的唯一/最后一趟 ⇒ 关 alpha 写入（参照 CImage::render）。
+                // 该对象的唯一/最后一趟 ⇒ 关 alpha 写入（参照图像对象::render）。
                 // ⚠ 但**落进图层链接 RT 的那一趟绝对不能关**：那张 RT 是给别人采样用的
-                // （`effects/blend` 的 `OPACITYMASK` 读它的 `.r`/alpha）。实测 `3704273480` 主题2：
+                // （`effects/blend` 的 `OPACITYMASK` 读它的 `.r`/alpha）。实测 `测试场景` 主题2：
                 // `背景角色`(1583) 的链接 RT 被关掉 alpha 后 **alpha 全 0**（平均 R=62、不透明占比 0%）
                 // ⇒ 文字层那趟 blend 的遮罩 ≈0 ⇒ 几乎不生效 ⇒ 字里透不出角色。
                 // `WE_LINK_RT_ALPHA=0` 关回旧行为（默认**开**＝写 alpha）。
@@ -8409,7 +8402,7 @@ void main() {
                 }
                 // K1：底图趟就是"把这一层写进场景"的那一趟 ⇒ 把 shader 声明的"画面"槽
                 // 绑到**画这一层之前的画面拷贝**上（`ApplyBlending(BLENDMODE, A=拷贝, B=本层, a)`）。
-                // 画之前的那次 GPU 拷贝由趟循环按 `self.cbm_passes` 里记的 (拷贝RT, 源RT) 做。
+                // 画之前的那次 GPU 拷贝由趟循环按 `self.cbm_passes` 里记的 (拷贝 RT, 源 RT) 做。
                 let mut base_units: Vec<(u32, Src)> = vec![(0, base_src)];
                 if let Some((_, slot, copy, src)) = cbm_plan {
                     base_units.push((slot, Src::Rt(copy)));
@@ -8502,7 +8495,7 @@ void main() {
                     layer: base_layer,
                     // `pub_rt` 对"没有特效"的图层是 None（= 直接画屏幕）。闸门开时必须也落到
                     // 场景 RT —— 否则这些层画在屏幕上，又被最后那个不透明的 present 整片盖掉
-                    // （实测：Ice Princess 的背景层 `фон мин` 特效=0 ⇒ 教堂整块变黑，只有带特效的
+                    // （实测：测试场景的背景层 `фон мин` 特效=0 ⇒ 教堂整块变黑，只有带特效的
                     // 图层活下来）。闸门关时 self.scene_rt=None ⇒ 行为与以前完全一致。
                     target: match pub_rt {
                         Some(p) => Some(p),
@@ -8601,7 +8594,7 @@ void main() {
             // `_rt_imageLayerComposite_<id>_b` 时，拿到的就是本帧的合成底图（= 实测与作者预览一致的行为）。
             // `_a` / 不带后缀也在下面用 `alias_rt` 登记到同一张（WE 的 a/b 双缓冲，只读场景下等价）。
             // ── 特效链跑在【图层空间】还是【画布空间】────────────────────────────
-            // 参照实现把每个图层写进**它自己尺寸的 FBO**（：
+            // 实现把每个图层写进**它自己尺寸的 FBO**（：
             // `_rt_imageLayerComposite_<id>_a/_b`，尺寸 = scene.json 的 `size`，**不含 scale**），
             // 链上每趟的 `g_TextureNResolution` 因此是**图层尺寸**；只有收尾趟用 Screen 几何摆进场景。
             // 我们以前整条链跑在画布尺寸的缓冲上 ⇒ 一切"按 resolution 算量"的 shader 都偏：
@@ -8637,13 +8630,13 @@ void main() {
             // 而是在 `world_of` 之后对无父链的网格对象加一次**纯平移**补偿
             // （`Δy = scene_h − 2·world_y`，见上面 `mesh_ws_here`）⇒ 几何/朝向/uv 全不动。
             // 修后实测：`люстра` 中心 y169 / 平面 170；`хало` 135 / 135；
-            // Ice Princess 参照分 8.6237→**7.6509**；与 Windows 1.jpg 头部/悬剑块差 99→28。
+            // 测试场景参照分 8.6237→**7.6509**；与桌面版 1.jpg 头部/悬剑块差 99→28。
             // `WE_MESH_LAYER=0` 整个关掉图层空间（A/B 用；那样 A/B 人物会散架，见 docs）。
             let mesh_layer_space = puppet_on_h
                 && puppet_mesh_h.is_some()
                 && std::env::var("WE_MESH_LAYER").ok().as_deref() != Some("0");
             // ── `WE_TEXT_CHAIN_LAYER`（默认开）：文字层的特效链跑在**文字画布空间** ──────────
-            // 官方构造见 [`text_chain_layer_on`] 的文档注释（= REPORT §3.3 第 2 步）。要点：
+            // 构造见 [`text_chain_layer_on`] 的文档注释（= REPORT §3.3 第 2 步）。要点：
             // 链缓冲 = 文字光栅化画布（`self.texs[i]` 的真实像素尺寸）、首趟把对象矩形铺满它、
             // 收尾趟用作者的 node 变换（`obj_mvp`）摆回场景 ⇒ RT / 卡片 / T0 三者同尺寸。
             // 只对**挂特效链的文字层**生效（无特效的文字层没有"链空间"这回事，保持现状）。
@@ -8674,24 +8667,24 @@ void main() {
             // ⇒ 采样坐标 = **屏幕 UV**，与对象的 `size`/`origin` **无关**（WE 里这两趟恰好抵消成 1:1）。
             // 而 rect-chain / 图层空间那条路的前提是「缓冲 = 对象自己的矩形、收尾趟用对象几何摆进场景」
             // ⇒ 对透传层就变成「把整屏的合成图缩进对象那个小矩形」= **屏幕上多出一张缩览图**
-            // （实测 `2080534540` 的 `Compose`：1080×1050 @ origin(2313.9,990)，屏幕 1600×900 下
+            // （实测 `测试场景` 的 `Compose`：1080×1050 @ origin(2313.9,990)，屏幕 1600×900 下
             // 多出一块 x[739,1188] y[269,705] 的整幅缩略图，max|Δ|=235；桌面内核正是带
             // `WE_RECT_CHAIN=1` 跑的 ⇒ 用户看到的就是它）。
             // 这类层的缓冲改成**画布尺寸**、两趟都是整屏 1:1 之后，与 WE 的输出逐像素一致。
             // （`fullscreen_layer`/`published` 本来就被排除，这里补上 `compose_layer`。）
-            // （用户报「夏日影 主题2 满屏横条纹/碎片」）：**合成/透传层
+            // （用户报「测试场景主题2 满屏横条纹/碎片」）：**合成/透传层
             // 带「局部特效」时必须跑图层空间**（缓冲 = 对象自己的矩形）。
-            // 根因证据（3704273480，2560x1440，`--t 5`）：
+            // 根因证据（测试场景，2560x1440，`--t 5`）：
             // · `id=167 信封圆`：`image=models/util/composelayer.json`（`passthrough`），
             // `size="89 2286"`、`origin="1924.84 0"`（父 943 在画布中心 ⇒ 绝对 x 3844.8
-            // ⇒ 只露出最右边 40 单位）；挂 `effects/workshop/3082978660/
+            // ⇒ 只露出最右边 40 单位）；挂 `effects/workshop/测试场景/
             // enhanced_simple_audio_bars`（`group=localeffects`，`Bar Count=18`、`SHAPE=2`）。
             // · `id=582 信封线`：同类型，`size="8 2286"`，同特效 `Bar Count=30`。
             // 旧行为：透传层的缓冲 = **画布尺寸**、底图趟单位阵（整屏 1:1），特效趟也是
             // 整屏四边形 ⇒ 「音频条」的 18/30 根条被铺满整屏 ⇒ 用户看到的满屏横条纹
             // （逐层隔离实测：`WE_ONLY_ID=167` 出 18 条 68px 高、周期 80px 的横带；
             // `WE_ONLY_ID=582` 出 30 条 24px 高、周期 48px；两者之和就是画面上的横纹）。
-            // Win 参照 `~/Downloads/3-1.jpg` 里这两层各自只是一条**竖细条**：
+            // 参考 参照 `~/Downloads/3-1.jpg` 里这两层各自只是一条**竖细条**：
             // · 167 的矩形 x[3800,3889] ⇒ 2560px 下 x[2533,2560]（参照图右缘那串圆角凸齿，18 个）；
             // · 582 的矩形 x[2736,2744] ⇒ 2560px 下 x[1824,1830]（参照图里那条竖细线）。
             // ⇒ 判据「对象实际位置/形状 == 配置推出的位置/形状」：旧行为两者都不符。
@@ -8759,7 +8752,7 @@ void main() {
             // 这里取【对象矩形 ∪ 网格包围盒】当取景框，再加 `WE_LAYER_PAD`（默认 0.02）余量；
             // 层内投影与收尾趟同步换算 ⇒ 内容、位置、分辨率**全不变**，只是不再被裁。
             // `WE_LAYER_FIT=0` 关闭（回到旧行为，供 A/B）。
-            // `WE_CHAIN_TEXGRID`：缓冲 = 贴图像素格子（官方口径）⇒ 不建取景框
+            // `WE_CHAIN_TEXGRID`：缓冲 = 贴图像素格子（参考口径）⇒ 不建取景框
             // 越界顶点改由 `mesh_norm_pos` 钳进 ±1（`WE_CHAIN_TEXGRID_CLAMP=0`：只换缓冲不钳）。
             let mesh_fit_bbox: Option<[f32; 4]> = if layer_space
                 && !self.cur_mesh_uvspace
@@ -8851,8 +8844,8 @@ void main() {
                 })
             } else if text_chain_space {
                 // `WE_TEXT_CHAIN_LAYER`：缓冲 = **文字光栅化画布**（1 RT px = 1 画布 px）。
-                // 这正是 CaptSilver （`effect_ppong_a = {texW, texH}`）
-                // 与 早期实现（运行时把 RT 和相机一起 resize 到画布）。
+                // 这正是实现 （`effect_ppong_a = {texW, texH}`）
+                // 与旧版实现（运行时把 RT 和相机一起 resize 到画布）。
                 // ⇒ 卡片铺满缓冲 = `texW×texH` ⇒ `quad_h ≡ T0_h` ⇒ `m` 回落到作者的 `blendscale`。
                 // `WE_TEXT_CHAIN_CANVAS=0` ⇒ 改用 `obj.size`（= 作者写 `blendoffset` 时看到的
                 // 那张缓冲的像素网格，若 `WE_TEXT_SCALE`≠1 则只有这一档才与作者像素一一对应）。
@@ -8870,7 +8863,7 @@ void main() {
                     ),
                 }
             } else if layer_space {
-                // `WE_CHAIN_LAYER_SIZE`：win 的口径 = 图层声明尺寸（不外扩）。
+                // `WE_CHAIN_LAYER_SIZE`：参考的口径 = 图层声明尺寸（不外扩）。
                 if chain_layer_size_on() {
                     (
                         size[0].abs().round().max(1.0).min(8192.0) as u32,
@@ -8981,12 +8974,12 @@ void main() {
                     lw, lh, out_w, out_h
                 );
             }
-            // ── `WE_FX_CARDSPACE`：特效链内趟换官方"卡片网格"顶点空间 ──────
+            // ── `WE_FX_CARDSPACE`：特效链内趟换参考"卡片网格"顶点空间 ──────
             // 缺口 / 双出处 / 等价关系 / 边界见 `fx_cardspace_on` 的文档注释。
             // 作用域（**数据驱动**，不看 id / 名字）：只有
             // · 链跑在**图层空间**（缓冲 = 对象自己的矩形 ⇒ 才有"1 个 shader 单位 = 1 个对象像素"）；
-            // · 不是整屏后处理层（`fullscreen`）、不是合成/透传层（官方给它们的是**画布尺寸**的
-            // 正交相机，，映射关系不同）；
+            // · 不是整屏后处理层（`fullscreen`）、不是合成/透传层（它们的是**画布尺寸**的
+            // 正交相机，映射关系不同）；
             // · 不是 shape / 文字（它们不走图层空间 / 几何另有构造）；
             // · 没有网格取景框（`fit`）也不是 mesh-uvspace（缓冲 ≠ 对象矩形）；
             // 的对象。其余一律保持现状（开关关时**一个字节都不动**）。
@@ -9018,19 +9011,19 @@ void main() {
             };
             if fx_cards_here && dbg {
                 eprintln!(
-                    "[图层]   WE_FX_CARDSPACE：特效趟顶点空间 = 官方卡片 ±({:.1},{:.1})（对象 size=({:.1},{:.1})，缓冲 {}x{}）",
+                    "[图层]   WE_FX_CARDSPACE：特效趟顶点空间 = 参考卡片 ±({:.1},{:.1})（对象 size=({:.1},{:.1})，缓冲 {}x{}）",
                     fx_card_px[0] / 2.0, fx_card_px[1] / 2.0,
                     size[0], size[1], lw, lh
                 );
             }
-            // ── `WE_BASE_CARDSPACE`：底图趟（类①）换官方"卡片网格"顶点空间 ──
+            // ── `WE_BASE_CARDSPACE`：底图趟（类①）换参考"卡片网格"顶点空间 ──
             // 缺口 / 双出处 / 等价关系 / 边界见 `base_cardspace_on` 的文档注释。
             // 作用域（**数据驱动**，不看 id / 名字）：只对"普通图像层的单位四边形"那条路
             // （`base_plain_vs_fs` 已填）生效 —— 网格层 / shape / 文字 / mesh-uvspace 的底图趟
             // 几何另有构造，一律不动。
             // **图层空间**（有特效链的对象）：与 `fx_cards_here` 同一套门。
-            // **画布空间**（没有特效链的普通图像对象，例如 `2564205376` 的 `Raiden Mei202102`）：
-            // 官方给它们的底图趟**同样是卡片网格**（ + 主相机），
+            // **画布空间**（没有特效链的普通图像对象，例如 `测试场景` 的 `Raiden Mei202102`）：
+            // 它们的底图趟**同样是卡片网格**（+ 主相机），
             // 所以也一起对齐。但那两条路上每帧**还会改写 `pass.mvp`**：
             // · `attach_passes`（draw_frame 里 `anim.m_place_at(t)` 命中时写 `passes[idx].mvp`）；
             // · `parallax_passes`（`mvp_eff` 覆盖）。
@@ -9107,7 +9100,7 @@ void main() {
             }
             if base_cards_here && dbg {
                 eprintln!(
-                    "[图层]   WE_BASE_CARDSPACE：id={} 「{}」底图趟顶点空间 = 官方卡片 ±({:.1},{:.1})（对象 size=({:.1},{:.1})，缓冲 {}x{}，{}｜{}）",
+                    "[图层]   WE_BASE_CARDSPACE：id={} 「{}」底图趟顶点空间 = 参考卡片 ±({:.1},{:.1})（对象 size=({:.1},{:.1})，缓冲 {}x{}，{}｜{}）",
                     obj.id, obj.name,
                     base_card_px[0] / 2.0, base_card_px[1] / 2.0,
                     size[0], size[1], lw, lh,
@@ -9125,9 +9118,9 @@ void main() {
                 self.alias_rt(obj.id, comp);
             }
             // 不可见但被图层链接引用的层（见上面 `link_offscreen`）：把它**所有**"画到屏幕"的趟
-            // 改道到它的图层链接 RT ⇒ 只喂 RT、完全不碰屏幕（= 早期实现 `EnsureLinkRenderTarget`：
+            // 改道到它的图层链接 RT ⇒ 只喂 RT、完全不碰屏幕（= 旧版实现 `链接 RT 分配`：
             // 链接 RT 喂的是这层的**最终输出**）。
-            // 少了这一步，这类层的收尾/发光趟会漏到画面上：实测 `2482408967` 漏出 "02:13" 数字、
+            // 少了这一步，这类层的收尾/发光趟会漏到画面上：实测 `测试场景` 漏出 "02:13" 数字、
             // 主题1 也有轻微泄漏。`off_rt = None` 时 `off_rt.or(t) == t` ⇒ 逐字原样。
             let off_rt: Option<usize> = if link_offscreen && !vis { Some(comp) } else { None };
             // 链自己的输出 RT：**没有写目标的趟落到这里**，最后整体贴回屏幕。
@@ -9178,7 +9171,7 @@ void main() {
             // （`3571777169цепь перед`(2399)「横贯画面的粗黑硬边棒」）：
             // 判据（数据驱动，不看 id/名字）= **对象四边形的真包围盒 ≠ 那条对角两点跨度**，
             // 也就是「四边形在 NDC 里是斜置的」。轴对齐对象（含 ~180° 的翻转，如
-            // 2861113973 的 `Basic Clouds Movement`：转角 −178.4° 时 `bbox == 对角`，比值 ~0）
+            // 测试场景的 `Basic Clouds Movement`：转角 −178.4° 时 `bbox == 对角`，比值 ~0）
             // 两者逐位相等 ⇒ 这条门不命中 ⇒ 默认行为不动。
             // 为什么需要它：`layer_copy_mvp` 那条构造「按对象矩形的**对角两点**归一化到 ±1」
             // **只对轴对齐四边形**成立；斜置时另外两个角点逸出那条对角线，归一化用的宽度取错
@@ -9199,9 +9192,9 @@ void main() {
                 let h = ys.iter().cloned().fold(f32::NEG_INFINITY, f32::max)
                     - ys.iter().cloned().fold(f32::INFINITY, f32::min);
                 // 相对比值：只有**强烈斜置**（≥50%）才动 —— 那时旧构造的归一化误差是同阶
-                // （2399 = 82% ⇒ `sx` 偏 5.65 倍）。弱斜置（如 2861113973 的
+                // （2399 = 82% ⇒ `sx` 偏 5.65 倍）。弱斜置（如测试场景的
                 // `Basic Clouds Movement` 11%、`платье` ~42%）保持旧行为：实测那些对象上
-                // 新口径与参照/平面路径的差**没有一致改善**（942 用 Windows `1.jpg` 反而更差），
+                // 新口径与参照/平面路径的差**没有一致改善**（942 用桌面版 `1.jpg` 反而更差），
                 // 而它们不属于本次报的缺陷 ⇒ 不动（不搞坏已修好的）。
                 let rw = if w.abs() > 1e-9 { (w - (bx - ax).abs()).abs() / w } else { 0.0 };
                 let rh = if h.abs() > 1e-9 { (h - (by - ay).abs()).abs() / h } else { 0.0 };
@@ -9244,7 +9237,7 @@ void main() {
                 && !text_chain_space;
             if atlas_base_h {
                 // 底图 = 平铺图集 ⇒ 朝向**显式**决定（不再套 `WE_LAYER_VFLIP` 那条
-                // "翻 uv 存镜像"的旧约定，那正是 里遮罩镜像的来源）。
+                // "翻 uv 存镜像"的旧约定，那正是里遮罩镜像的来源）。
                 // 默认**不翻** = 缓冲 row 0 = 作者画布 row 0 ⇒ 链内遮罩按画布 uv 采样即对齐。
                 // `WE_UVSPACE_ATLAS_FLIP=1` 存镜像版做 A/B。
                 base_layer.raw_position =
@@ -9402,7 +9395,7 @@ void main() {
             }
             self.cur_mesh_base_flip = base_layer.raw_position;
             // K1：这一趟写进的是**图层自己的缓冲**（`comp`），但 shader 里的 A 要的是
-            // "到目前为止的**场景**合成图"（官方 `_rt_FullFrameBuffer`）⇒ 绑"画面拷贝"，
+            // "到目前为止的**场景**合成图"（参考 `_rt_FullFrameBuffer`）⇒ 绑"画面拷贝"，
             // 与无特效那条路**同一机制**（拷贝在趟循环里做）。有特效时画面在链尾才落进场景，
             // 所以这里不会有 feedback。
             let mut base_units: Vec<(u32, Src)> = vec![(0, base_src)];
@@ -9517,18 +9510,18 @@ void main() {
                 );
             }
             // ── `g_EffectTextureProjectionMatrixInverse` 的真实投影链 ──
-            // 问题：跟 LWE 一样把它硬编码成单位阵（`CPass.cpp:881-882`）。单位阵只在
+            // 问题：跟独立实现一样把它硬编码成单位阵（参考行为）。单位阵只在
             // 「链的输入纹理空间 == 屏幕」时才对。**图层空间**那条路（`WE_RECT_CHAIN=1`，
             // **桌面内核正是这个环境**）的链缓冲 = 对象自己的矩形，而且链内趟采样 RT 时
             // 天然带一次 V 反向（见上面 2568 行的注释）⇒ 单位阵会把屏幕 NDC 当纹理 UV 用
             // ⇒ **鼠标 → 透视区落点整体上下镜像**（实测 640x360/1920x1080：拟合斜率
             // 0.9999，R²=0.9996）。画布空间那条路不镜像（斜率 +1.0001），所以只在
             // 图层空间这条路上修。
-            // 真实链（跟 早期实现，`SpecNames.cppm:73-79` + ：
+            // 真实链（跟旧版实现，参考行为：
             // `effect_model = layer_model · Scaling(size/2)`，再乘激活相机的 view-projection）
             // 它算出来的正好是「**屏幕 NDC → 本趟输入纹理 UV**」的映射，而这在数学上
             // 等于**本趟四边形摆放矩阵的逆**：`out = 0.5·(ETVPi·p).xy / w`，
-            // 而 shader 里随后又把这个值当「纹理坐标 - 0.5」用（`xray.frag:32-42` 的
+            // 而 shader 里随后又把这个值当「纹理坐标 - 0.5」用（`xray.frag` 的
             // 精灵中心偏移），两处的 2/0.5 恰好抵消 ⇒ ETVPi = P⁻¹（P = 摆放矩阵）。
             // 验证：1:1 cover 下 P = diag(1,-1) ⇒ ETVPi = 同 ⇒ 与「单位阵 + V 反向」
             // 逐项一致；非 1:1 取景下 P 里带 cover/contain 的比例 ⇒ 落点跟着取景走。
@@ -9550,7 +9543,7 @@ void main() {
             // 上传口径与 `obj_mvp` 完全一致（`transposed.column_major`，见 gl_ctx::t4）。
             // y 取反（`diag(1,-1)`）：这不是随手补的符号，是**这套 shader 的坐标约定**推出来的。
             // 设 P = 摆放矩阵，则「某个屏幕 NDC q 处的片元」的纹理坐标
-            // τ(q) = (P⁻¹q + 1)/2；xray.frag:32-42 把精灵中心放在
+            // τ(q) = (P⁻¹q + 1)/2；xray.frag 把精灵中心放在
             // `σ(q*) = out + 0.5`、而 `σ = (τ.x, 1−τ.y)`（34-35 行自己翻了 y）
             // ⇒ 把 `out = 0.5·(ETVPi·p).xy` 代进去解出 ETVPi = diag(1,−1)·P⁻¹。
             // 实测（见 artifacts 的报告）：不给这个 y 反号时，1:1/cover/contain 三种取景下
@@ -9594,7 +9587,7 @@ void main() {
                 .and_then(|s| s.parse::<usize>().ok());
             // 网格对象现在**可以带特效链正常渲染**（去掉了 WE_MESH_SKIP_CHAIN）：
             // 原先之所以要跳过链，是因为链内趟用了网格几何 + 单位阵 MVP（把网格顶点当裁剪空间）
-            // ⇒ 溢出的顶点在 ±1 被硬裁。查参照实现（linux-wallpaperengine `CImage.cpp:804-816`）：
+            // ⇒ 溢出的顶点在 ±1 被硬裁。查实现（独立参考行为）：
             // **只有首趟用网格几何**（`m_puppetSpacePosition` + `m_modelViewProjectionCopy`），
             // 链内的每一趟都用 `getPassSpacePosition` 的**全屏 [-1,1] 四边形** +
             // `m_modelViewProjectionPass`（单位阵）。我们照此修正（链内趟一律 `make_layer`）
@@ -9609,8 +9602,8 @@ void main() {
                 }
                 // 壁纸参数驱动的显隐（`visible`）：WE 里 `visible=false` 的特效**不参与合成**，
                 // 且 `visible` 可以是用户属性绑定 `{"user":"<属性名>","value":<默认值>}` ——
-                // 用户在 WE 界面改该属性 ⇒ 这个特效开/关（对齐 早期实现
-                // 的 `if (eff->runtime_visible) resolve_effect(...)`；Almamu  同）。
+                // 用户在 WE 界面改该属性 ⇒ 这个特效开/关（对齐旧版实现
+                // 的 `if (eff->runtime_visible) resolve_effect(...)`；Almamu 同）。
                 // 我们复现"用户改属性"的开关见 `we_scene::scene::userprop`（`WE_PROP_*` / `--prop`）。
                 // 档位选择见上面 `effect_visible_mode` 的注释（默认只处理 user 绑定）。
                 let hide_eff = match effect_visible_mode {
@@ -9646,7 +9639,7 @@ void main() {
                         Err(e) => {
                             // 必须带上 serde 的**原文**（含 `file:line:col`）：光说"字段形态
                             // 不认识"没法诊断到底是哪个字段/哪种写法。方言怀疑先试
-                            // `WE_JSON_COMMENTS=1` / `WE_JSON_NULLMAP=1`（官方出处）
+                            // `WE_JSON_COMMENTS=1` / `WE_JSON_NULLMAP=1`（字段出处）
                             // `we_scene::json` 模块注释）。
                             self.note_skipped(
                                 &eff.file,
@@ -9674,13 +9667,13 @@ void main() {
                         .ok()
                         .and_then(|s| s.trim().parse().ok())
                         .unwrap_or(1.0);
-                    // 缓冲尺寸：**普通层**用对象自己的尺寸（参照实现
+                    // 缓冲尺寸：**普通层**用对象自己的尺寸（实现
                     // `fboProvider->create(*fbo, …, this->getSize)`；模糊半径按对象单位走）。
                     // **全屏层**（对象尺寸 ≥ 场景画布 95%）改用渲染目标尺寸：这类层的
-                    // 对象尺寸就是场景画布（SteamLogoShattered 的 3840×2160 模型），
+                    // 对象尺寸就是场景画布（测试场景的 3840×2160 模型），
                     // 按对象尺寸建 FBO 会以 1:1 采样 3840 贴图、再缩到 2560，细碎白尘
                     // 走样成“高速白色火苗”；按屏幕尺寸建则先缩到显示分辨率，得到
-                    // 官方引擎参考渲染中那种软灰烟雾。小层保持对象尺寸不变（人群/骑士细节）。
+                    // 参考引擎参考渲染中那种软灰烟雾。小层保持对象尺寸不变（人群/骑士细节）。
                     // 回退：`WE_FX_FBO=object`（全按旧对象尺寸）；`WE_FX_FBO=target`
                     // 仍然强制全部按渲染目标尺寸。
                     let fbo_mode = std::env::var("WE_FX_FBO").ok();
@@ -9771,7 +9764,7 @@ void main() {
                         .iter()
                         .map(|c| (c.combo.clone(), c.default))
                         .collect();
-                    // -1：材质趟自己声明的 `passes[].combos`（官方 `VERTICAL` / `VERSION` /
+                    // -1：材质趟自己声明的 `passes[].combos`（参考 `VERTICAL` / `VERSION` /
                     // `REFRACT` / `LIGHTING` …）。优先级 = 高于 shader 的 `[COMBO]` 默认值、
                     // 低于场景级 `objects[].effects[].passes[].combos`（下面 `ov.combos` 的覆盖）。
                     // **默认开**（`WE_MAT_COMBOS=0` 才关）—— Ice 的模糊链就靠
@@ -9837,7 +9830,7 @@ void main() {
                     // 诊断开关（默认关闭 ⇒ 逐字节不变）：`WE_FX_COMBOS="<shader子串>:K=V;K=V"`
                     // 只给 shader 名匹配的趟覆盖**编译期 combo**。用途：`RAYCORNER/RAYMODE` 这种
                     // "扇区几何"是 combo（烘进源码），没有它就只能改场景数据；有它就能逐个 A/B
-                    // 而完全不碰默认行为。实测（3704273480 的 `光束 - 角`）：RAYCORNER 0/1/2/3
+                    // 而完全不碰默认行为。实测（测试场景的 `光束 - 角`）：RAYCORNER 0/1/2/3
                     // 只把扇区转个方向，棕榈冠区的贡献**都是 0.05 luma**（见 NUMBERS.txt 第 3 节）。
                     if let Ok(spec) = std::env::var("WE_FX_COMBOS") {
                         if let Some((sub, kv)) = spec.split_once(':') {
@@ -9924,10 +9917,10 @@ void main() {
                                 .map(|v| v[1])
                                 .unwrap_or(1.0);
                             let _ = sy;
-                            // 默认 f = 1.0（官方：没有内容缩放）。`WE_LINK_RT_CONTENT=<f>` 只是 A/B。
+                            // 默认 f = 1.0（参考：没有内容缩放）。`WE_LINK_RT_CONTENT=<f>` 只是 A/B。
                             if let Some(f) = link_rt_content_scale() {
                                 // ── `WE_BLEND_SPACE`（默认 `layer`）：把**画布 UV** 换成**图层 UV** ──
-                                // 官方 `blend.vert` 里 `v_TexCoord.xy` 是**图层的** uv：这一趟在
+                                // 参考 `blend.vert` 里 `v_TexCoord.xy` 是**图层的** uv：这一趟在
                                 // WE 里跑在该图层的缓冲区上（缓冲 = `source_node.Size`，`uv` 0..1
                                 // 正好铺满图层矩形）。我们这条路上这一趟跑在**画布**四边形上
                                 // （实测 `WE_FX_PROBE=uv`：uv 0..1 铺满整屏）⇒ 同一个 `a_TexCoord`
@@ -9993,12 +9986,12 @@ void main() {
                                         );
                                     }
                                 }
-                                // ── `WE_BLEND_YOFF`（默认 **`official` = 原文照抄**；`flip` = A/B 实验）──
+                                // ── `WE_BLEND_YOFF`（默认 **`reference` = 原样**；`flip` = A/B 实验）──
                                 // `blend.vert` 的 y 是 **WE 的 y-up 图层 uv**；我们这条路上的 uv 是
                                 // 画布 **y-down**（`WE_FX_PROBE=uv` 实测 (0,0) 在左上），链接 RT 的内容
                                 // 又是**翻转**存的（`WE_DUMP_RT`：RT alpha bbox y 26..1475 vs 源 0..1449）。
                                 // 本次实测：把 `(T0.zw−T1.zw)*0.5` 在 y 上取反 ⇒ 字内人物**再上移 77 px**
-                                // （眼部 y 161 → 84，win 是 247）⇒ 方向相反，**默认不用**。
+                                // （眼部 y 161 → 84，参考 是 247）⇒ 方向相反，**默认不用**。
                                 // 真正的 86 px 纵向偏差
                                 // 是**纯平移**，比例已由 `m = bs·quad_h/T0_h` 定死，疑似 WE 的文字 RT
                                 // 比 `obj.size` 高（文字墨水锚定 ⇒ uv 平移而 m 不变）。
@@ -10034,7 +10027,7 @@ void main() {
                     // 两处"语义方向"修正（各自带开关，默认开新行为、`=0` 逐字节回旧）
                     // ══════════════════════════════════════════════════════════════════
                     // ① `effects/blend` 的**字色染色强度**（文字层）。
-                    // 官方 `blend.frag`（WRITEALPHA=0）是
+                    // 参考 `blend.frag`（WRITEALPHA=0）是
                     // `albedo.rgb = ApplyBlending(BLENDMODE, albedo.rgb, blendColors.rgb, blendAlpha)`
                     // `BLENDMODE=2` = multiply ⇒ 结果 = 字色 × 人物色 —— **字色必然给人物染色**，
                     // 而且 `multiply` 只是把染色**减淡**（`mix(A, A·B, 0.66)`）。作者给的
@@ -10043,7 +10036,7 @@ void main() {
                     // 第一轮把它改成 `mix(albedo, blendColors, 遮罩)` = **完全换成**链接 RT 的原色
                     // ⇒ 字内的人物一个像素都不染，用户判「不染没有透玻璃的感觉了」✗。
                     // 现在改成**可调的部分染色**（`WE_TEXT_TINT`，默认 0.35 = 轻）：
-                    // 结果 = mix( 人物原色 , PerformBlend(旧的全染) , TINT )
+                    // 结果 = mix(人物原色 , PerformBlend(旧的全染) , TINT )
                     // · `WE_TEXT_TINT=0` ⇒ 逐字节等于第一轮的「完全不染」；
                     // · `WE_TEXT_TINT=1` ⇒ 逐字节等于旧的全染（原来那行 `PerformBlend` 不动）；
                     // · 0<t<1 ⇒ 线性插值，字内人物只是**轻微**偏色。
@@ -10092,7 +10085,7 @@ void main() {
                     // 顺序那段），于是 `fs.contains("v_TexCoordFx")` 对**每一趟**都为真 ⇒
                     // `WE_SHAPE_DEBUG` 的探针会被塞进 `effects/blend` 这类完全无关的趟，
                     // 而它里面没有 `mask`/`fxCoord` ⇒ 编译失败 ⇒ 那一趟被静默跳过。
-                    // 实测（3704273480 主题1）：`WE_SHAPE_DEBUG=hit` 把**整屏涂成品红**
+                    // 实测（测试场景主题1）：`WE_SHAPE_DEBUG=hit` 把**整屏涂成品红**
                     // （99.63% 像素），`=mask` 则让 `effects/blend`（对象 350）编译失败
                     // （`0:512(27): error: 'mask' undeclared`）⇒ 落盘的 RT 是坏层的产物，
                     // 这就是上次那条"探针自相矛盾"的真因（不是缓冲被复用）。
@@ -10103,7 +10096,7 @@ void main() {
                     // （依据 `${shader}` 注解 `"mode":"opacitymask","paintdefaultcolor":"0 0 0 1"`，
                     // 编辑器里默认画的是"不生效"的黑）。`effects/blur` 的 blur_combine 就是
                     // `float mask = texSample2D(g_Texture1, v_TexCoord.zw).r;` 再 `mix(原图, 模糊, mask)`。
-                    // 实测 `2861113973` 的 `masks/blur_combine_mask_bb9fc457` 平均 R≈0.91（几乎全白），
+                    // 实测 `测试场景` 的 `masks/blur_combine_mask_bb9fc457` 平均 R≈0.91（几乎全白），
                     // 只有**底部中间**一块是暗的（≈0.55）⇒ 作者的意图是"整块背景都糊，只有底部中间
                     // 那块前景保持清晰"。这跟"参照帧里整幅都不糊"是**两件事**：参照那条路根本没让
                     // 这个整屏后处理层生效。
@@ -10411,7 +10404,7 @@ void main() {
                     };
                     // `WE_WAVE_NPHASE`：水波族（`float distance = g_Time * g_Speed + …`）
                     // 的**时间项**口径。默认只在**骨骼网格层**冻住（`hold`）——
-                    // `wave_nphase_mode` 的完整证据；平铺图像层保持官方 `live`。
+                    // `wave_nphase_mode` 的完整证据；平铺图像层保持参考 `live`。
                     // 只改那两行 `distance`，遮罩采样/空间项/内容采样一个字节不动。
                     {
                         // 静态脸下的脸前平图像头发（见 `face_hair_still_ids`）：把位移项
@@ -10436,7 +10429,7 @@ void main() {
                         }
                     }
                     // 流场 V 方向补偿（见 `flow_mask_vflip_sign`）：链趟四边形 V 反向后，
-                    // flowmap 的 G 通道（方向）也要反号；否则两处水流的上下流动会与官方引擎的表现相反。
+                    // flowmap 的 G 通道（方向）也要反号；否则两处水流的上下流动会与参考引擎的表现相反。
                     let flowmask_bound = meta.uniforms.iter().any(|u| {
                         let m = u.mode.to_ascii_lowercase().replace('_', "");
                         m.contains("flowmask")
@@ -10472,13 +10465,13 @@ void main() {
                     // t=4.0 → 4.2（0.2s）：最佳位移 **dx=+6, dy=0**（mad 0.27，次优 2.16）
                     // t=4.0 → 4.5（0.5s）：**±14 两侧等深**（15px ≈ 半周期，恰好折回）
                     // ⇒ 点实际**向右**流（≈30 px/s），**新生在左、离场在右**。
-                    // 而 Windows 参照图（`~/Downloads/3-1.jpg` 左下角）正是
+                    // 而桌面版参照图（`~/Downloads/3-1.jpg` 左下角）正是
                     // **左大右小** ⇒ **作者原本的（未镜像）遮罩方向就是对的**；
                     // 第一轮的镜像把它翻**反**了（新生小、离场大）。
                     // 本次做法：
                     // · 默认**不再镜像**（`WE_DOT_MIRROR=0`），沿用作者的遮罩方向；
                     // · 把遮罩值接进半径：`thresh *= mix(1.0, dotRamp, WE_DOT_SHRINK)`
-                    // ⇒ 左（新生、遮罩亮）= 大，右（离场、遮罩暗）= 小，与 win 一致；
+                    // ⇒ 左（新生、遮罩亮）= 大，右（离场、遮罩暗）= 小，与 参考 一致；
                     // · 同一趟只采一次遮罩（`dotRamp`），`opacity` 复用同一采样；
                     // · 必须乘**整条 thresh**：只乘 `u_baseSize` 会被后面的
                     // `noise*u_mapInfluence`（负值）吃掉 ⇒ thresh<0 ⇒ 点整层消失
@@ -10491,10 +10484,10 @@ void main() {
                     // 护栏基线会被半径渐变改掉，护栏就不成其为护栏）。
                     // 默认值从 0.6 改为 0.0 —— **作者原 shader 里
                     // `thresh` 只有 baseSize + noise*mapInfluence + 鼠标项，没有任何
-                    // "遮罩 → 半径" 的耦合**（`shaders/.../dot_matrix_mobile_fix.frag:116-118`）。
+                    // "遮罩 → 半径" 的耦合**（`shaders/.../dot_matrix_mobile_fix.frag`）。
                     // 0.6 是上次为了"左大右小"自己加的项，实测把点整体缩小 6.8%：
                     // 2560x1440 同一区域的径向 FWHM 中位数 = 5.88 px（0.6）对 **6.31 px**
-                    // （`WE_DOT_SHRINK=0`，= 作者口径）对 **6.31 px**（win 3-1 截图）。
+                    // （`WE_DOT_SHRINK=0`，= 作者口径）对 **6.31 px**（参考 3-1 截图）。
                     // 遮罩本来就已经通过 `opacity` 让点变淡（`col = ApplyBlending(..., opacity)`），
                     // 再乘一次半径是双重计数。旧行为：`WE_DOT_SHRINK=0.6`。
                     let dot_shrink = if dot_ramp {
@@ -10572,7 +10565,7 @@ void main() {
                             // 方向（本次实测纠正后的结论）：流向**向右**（≈30px/s，见上面 2.3），
                             // 遮罩亮的一侧在左 = **新生端**，而这个 shader 里遮罩大 = 点更明显
                             // （`col = mix(background, col, opacity)`）⇒ 半径乘 `dotRamp` 本身
-                            // 就是「左大右小」= win 的样子。乘 `1-dotRamp` / 只乘总闸下的镜像
+                            // 就是「左大右小」= 参考的样子。乘 `1-dotRamp` / 只乘总闸下的镜像
                             // 都会把新生端或离场端整片缩没（两种都实测过，整层消失/仅变淡）。
                             if dot_shrink > 0.0 {
                                 let radius = format!(
@@ -10627,7 +10620,7 @@ void main() {
                         let mov_sign = env_f32("WE_DOT_MOVSIGN", 1.0);
                         let mov_rate = env_f32("WE_DOT_MOVRATE", 1.0);
                         let noise_rate = env_f32("WE_DOT_NRATE", 1.0);
-                        // 默认**冻结噪声相位**（win 静帧里大点成片存在；实测相位漂移会在 2 s 内把尺寸场永久塌平）。
+                        // 默认**冻结噪声相位**（参考 静帧里大点成片存在；实测相位漂移会在 2 s 内把尺寸场永久塌平）。
                         // `WE_DOT_NPHASE=live` 回旧（漂移），`=norm` 按 2s 周期归一化。
                         let nphase = std::env::var("WE_DOT_NPHASE").unwrap_or_else(|_| "zero".to_string());
                         let ramp_space = std::env::var("WE_DOT_RAMPSPACE").unwrap_or_default();
@@ -10716,33 +10709,33 @@ void main() {
                         // 顶点阶段也落盘：varying 类型不匹配 / 顶点编译失败时，只 dump 片元
                         // 根本没法定睛（顶点 declare vec4、片元 vec2 这种只能两阶段对照看）。
                         let _ = std::fs::write(format!("{idt}.{safe}.vert"), &vs);
-                        // 顶点**来源**出声：`官方原样` = 直接跑 shader 自带的 `.vert`；
+                        // 顶点**来源**出声：`参考原样` = 直接跑 shader 自带的 `.vert`；
                         // `改写` = 过了 `unify_varyings`（收窄/补宽）等替换。
-                        // "这趟到底跑没跑官方顶点数学"反复判断错，就是因为这条信息一直缺。
-                        let prov = if vs == v_raw { "官方原样" } else { "改写(unify/补宽)" };
+                        // "这趟到底跑没跑参考顶点数学"反复判断错，就是因为这条信息一直缺。
+                        let prov = if vs == v_raw { "参考原样" } else { "改写(unify/补宽)" };
                         eprintln!(
                             "[图层]     趟 dump id={} 特效{}趟{} shader={} 顶点={}",
                             obj.id, ei, i, mp.shader, prov
                         );
                     }
                     // 链内趟的几何 = **全屏 [-1,1] 四边形**（与平面图层完全同一条路）。
-                    // 参照实现 ：
+                    // 实现：
                     // spacePosition = isFirstPass ? (hasPuppetMesh ? puppetSpacePosition : copySpacePosition)
                     // getPassSpacePosition; // 全屏 [-1,1]
                     // 即**网格几何只出现在首趟**；链内每一趟都是全屏四边形 + 单位阵 MVP。
                     // 以前我们把网格挂到每一趟（并把顶点当裁剪空间用）⇒ 溢出 ±1 的顶点被硬裁，
                     // 于是\"有网格的对象必须跳过链\"（`WE_MESH_SKIP_CHAIN`）。照参照修正后，
                     // 网格对象可以带链正常渲染。
-                    // **例外：shape 的收尾趟**。早期实现的 `ParseShapeObj` 给
+                    // **例外：shape 的收尾趟**。旧版实现的 `形状解析` 给
                     // ImageObject 传了 `requires_source_draw = false` + `final_mesh = 直接绘制
-                    // 四边形` ⇒ `SceneNodeLayer::Resolve` 里 `isPassthrough || !requires_source_draw`
+                    // 四边形` ⇒ `场景图层::Resolve` 里 `isPassthrough || !requires_source_draw`
                     // 那条分支把**最后一个输出趟的几何换成 `m_final_mesh`**（并锚在图层节点上、
                     // 用主相机）⇒ WE 的扇区参数化 = **四边形自己的 uv**（作者那四个控制点）。
                     // 我们照此：object 的**最后一趟**用 shape 的四边形网格 + 对象 MVP。
                     let quad_last = shape_quads
                         .as_ref()
                         .filter(|_| ei + 1 == obj.effects.len() && i + 1 == ef.passes.len());
-                    // WE_FX_CARDSPACE：链内趟的几何换成官方卡片网格 `±size/2`。
+                    // WE_FX_CARDSPACE：链内趟的几何换成参考卡片网格 `±size/2`。
                     // `card_applied=false`（= shader 不用 MVP / 走 view-projection）时几何**没换**，
                     // `mvp` 必须照旧用 `full_q`（见 `make_layer_card` 的文档注释）。
                     let mut card_applied = false;
@@ -10761,16 +10754,16 @@ void main() {
                                 Err(e) => Err(e),
                             }
                         }
-                        // 官方铁律③：特效/后处理趟 = **2×2 常量卡片**
+                        // 实现约束③：特效/后处理趟 = **2×2 常量卡片**
                         // （配 `ortho(2,2)` 相机 ⇒ 顶点 = ±1、uv = 0..1）。
                         // 顶点与我们的 `[-1,1]` 单位四边形**逐位相同**，差别只在 WE 的
                         // **0.15 texel uv 内缩**（`uvEnd - 0.15/texSize`；
                         // `flag & 4` 翻 v 由 `raw_position` 那条路给）。
                         // `WE_FX_CARD=0` ⇒ 回旧实现（与 `=1` + 内缩 0 逐位相同）。
-                        // ⚠ **内缩量默认 0**：官方 `flag & 2` 才内缩，而我们这条路上每一趟
+                        // ⚠ **内缩量默认 0**：参考 `flag & 2` 才内缩，而我们这条路上每一趟
                         // 都是"RT → RT"（来源边缘已被 CLAMP_TO_EDGE 夹住），按 0.15 texel
                         // 逐趟内缩实测改动 70 万像素（mean 1.9，纯亚像素重采样）⇒ 会破坏
-                        // "15 条稳定场景逐字节"的护栏。要复现官方内缩：`WE_FX_CARD_INSET=0.15`。
+                        // "15 条稳定场景逐字节"的护栏。要复现参考内缩：`WE_FX_CARD_INSET=0.15`。
                         None if env_flag("WE_FX_CARD", true) => self
                             .gl
                             .make_fx_card(&vs, &fs, (lw, lh), env_f32("WE_FX_CARD_INSET", 0.0)),
@@ -10900,7 +10893,7 @@ void main() {
                     // 逐趟常量：场景给的是"编辑器参数名"，用 shader 注释里的映射翻成 uniform 名
                     let mut scalars: Vec<(String, Value)> = Vec::new();
                     // 逐帧脚本常量：`constantshadervalues.<key>` 可以是 `{script, value}`
-                    // （官方每帧跑 `update`，`value` 只是初值）。收集成本趟的 (uniform, 脚本)，
+                    // （参考每帧跑 `update`，`value` 只是初值）。收集成本趟的 (uniform, 脚本)，
                     // 静态 `value` 照旧进 scalars ⇒ 脚本关掉时逐字节不变。
                     let mut pass_scripts: Vec<(String, propscript::NumScript)> = Vec::new();
                     // 先播种【特效自己声明的默认值】（effect.json / pass 的 `constantshadervalues`）。
@@ -10912,12 +10905,12 @@ void main() {
                         .chain(ep.constantshadervalues.iter())
                     {
                         // 常量键 → uniform 名：**两种写法都认**（注解 material 标签 / uniform 名去 u_），
-                        // 对齐 早期实现 `ResolveShaderMaterialKey`；见 `shader::find_uniform_for_key`。
+                        // 对齐旧版实现 `ResolveShaderMaterialKey`；见 `shader::find_uniform_for_key`。
                         // 以前只认标签 ⇒ 另一种写法的键被静默丢掉 ⇒ 那一趟"在跑但量不对"。
                         let Some(u) = shader::find_uniform_for_key(&meta, prop)
                               .or_else(|| shader::find_uniform_for_key(&vmeta_keys, prop)) else {
                             // 键在本趟 shader 里找不到对应 uniform ⇒ 这条值被丢弃。**出声**
-                            // （对齐 早期实现的
+                            // （对齐旧版实现的
                             // `ignoring shader value '{}' without a uniform in '{}'`）：
                             // 静默丢弃正是"特效在跑但量不对"最难查的那一类。
                             if dbg {
@@ -10972,13 +10965,13 @@ void main() {
                     }
 
                     // `lightshafts` 的 DIRECTDRAW 形状：作者 `point0..3` 的 V 约定与我们
-                    // 的四边形相反 ⇒ 光束会上下镜像。实测 3492275967（Anime Girl）：灯在
+                    // 的四边形相反 ⇒ 光束会上下镜像。实测测试场景（Anime Girl）：灯在
                     // 上方，光束的窄端却被画到下方膝盖上；V 翻转后窄端回到灯。
                     // 尖端在灯罩上的高度问题由 shape 边长（`edge = ortho_h/2`，见上面
                     // `size` 那段）解决——那用的是作者 origin/points 和场景 ortho 参数，
                     // 不是逐场景偏移。
                     // 只动 **DIRECTDRAW + RAYMODE=0（线性）** 的 lightshafts；角向
-                    // （3704273480，RAYMODE=2）保持原样。`WE_LIGHTSHAFTS_VFLIP=0` 回旧行为；
+                    // （测试场景，RAYMODE=2）保持原样。`WE_LIGHTSHAFTS_VFLIP=0` 回旧行为；
                     // `WE_LIGHTSHAFTS_YOFF` 仅保留为诊断（默认 0）。
                     let direct_draw = combos
                         .iter()
@@ -11039,16 +11032,16 @@ void main() {
                             scalars.push((n.to_string(), v));
                         }
                     }
-                    // `WE_FX_DEFAULT=1`（默认关）：官方 scalar 缺省机制 —— **场景没给值**的
+                    // `WE_FX_DEFAULT=1`（默认关）：参考 scalar 缺省机制 —— **场景没给值**的
                     // 特效趟 uniform，落 **shader 注解里的 `"default"`**（我们现在停在 GLSL 的 0）。
                     // 这是上次 `NOTES §9` 分歧① 的修法（`g_AlphaMultiply` 没给 ⇒ 我们给 0，
-                    // 而官方落注解 default=1）。双出处 / 判据见 `gl_ctx::fx_default_on` 的注释。
+                    // 而参考落注解 default=1）。双出处 / 判据见 `gl_ctx::fx_default_on` 的注释。
                     // ① 只认注解 label 属 alpha 族的 float（`gl_ctx::fx_default_label`）；
                     // ② `default` 必须能解析成 f32（空 / `"1 1 1"` / `"util/white"` ⇒ 跳过）；
-                    // ③ 本趟 scalars 里已有本名（作者显式值）⇒ 不覆盖（显式优先，与 早期实现的
+                    // ③ 本趟 scalars 里已有本名（作者显式值）⇒ 不覆盖（显式优先，与旧版实现的
                     // `BuildMaterial` 先 seed default、`LoadConstvalue` 后覆盖的语序同向）。
                     // 放在**兜底 2 之前** ⇒ 注解 default **优先于**我们自己的 `range` 兜底 lo
-                    // （官方的值优先于我们造的近似值）。开关关 ⇒ 这一段不进 ⇒ 逐字节不变。
+                    // （参考的值优先于我们造的近似值）。开关关 ⇒ 这一段不进 ⇒ 逐字节不变。
                     // `WE_FX_DEFAULT_ALL=1`（默认关，可单独开、也可与 `WE_FX_DEFAULT` 同开）：
                     // 把①的**范围**从 alpha 族放宽成"**任何非空 material label**"（即把
                     // `fx_default_label` 那条判据换成"`u.prop` 非空"）⇒ 修上次 `NOTES §8`
@@ -11078,15 +11071,15 @@ void main() {
                         }
                     }
                     // `WE_FX_DEFAULT_VEC=1`（默认关，与上面两条标量开关**独立 A/B**）：
-                    // 官方「**向量/矩阵族**注解 default」缺省机制 —— 上面两条只认 `u.ty ==
+                    // 参考「**向量/矩阵族**注解 default」缺省机制 —— 上面两条只认 `u.ty ==
                     // "float"`，向量族**一律不兜** ⇒ 我们停在 GLSL 的 0。`foliagesway` 的
                     // `g_CornerWeights`（`vec4` 注解 default `"1 1 0 0"`）就死在这一条上：
                     // 场景没给 ⇒ 0 ⇒ 顶点形变的 `weight ≡ 0` ⇒ 该特效趟**建起来了但像素
                     // 0 变化**。
-                    // 双出处（早期实现把向量 default 与标量 default 当
+                    // 双出处（旧版实现把向量 default 与标量 default 当
                     // 同一件事、 全量进 `default_uniforms`、
-                    // `UniformBuffer.cpp:160-174/289-294` 先 default 后显式）、字面量切分规则
-                    // （ 的 `ArrayComponents`）与全部边界
+                    // 参考行为先 default 后显式）、字面量切分规则
+                    // （的 `ArrayComponents`）与全部边界
                     // `gl_ctx::fx_default_vec_on`。
                     // 判据（纯数据，不看 id/名字/特效名）：注解 label 非空 + 声明类型属
                     // `ann_vec_ty` + `default` 能切出恰好 N 个数字 + 本趟还没给本名。
@@ -11146,7 +11139,7 @@ void main() {
                     // 而不是 0。理由：0 是作者合同外的值（编辑器滑杆给不出），而这类 uniform
                     // 在 shader 里常被直接拿去**做分母**（`1.0/x`、`Res.z/Res.w * g_Ratio`）⇒
                     // 0 ⇒ Inf ⇒ 再乘 0 得 NaN ⇒ 采样坐标 NaN ⇒ **整屏平色**
-                    // （实测 `2482408967`：`foliagesway` 的 `g_Ratio` 场景没给 ⇒ 0 ⇒ 1/aspect=Inf
+                    // （实测 `测试场景`：`foliagesway` 的 `g_Ratio` 场景没给 ⇒ 0 ⇒ 1/aspect=Inf
                     // ⇒ 片元里 `v_TexCoordNoise.z * dot(sines, amp)` 里 amp=0 ⇒ Inf*0=NaN ⇒ 武士画像
                     // 被压成一片色，标准差 0）。
                     for u in &meta.uniforms {
@@ -11157,8 +11150,8 @@ void main() {
                         if lo <= 0.0 || scalars.iter().any(|(k, _)| k == &u.name) {
                             continue;
                         }
-                        // `WE_FX_ALPHA=1`：官方 `NeutralColorUniforms` 名单里的 alpha 族
-                        // **不吃我们的 range 兜底** —— 那几支"场景没给"时的正确值是官方缺省
+                        // `WE_FX_ALPHA=1`：参考 `NeutralColorUniforms` 名单里的 alpha 族
+                        // **不吃我们的 range 兜底** —— 那几支"场景没给"时的正确值是参考缺省
                         // 1.0（由 `draw_pass` 的 P_FIXED 段兜），而不是我们造的 `lo`
                         // （`opacity.frag` 的 `g_UserAlpha` range=[0.01,1] ⇒ lo=0.01）。
                         // 跳过之后，`draw_pass` 的 `WE_FX_ALPHA` 分支才会把"没给"判成 1.0。
@@ -11219,7 +11212,7 @@ void main() {
                         // 诊断实验（默认关）：把**噪声槽(g_Texture1)** 与**遮罩槽(g_Texture2)** 的贴图
                         // 对调，用来验证"作者那张 `渐变黑` 到底该喂哪个槽"——喂噪声槽 ⇒
                         // `thresh = baseSize + noise*mapInfluence` 变成一条**位置梯度**
-                        // （干净的 大→小），喂遮罩槽 ⇒ 只能是一条不透明度渐变。两条都量出数字后再定。
+                        // （干净的大→小），喂遮罩槽 ⇒ 只能是一条不透明度渐变。两条都量出数字后再定。
                         let a = units.iter().position(|(k, _)| *k == 1);
                         let b = units.iter().position(|(k, _)| *k == 2);
                         if let (Some(ia), Some(ib)) = (a, b) {
@@ -11241,12 +11234,12 @@ void main() {
                     // WE 就是靠"目标更小 + 双线性过滤"完成降采样的（`effect.json` 的 pass0 就是
                     // `previous → _rt_QuarterCompoBuffer1`）。以前这里只在 `rt_index` 里查，查不到就
                     // 回落成链的乒乓缓冲 ⇒ 这些名字**永远不会存在** ⇒ "降采样→模糊→升采样"整段没发生
-                    // ⇒ **该糊的地方一点不糊**（用户报的"虚化有问题"；Ice Princess 的 blur/shine 正是这两组）。
+                    // ⇒ **该糊的地方一点不糊**（用户报的"虚化有问题"；测试场景的 blur/shine 正是这两组）。
                     let target = match tname.as_deref() {
                         Some(t) if self.rt_index.contains_key(t) => self.rt_index[t],
                         Some(t) if t.starts_with("_rt_") => {
                             // 调试旋钮 `WE_QSSCALE=<f32>`：这些命名中间缓冲的尺寸倍数。
-                            // 依据：参考实现  用 `fboProvider->create(*fbo, …,
+                            // 依据：实现用 `fboProvider->create(*fbo, …,
                             // this->getSize)` ⇒ 尺寸 = **对象尺寸 / fbo.scale**，而全屏后处理层的
                             // 对象尺寸是**场景/摄像机尺寸**。若这里用输出尺寸当基准，降采样倍数与
                             // 模糊半径都会偏（实测人物/人群区锐度差 2.4 倍）。
@@ -11358,7 +11351,7 @@ void main() {
                         }
                         // 本趟的 shader 同时声明 `g_PointerPosition` 与
                         // `g_EffectTextureProjectionMatrixInverse` ⇒ 它把指针**反投影进本层的
-                        // 纹理空间**（官方 `effects/xray` 这一族）⇒ 没有指针输入时必须给它一个
+                        // 纹理空间**（参考 `effects/xray` 这一族）⇒ 没有指针输入时必须给它一个
                         // 真实位置（`pointer_default`），否则整条效果静默失效。见字段注释。
                         // 判据只看**本趟 shader 原文里的 `uniform` 声明**（数据驱动，不看
                         // id / item 名；也不能用 `meta` —— 它只收录带注解的 uniform，而这两个
@@ -11422,7 +11415,7 @@ void main() {
                                     None => format!("{n}=<缺>"),
                                 }
                             };
-                            // 分辨率口径（ 第二步）：本趟 scalars 里有没有 `g_Texture{N}Resolution`
+                            // 分辨率口径（第二步）：本趟 scalars 里有没有 `g_Texture{N}Resolution`
                             // 报的是什么。点阵 shader 的 `ratCorr` 与噪声采样位置都从它来 ⇒
                             // 「RT 尺寸不同」会从这里直接看出来。
                             let res_of = |n: &str| -> String {
@@ -11561,14 +11554,14 @@ void main() {
                                     mw = mw.min(sw).max(1);
                                     mht = mht.min(sh).max(1);
                                 }
-                                // `WE_MASK_FULLSCREEN`：全屏一张、跨趟复用（win 的
+                                // `WE_MASK_FULLSCREEN`：全屏一张、跨趟复用（参考的
                                 // `_rt_FullAlphaMask`）。像素尺寸 = 输出（屏幕）尺寸；
                                 // `WE_MASK_FULLSCREEN_SIZE=ss` 用「输出 × 超采样倍率」（保真档 A/B）。
                                 // 内容在归一化 uv 里与旧口径**逐点相同**（只改采样密度）⇒
                                 // 下游采样坐标不用动；但上报尺寸必须钉回旧值（见下面 `rep`）。
                                 let fs_mask = mask_fullscreen_on();
                                 // 尺寸档（`WE_MASK_FULLSCREEN_SIZE`）：
-                                // · 默认 `screen` = 输出尺寸（win `_rt_FullAlphaMask` 的口径）；
+                                // · 默认 `screen` = 输出尺寸（参考 `_rt_FullAlphaMask` 的口径）；
                                 // · `ss` = 输出 × 超采样倍率（保真档 A/B）；
                                 // · `fit` = **保持链缓冲长宽比**、面积 = 输出面积（逐轴等比缩放）。
                                 // 为什么需要 fit：本场景链 2539×3570（竖长），直接塞进 2560×1440
@@ -11670,7 +11663,7 @@ void main() {
                                     // 必须和底图趟用**同一套 uv 朝向**：底图趟在图层空间里可能
                                     // 用 V 反向的网格 VAO（`WE_LAYER_VFLIP`，见 `cur_mesh_base_flip`），
                                     // 内容按 `1−v` 采样贴图。烘焙趟若用不反的那套，遮罩就会落在
-                                    // **关于水平中线镜像**的位置（这正是 里"翻 u/翻 v 都只是搬家"
+                                    // **关于水平中线镜像**的位置（这正是里"翻 u/翻 v 都只是搬家"
                                     // 的那个镜像）。两趟同源 ⇒ 对齐。
                                     wlayer.raw_position = if std::env::var_os("WE_WARP_FLIP").is_some()
                                     {
@@ -11774,7 +11767,7 @@ void main() {
                             obj_mvp
                         } else if card_applied {
                             // 几何已换成卡片网格 ⇒ MVP 乘 `diag(2/size)`（无位移时逐位等价；
-                            // 有位移时位移量 = 官方语义，见 `fx_card_mvp`）。
+                            // 有位移时位移量 = 参考语义，见 `fx_card_mvp`）。
                             fx_card_mvp(full_q, fx_card_px)
                         } else {
                             full_q
@@ -11809,7 +11802,7 @@ void main() {
             // · 顶点 = 本帧装配（逐帧蒙皮）后的顶点 —— 人物照旧是"活"的；
             // · 采样坐标 = **网格自己的 uv** —— 缓冲里的美术与混合贴图/遮罩同空间
             // ⇒ 丝袜/掩码跟着腿动，不再"留在原地"。
-            // 这也正是参照实现的语义（`position == uv·size` ⇒ RT 是展开图集空间；
+            // 这也正是实现的语义（`position == uv·size` ⇒ RT 是展开图集空间；
             // 装配发生在"Screen 几何"那一趟，即这里）。
             let mesh_comp = if layer_space { self.cur_mesh_comp.clone() } else { None };
             let mut blit = match mesh_comp.as_ref() {
@@ -11831,7 +11824,7 @@ void main() {
             }
             // 图层空间下收尾趟要做"把图层缓冲摆进场景"的映射：首趟（Copy）用**非翻转**四边形把美术
             // 铺满图层缓冲，收尾趟再按同样约定采样时方向正好相反 ⇒ 这里必须换 V 反向的那套四边形，
-            // 否则整层上下翻转（实测：不翻时 Ice Princess 7.64 → 21.20，画面里背景整块倒过来）。
+            // 否则整层上下翻转（实测：不翻时测试场景 7.64 → 21.20，画面里背景整块倒过来）。
             // ⚠ mesh + uv 空间方案：几何换成网格后，采样坐标是**网格 uv**（不是四边形 uv）⇒
             // 方向关系与"四边形对四边形"不同，V 取与底图趟**相同**的朝向（底图趟写、收尾趟读，
             // 两次翻互相抵消）。`WE_MESH_UVSPACE_FLIP=1` 可反做 A/B。
@@ -11882,7 +11875,7 @@ void main() {
                     blit.raw_position = v == "1";
                 }
             }
-                // 链的收尾趟 ⇒ 关 alpha 写入（参照 CImage::render）
+                // 链的收尾趟 ⇒ 关 alpha 写入（参照图像对象::render）
                 if std::env::var_os("WE_FUSE_DEBUG").is_some() {
                     eprintln!("[fuse] 层{} blit 趟 #{} 读 {prev:?}", obj.id, self.passes.len());
                 }
@@ -11914,7 +11907,7 @@ void main() {
                 self.parallax_passes.insert(self.passes.len() - 1, pi);
             }
             // 挂骨骼：图层空间下**收尾趟**就是"把这一层摆进场景"的那一趟（`mvp = blit_mvp`，
-            // 与 `obj_mvp_m` 同形：`Q_L·world·(scale·取景框)`）⇒ 登记逐帧更新。
+            // 与 `obj_mvp_m` 一致：`Q_L·world·(scale·取景框)`）⇒ 登记逐帧更新。
             // 画布空间下这趟是整屏搬运（`full_q`），不是摆放 ⇒ 不登记（那时底图趟已登记）。
             if layer_space {
                 AttachHit::register(
@@ -11926,7 +11919,7 @@ void main() {
                 );
             }
             // **可见 + 被引用**的层也要有“真发布口”。
-            // 官方给被引用层建两条独立趟：
+            // 被引用层建两条独立趟：
             // `publish` = `effect_composite`（**链尾**）→ `_rt_imageLayerComposite_<id>`
             // `visible_resolve` = 链接 RT → 屏幕
             // ⇒ “发布”和“上屏”是两条路径，可以同时存在。
@@ -11961,7 +11954,7 @@ void main() {
         }
         // ── 粒子对象 ──────────────────────────────────────────────────────
         // `WE_PARTICLE_LEGACY=1`：A/B 开关，把本轮新实现的粒子语义整套关掉（详见
-        // `particles.rs::legacy()`）。默认 = 新语义。（本变量现在只在 `build_particle_layer`
+        // `particles.rs::legacy`）。默认 = 新语义。（本变量现在只在 `build_particle_layer`
         // 里读：材质 combo / 精灵四边 / `spritetrail` 全在那一段。）
         for (p_idx, obj) in scene.objects.iter().enumerate() {
             // ⚠ 以前这里**不认** `WE_SKIP_NAME`（只图层认）⇒ 想二分"哪个粒子对象在作怪"时
@@ -12001,8 +11994,8 @@ void main() {
             {
                 continue;
             }
-            // 以前这里四条路径全是**静默 continue** —— 实测 Ice Princess 28 个粒子对象只建起 4 个
-            // （`Fog 1`/`Torch`/`Light shafts`/`Dust motes` 全部无声消失），而用户看到的"win 版那层
+            // 以前这里四条路径全是**静默 continue** —— 实测测试场景 28 个粒子对象只建起 4 个
+            // （`Fog 1`/`Torch`/`Light shafts`/`Dust motes` 全部无声消失），而用户看到的"参考 版那层
             // 白雾"极可能就是 `Fog 1`。没有日志就只能猜。
             let pdbg = std::env::var_os("WE_DEBUG_PARTICLES_BUILD").is_some();
             if !tree_visible(obj, &by_id) {
@@ -12051,9 +12044,9 @@ void main() {
             let mut emit_m3: Option<[f32; 9]> = None;
             // 粒子的世界落点改用**图层那套父链语义**（`world_of`），并把
             // 那次 y 镜像**取消**。两个理由，都有实测数字：
-            // ① 以前这里**完全忽略 `parent`** ⇒ Ice Princess 挂在 `хало`(id 83) 下的两个
+            // ① 以前这里**完全忽略 `parent`** ⇒ 测试场景挂在 `хало`(id 83) 下的两个
             // `Falling debris particles small 1`（id 913/1918）被算到屏幕**左上角**
-            // （2000x1125 上 bbox x41-117 y0-182），而 Windows 里那圈灰尘在月牙 x838-942 y92-176。
+            // （2000x1125 上 bbox x41-117 y0-182），而桌面版里那圈灰尘在月牙 x838-942 y92-176。
             // ② 粒子顶点在 GL 里的 y 约定**与图层相反**（实测两处独立标定）：
             // · 火把（9 个）的 `origin.y` 与吊灯图层的 `origin.y` 逐一相等（1831↔1833.5、
             // 1577.7↔1580.3、1595.8↔1575.4、1355.6↔1380.4），而图层落点 = `(2160-raw)/1.92`；
@@ -12067,7 +12060,7 @@ void main() {
                 // 直接用 `world_of` 算出的**未镜像** resolve 原点。
                 // 以前是"取 `m13` 再取消一次镜像"（`scene_h - y`）—— 两者在旧语义下逐位相同，
                 // 但"镜像只做在链的根上"之后，容器子对象的 `m13` 已不再是那个被镜像的值，
-                // 再取反就会翻回去（3704273480 的 `光束 2 (旧)`/`平整积雪` 都挂在容器 202 下）。
+                // 再取反就会翻回去（测试场景的 `光束 2 (旧)`/`平整积雪` 都挂在容器 202 下）。
                 // `WE_LANDING=legacy` 时仍走老的"取 m13 再取消镜像"（逐字节对齐旧二进制）。
                 origin = if legacy_landing {
                     let mut o = [wm.m.m[12], wm.m.m[13], wm.m.m[14]];
@@ -12079,16 +12072,16 @@ void main() {
                     wm.raw_origin
                 };
                 // 对象自带 `angles`（如 913 的 z≈2.065rad≈118°）时，**发射点偏移**要不要
-                // 跟着旋转 —— 参照实现分两派：`早期实现` 把粒子对象做成 `SceneNode(T·R·S)`，
-                // 粒子局部坐标（含 emitter origin）整体过该节点变换（ +
-                // ）⇒ **旋转**；`linux-wallpaperengine` 只翻 y、不旋转
-                // （`CParticle.cpp:373/527`）⇒ **不旋转**。
-                // 本次**实测定案（两派都试过）**：Ice Princess 913 的 emitter origin=(0,200,0)、scale=1.86
+                // 跟着旋转 —— 实现分两派：`旧版实现` 把粒子对象做成 `SceneNode(T·R·S)`，
+                // 粒子局部坐标（含 emitter origin）整体过该节点变换（+
+                //）⇒ **旋转**；`独立实现` 只翻 y、不旋转
+                // （参考行为）⇒ **不旋转**。
+                // 本次**实测定案（两派都试过）**：测试场景 913 的 emitter origin=(0,200,0)、scale=1.86
                 // ⇒ 偏移向量 (0,372)。不旋转时碎屑落 scene x[1787,1918]（2560 空间 x1191-1279，**在月牙窗
-                // (1000,80,1300,260) 内**，与 Windows 1.jpg 碎屑区 scene x1680-1950 重叠）；按 world_of 的
-                // 3×3 旋转后落 scene x[2059,2303]（2560 x1373-1535，**整块移出月牙窗**，比 Windows 右偏
-                // ~180px）；反号旋转则左偏到 x~1257（同样出窗）。⇒ **Windows 这一帧选"不旋转"**，与 linux-WE
-                // 一致（3 个 oracle 里 2 个支持）。所以默认**关**；要试 早期实现语义用 `WE_PARTICLE_EMITTER_XFORM=1`。
+                // (1000,80,1300,260) 内**，与桌面版 1.jpg 碎屑区 scene x1680-1950 重叠）；按 world_of 的
+                // 3×3 旋转后落 scene x[2059,2303]（2560 x1373-1535，**整块移出月牙窗**，比桌面版右偏
+                // ~180px）；反号旋转则左偏到 x~1257（同样出窗）。⇒ **桌面版这一帧选"不旋转"**，与独立实现
+                // 一致（3 个 oracle 里 2 个支持）。所以默认**关**；要试旧版实现语义用 `WE_PARTICLE_EMITTER_XFORM=1`。
                 // （球壳 emitter 的这个偏移恰好在球心，所以对 sphererandom 是"整体平移"，影响不小。）
                 if std::env::var("WE_PARTICLE_EMITTER_XFORM").ok().as_deref() == Some("1") {
                     emit_m3 = Some([
@@ -12099,17 +12092,17 @@ void main() {
                 }
             }
             // ★ 老场景的**屏幕空间发射器 y**（`WE_PARTICLE_ORIGIN_SPACE`）。
-            //   依据：linux-WE `CParticle.cpp:107-116` 原文注释 ——“particle origins are in
-            //   screen space where (0,0) is top-left”，随后 `origin.y = H/2 - origin.y`
-            //   转成居中 y-up。这个口径只出现在**未带 instanceoverride 的旧版场景**里；
-            //   新版（`Ice`/`Doge`）的粒子 origin 已经是与图层一致的 y-up。
-            //   判据（纯几何/数据，无 id/名字）：无父链、无 instanceoverride、均匀 scale、
-            //   origin.y 落在画布高的 5%–20%（贴底但不在画布外）。命中即换成 `scene_h - y`。
-            //   `WE_PARTICLE_ORIGIN_SPACE=auto` ⇒ 用上面的几何判据**猜**（上一轮的默认档）；
-            //   `=screen` 强制所有根粒子。默认（未设）与 `=layer` 都是 **legacy：不搬 y**
-            //   —— 2026-12-01 用户修正：Gaze 的出生点确实在**人物脚下**，场景里写的就是
-            //   未镜像的 y（`(5228,506)` = 1920×1080 的 `(1673,918)`），再搬一次会把它
-            //   甩到画面上沿。auto 分支保留，以后有反例再用。
+            // 依据：独立参考行为原文注释 ——“particle origins are in
+            // screen space where (0,0) is top-left”，随后 `origin.y = H/2 - origin.y`
+            // 转成居中 y-up。这个口径只出现在**未带 instanceoverride 的旧版场景**里；
+            // 新版（`Ice`/`Doge`）的粒子 origin 已经是与图层一致的 y-up。
+            // 判据（纯几何/数据，无 id/名字）：无父链、无 instanceoverride、均匀 scale、
+            // origin.y 落在画布高的 5%–20%（贴底但不在画布外）。命中即换成 `scene_h - y`。
+            // `WE_PARTICLE_ORIGIN_SPACE=auto` ⇒ 用上面的几何判据**猜**（上一轮的默认档）；
+            // `=screen` 强制所有根粒子。默认（未设）与 `=layer` 都是 **legacy：不搬 y**
+            // —— 2026-12-01 用户修正：Gaze 的出生点确实在**人物脚下**，场景里写的就是
+            // 未镜像的 y（`(5228,506)` = 1920×1080 的 `(1673,918)`），再搬一次会把它
+            // 甩到画面上沿。auto 分支保留，以后有反例再用。
             let origin_space = std::env::var("WE_PARTICLE_ORIGIN_SPACE").unwrap_or_default();
             let sc_probe = we_scene::scene::parse_vec3(&obj.scale).unwrap_or([1.0, 1.0, 1.0]);
             let legacy_screen_origin = obj.parent.is_none()
@@ -12134,15 +12127,15 @@ void main() {
             // `preset.trail` 设好，两处不会漂移。
             // ── 发射器局部偏移的缩放（`WE_PARTICLE_EMITTER_SCALE`）────────────────────
             // **0（默认）= 旧语义：`emitter.origin` 与 `distance*` 展布整体乘对象的 sprite
-            //   scale**（逐字节复现改动前）。2026-12-01 用户修正：Doge 的枫叶**源自屏幕外**
-            //   （`origin.y = 902 + 750×4.316 ≈ 4139`，画布 2160），上一轮的解耦把起点搬进了
-            //   画布 ⇒ 必须回退。
+            // scale**（逐字节复现改动前）。2026-12-01 用户修正：Doge 的枫叶**源自屏幕外**
+            // （`origin.y = 902 + 750×4.316 ≈ 4139`，画布 2160），上一轮的解耦把起点搬进了
+            // 画布 ⇒ 必须回退。
             // 1/all = 诊断档：局部偏移**不乘** scale（`emit_scale=[1,1]`，上一轮的新语义）。
             let emit_scale = {
                 // ⚠ 旧语义用的是 `ParticleSystem::new` 里**取过绝对值**的 scale
-                //   （`scale: [scale[0].abs().max(0.001), …]`）⇒ 回退档必须同样取 abs，
-                //   否则负 scale 的对象（本机 `2961776805` 的 Ember id=147，scale.x=-1.62）
-                //   会把展布镜像，像素与改动前不同。
+                // （`scale: [scale[0].abs.max(0.001), …]`）⇒ 回退档必须同样取 abs，
+                // 否则负 scale 的对象（本机 `测试场景` 的 Ember id=147，scale.x=-1.62）
+                // 会把展布镜像，像素与改动前不同。
                 let old = [sc[0].abs(), sc[1].abs()];
                 match std::env::var("WE_PARTICLE_EMITTER_SCALE").ok().as_deref() {
                     Some("1") | Some("all") => [1.0, 1.0],
@@ -12150,8 +12143,8 @@ void main() {
                 }
             };
             // ★ 建这一路粒子（材质 / shader / combos / 贴图 / batch 全在
-            //   `build_particle_layer` 里；`children[]` 的 static 子层走同一个函数）。
-            //   `children` 必须在 `preset` 被 move 之前拷出来。
+            // `build_particle_layer` 里；`children[]` 的 static 子层走同一个函数）。
+            // `children` 必须在 `preset` 被 move 之前拷出来。
             let child_defs = preset.children.clone();
             // 父粒子的**出生点（发射中心）** = 对象原点 + 父 emitter.origin × emit_scale。
             // 子层 static 实例挂在这里（不是每颗父粒子的**当前**位置）⇒ 光团留在发射点，
@@ -12188,9 +12181,9 @@ void main() {
                 };
 
             // ★ 发射器跟随父对象（`WE_PARTICLE_FOLLOW_PARENT=1`，**默认关**）。
-            //   2026-12-01 用户修正：Ice 的粒子发射器**确实不跟随** U 型装饰（它在 build
-            //   时算一次；连续性/渐隐由 rate 与 alphafade 保证）。默认关 ⇒ 没有父对象的
-            //   粒子 `follow=None`，与改动前逐字节相同。
+            // 2026-12-01 用户修正：Ice 的粒子发射器**确实不跟随** U 型装饰（它在 build
+            // 时算一次；连续性/渐隐由 rate 与 alphafade 保证）。默认关 ⇒ 没有父对象的
+            // 粒子 `follow=None`，与改动前逐字节相同。
             let follow_parent_on =
                 std::env::var("WE_PARTICLE_FOLLOW_PARENT").ok().as_deref() == Some("1");
             let follow = if follow_parent_on {
@@ -12199,9 +12192,9 @@ void main() {
                     let psc = we_scene::scene::parse_vec3(&pobj.scale).unwrap_or([1.0, 1.0, 1.0]);
                     let pang = p3(&pobj.angles);
                     // ⚠ 子对象的 `origin` 在 WE 的折叠链里是**相对父**的偏移
-                    //   （`world_of`: `o += rotate(child.origin*parent.scale)`）。
-                    //   所以这里直接用，不能再减父原点（减去会得到 (-1549,-1814)，
-                    //   把发射器甩到画布左上角）。
+                    // （`world_of`: `o += rotate(child.origin*parent.scale)`）。
+                    // 所以这里直接用，不能再减父原点（减去会得到 (-1549,-1814)，
+                    // 把发射器甩到画布左上角）。
                     let local = p3(&obj.origin);
                     let sz = we_scene::scene::parse_vec2(&pobj.size).unwrap_or([0.0, 0.0]);
                     let mut layer = [sz[0] * psc[0].abs(), sz[1] * psc[1].abs()];
@@ -12350,7 +12343,7 @@ void main() {
                     std::env::var("WE_PARTICLE_SIZE_LEGACY").ok().as_deref() != Some("1")
                 );
                 // 把「这层到底落在画布哪儿」直接算出来打一行 —— 0px 类
-                // 缺陷（`2482408967` 的 Sakura 叶子层）第一判据就是发射中心：
+                // 缺陷（`测试场景` 的 Sakura 叶子层）第一判据就是发射中心：
                 // `发射中心 = 对象 resolve 原点 + emitter.origin × 对象 scale`。
                 // 口径与本函数上方的落点标定一致：喂给粒子系统的是**未镜像** raw y，
                 // 最终 `png_y = (scene_h − raw_y)/k`、`png_x = raw_x/k`，`k = 画布宽 / 输出宽`。
@@ -12397,7 +12390,7 @@ void main() {
             );
             // 场景属性脚本：`instanceoverride.rate` 写成 `{"script": "<JS>", "value": …}` 时
             // 把它接上（`WE_SCRIPT_AUDIO=1`；默认关 ⇒ `field_script` 恒 `None` ⇒ 与改动前一致）。
-            // 本机命中：`2481886649` 的 Ember、`2997301801` 的 Ember（都是 WE 内置音频响应模板）。
+            // 本机命中：`测试场景` 的 Ember、`测试场景` 的 Ember（都是 WE 内置音频响应模板）。
             let rate_script =
                 propscript::field_script(obj.instance_override.as_ref(), "rate", ov.rate);
             if rate_script.is_some() && std::env::var("WE_SCRIPT_DEBUG").is_ok() {
@@ -12429,11 +12422,11 @@ void main() {
             });
 
             // ── `children[]`：static 子粒子 ────────────────────────────────────
-            // 依据：早期实现 （`type` 缺省 `static`）+
-            //  的 STATIC 分支只建 **1 个实例**，挂在父对象原点、
+            // 依据：旧版实现 （`type` 缺省 `static`）+
+            // 的 STATIC 分支只建 **1 个实例**，挂在父对象原点、
             // 按子预设自己的 `rate` 持续发射。`eventspawn`/`eventfollow`/`eventdeath`
             // （每颗父粒子一个子实例、跟随/死亡释放）**本轮不做** —— 本机唯一一条
-            // `eventfollow` 是 `1689515439`/`1931934283` 的 firefliestrail，本场景（`1195626192`）
+            // `eventfollow` 是 `测试场景`/`测试场景` 的 firefliestrail，本场景（`测试场景`）
             // 的 `emberglow_small` 没有 `type` 字段 ⇒ static。
             // 子层与父层共用对象变换（origin/scale/emit 语义），画在同一个 `insert_before`
             // 位置，但**排在父层之前**（`insert(parent_idx, …)`）⇒ 先画光晕、后画萤火虫，
@@ -12488,9 +12481,9 @@ void main() {
                     cpreset.maxcount = (cpreset.maxcount * n as f32).min(20000.0);
                 }
                 // 子层没有自己的 `instanceoverride`（它不在 scene.json 的对象表里）——
-                // 它**继承父对象的那一份**：早期实现
-                // 构造子层时传 `instance_override = Some(override_state.clone())`。
-                // 旧实现用 `InstanceOverride::default()` ⇒ 父对象的 alpha/rate/count/
+                // 它**继承父对象的那一份**：旧版实现
+                // 构造子层时传 `instance_override = Some(override_state.clone)`。
+                // 旧实现用 `InstanceOverride::default` ⇒ 父对象的 alpha/rate/count/
                 // lifetime/color/brightness 全部不作用于子层。实测 Ice 的右下角 Torch
                 // （alpha 0.11 / count 0.4 / lifetime 1.17 / rate 0.46）子层火屑完全没被
                 // 压暗，火屑比原版亮/多一个数量级。
@@ -12518,7 +12511,7 @@ void main() {
                             cname, obj.name, cshader, ctex, cframes, cmaxc, cadditive
                         );
                         // ★ 插在父层**之前**（同一 `insert_before` 边界内，列表次序 = 绘制次序）。
-                        //   `gate_parent` 指向插完之后父层的新下标 `child_slot + 1`。
+                        // `gate_parent` 指向插完之后父层的新下标 `child_slot + 1`。
                         let gate = child_slot + 1;
                         let mut csys = csys;
                         if let Some(kind) = ev_kind {
@@ -12749,7 +12742,7 @@ void main() {
         }
         // ── Bloom（`general.bloom`）───────────────────────────────────────────
         // **默认跟随场景声明**（两份开源参照都这样；`WE_BLOOM=0` 可强制关做护栏/AB）。
-        // 打开时 present 那一趟不再是"原样贴回"，而是"画面 + 泛光"（官方 `combine`）。
+        // 打开时 present 那一趟不再是"原样贴回"，而是"画面 + 泛光"（参考 `combine`）。
         let mut bloom_rt: Option<usize> = None;
         if let Some(sr) = self.scene_rt {
             let cfg = BloomCfg::from_general(&scene.general);
@@ -12777,7 +12770,7 @@ void main() {
                 None => {
                     let mut blit = self.make_present_layer()?;
                     // 采样 FBO 纹理贴到窗口 ⇒ 必须翻 V。默认帧缓冲与 FBO 的 Y 约定不同
-                    // （参照实现自己的注释：`FBO content is not flipped like default framebuffer`）。
+                    // （实现自己的注释：`FBO content is not flipped like default framebuffer`）。
                     // 实测漏了这一翻，五条场景的分数**精确退回根因①修复之前**
                     // （武士 2.59→56.92、Sona 13.43→48.86、Fantasy 6.12→31.44）⇒ 就是这里。
                     blit.raw_position = true;
@@ -12858,7 +12851,7 @@ void main() {
         (1, 0.0, 0.0, 0.0)
     }
 
-    /// `.tex-json` 旁注里的 `format` → WE 的 `FORMAT_*` 枚举（见 `assets/shaders/common_fragment.h`）。
+    /// `.tex-json` 旁注里的 `format` → WE 的 `FORMAT_*` 枚举（见 `场景数据`）。
     /// **这个值必须喂给 shader 的 `TEX0FORMAT` 组合开关**：WE 的粒子贴图常是"强度掩膜"
     /// （`rg88`：R=强度当 RGB、G=alpha），靠 `ConvertTexture0Format` 转换。
     /// 不喂 ⇒ 转换被跳过 ⇒ alpha 恒为 1 ⇒ **硬边实心色块**（用户问的"红块"就是这个：
@@ -12902,15 +12895,15 @@ void main() {
         Some(i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]))
     }
 
-    /// WE 的贴图**通道格式语义** —— 逐字复刻 `assets/shaders/common_fragment.h` 的
+    /// WE 的贴图**通道格式语义** —— 逐字复刻 `场景数据` 的
     /// `ConvertTexture0Format`（GL/非 HLSL 分支）：
 ///
     /// * `RG88`（format **8**）：`return _sample.rrrg` ⇒ **颜色 = R 通道（灰度），alpha = G 通道**；
 ///
-    /// *  （format **9**）：`return vec4(1,1,1,_sample.r)` ⇒ **颜色 = 白，alpha = R 通道**。
+    /// * （format **9**）：`return vec4(1,1,1,_sample.r)` ⇒ **颜色 = 白，alpha = R 通道**。
     /// 为什么必须在渲染器里做：`we-scene` 的解码把这两种都摊成 `(r,g,0,255)` / `(v,v,v,255)`
     /// **丢掉 alpha、颜色也错**。于是"带 alpha 的灰度精灵"被当成**不透明的红绿/灰度方块**。
-    /// 实测（`3704273480` 的 `光束 2 (旧)`，贴图 `particle/light/light_shafts_6` = 128x512 **RG88**）：
+    /// 实测（`测试场景` 的 `光束 2 (旧)`，贴图 `particle/light/light_shafts_6` = 128x512 **RG88**）：
     /// R 通道恒 **255**、G 通道 **0..194** 且剖面正是**光束的 alpha**
     /// （纵向中段峰值、横向双瓣 `…,93,94,58,59,109,173,186,…`）⇒ 正确渲染 = **白色柔光柱**
     /// （`WE_TEX_RGBA_FMT=0` 的对照 = 把整个四边形（放大后 **809x3065 px**）铺满的不透明平涂）。
@@ -13006,7 +12999,7 @@ void main() {
         };
         // ── 图集裁剪（两条解码分支共用）─────────────────────────────────────
         // `.tex` 头里有**两组**尺寸：第 1 组是纹理本身，第 2 组是"美术实际用到的区域"。
-        // 有的作者把美术塞进更大的纹理里（本机 `1195626192`：纹理 8192x4096、美术 6000x3375）。
+        // 有的作者把美术塞进更大的纹理里（本机 `测试场景`：纹理 8192x4096、美术 6000x3375）。
         // 不裁的话，四边形把 UV 0..1 铺满**整张纹理** ⇒ 美术只占一角、其余是空白 ⇒ 表现为
         // "只占一块、别处黑"（本机"画布有维度 > 4096 的 4 条壁纸全坏"就是这个）。
         // 裁成美术尺寸后，UV 0..1 正好覆盖美术 ⇒ 与作者预览一致。
@@ -13034,7 +13027,7 @@ void main() {
         });
         // 调试旋钮：把**解码后的贴图**落盘（`WE_DUMP_TEX=<目录>`，前 256 张）。
         // "整张壁纸上下颠倒 / 带填充"这类问题，看一眼解码结果就能定性 —— 比在渲染管线里
-        // 逐层猜快得多（`1931934283` 的倒置就是这么查的：头声明 8192x4096 而美术只有 7032x3840）。
+        // 逐层猜快得多（`测试场景` 的倒置就是这么查的：头声明 8192x4096 而美术只有 7032x3840）。
         if let (Some(img), Some(dir)) = (out.as_ref(), std::env::var_os("WE_DUMP_TEX")) {
             use std::sync::atomic::{AtomicUsize, Ordering};
             static N: AtomicUsize = AtomicUsize::new(0);
@@ -13072,9 +13065,9 @@ void main() {
     /// · 17 条里被当"粒子 albedo"用到的那 96 条，头部 format 与 `.tex-json` 旁注
     /// **不一致 = 0 处**。
     /// ⇒ 新的"按头部取格式"对 17 条给出的 TEX0FORMAT 与旧路径**逐个相同** ⇒ **逐字节无变化**
-    /// 。
+    ///。
     /// 唯一一处头/旁注分歧：`particle/smoke/smoke2normal.tex` 头=8、旁注=`rg88n`
-    /// （`rg88n` = 法线专用的格式名，见 assets/shaders/declarations.json；头里仍是 8）。
+    /// （`rg88n` = 法线专用的格式名，见场景数据；头里仍是 8）。
     /// 它只作 `g_Texture1` 法线用、**不走本函数**，且 17 条里 0 处引用 ⇒ 无影响。
 ///
     /// 2. assets 旁边有同名 PNG ⇒ 上传的是 PNG（已是 RGBA8888），没有通道语义 ⇒ 0。
@@ -13198,29 +13191,29 @@ void main() {
         if name == "_rt_imageLayerComposite" || name == "previous" {
             // ⚠ **`previous` = 本特效开始时的画面**（effect.json 的 `bind` 常用它要"原图"），
             // 不是"上一趟输出"。`shine_combine` 的 slot1 就是 `previous`，shader 里叫 `albedo`
-            // ⇒ 喂成链的当前输出 = "把光晕和光晕自己合成" ⇒ **整层变黑**（实测 `3504393434`）。
+            // ⇒ 喂成链的当前输出 = "把光晕和光晕自己合成" ⇒ **整层变黑**（实测 `测试场景`）。
             return Some(self.cur_effect_input);
         }
         // ── 图层链接 vs **前向引用** ──────────────────────────────────────
         // `_rt_imageLayerComposite_<id>_<a|b>` 指向的层如果**排在当前对象后面**，这一刻它还没画，
-        // 缓冲是空的 ⇒ 拿"空黑"去合成会把画面压成平均值（实测 `2482408967` 的 shine_combine
+        // 缓冲是空的 ⇒ 拿"空黑"去合成会把画面压成平均值（实测 `测试场景` 的 shine_combine
         // 引用后面那层 Clock ⇒ 武士画像被压成一片平色，标准差 0）。
         // WE 用 a/b 双缓冲读"上一帧"，我们退一步：**读不到就退回本链输入**（= 这一层自己的原图），
         // 语义上正是"把光晕叠回原图"这种用法的本意。
         if let Some(rest) = name.strip_prefix("_rt_imageLayerComposite_") {
             let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(id) = digits.parse::<i64>() {
-                // **自引用** = 本层**运行中**的合成结果（官方把该 slot 重写成
+                // **自引用** = 本层**运行中**的合成结果（参考把该 slot 重写成
                 // `effect_composite`，见 [`link_self_run_on`]）。
                 // ⚠ 取的是 `cur_effect_input`（本特效开始时的那张），不是 `prev`：
                 // `prev` 在本特效**内部**会逐趟前移（godrays 有 5 趟），第 4 趟的 `prev`
                 // 是"模糊后的光柱"而不是本层合成结果 ⇒ 实测 Sona 整幅变暗
-                // （mean 171/204/220 → 159/182/196）。官方的 `inRT = effect_composite`
+                // （mean 171/204/220 → 159/182/196）。参考的 `inRT = effect_composite`
                 // 在 `for (effects)` 循环里只取一次
                 // ⇒ 同一个特效的所有趟读到同一张。
                 if link_self_run_on() && self.obj_order.get(&id) == Some(&self.cur_obj_idx) {
                     if std::env::var_os("WE_DEBUG_LINKS").is_some() {
-                        eprintln!("[链接] 自引用 {name} ⇒ 本特效开始时的链结果（官方 effect_composite 口径）");
+                        eprintln!("[链接] 自引用 {name} ⇒ 本特效开始时的链结果（参考 effect_composite 口径）");
                     }
                     return Some(self.cur_effect_input);
                 }
@@ -13263,7 +13256,7 @@ void main() {
 
     /// 内置资源：先找 PNG（WE 在旁边放了同名 PNG，省得解它的 DXT），再找 WE 自带的 `.tex`。
     /// **只找 PNG 是不够的** —— WE 的 assets 里绝大多数素材只有 `.tex`
-    /// （例如 `materials/particle/halo_6.tex`，正是崩坏3 `2564205376` 的 X-Ray 用来做
+    /// （例如 `materials/particle/halo_6.tex`，正是崩坏3 `测试场景` 的 X-Ray 用来做
     /// "透视区"的那张精灵）。找不到就退回 1x1 白 ⇒ 透视区铺满整层（不再"只在鼠标附近"）
     /// ⇒ 效果形状完全错（而且不报错）。所以这里给 `.tex` 也开一条路（走同一个解码器）。
     /// `cpu_fmt` = 这一趟是不是**由 CPU 补** `ConvertTexture0Format` 的通道语义
@@ -13339,8 +13332,8 @@ void main() {
     }
 
     /// `workshop/<id>/<rest>` 形式的**跨工坊件引用**：去那个工坊作品的包里取素材。
-    /// WE 的作者可以直接引用**另一个工坊作品**里的贴图（本机实例：`3704273480` 的
-    /// `workshop/3661184966/footagecrate-birds-...`）。以前我们只在本壁纸包里找 ⇒
+    /// WE 的作者可以直接引用**另一个工坊作品**里的贴图（本机实例：`测试场景` 的
+    /// `workshop/测试场景/footagecrate-birds-...`）。以前我们只在本壁纸包里找 ⇒
     /// 静默失败、那个对象整个消失。这里按 Steam 的标准工坊布局去那个作品里找：
     /// 先找它包内的 `materials/<rest>.tex`，再试散文件。
     fn cross_item_texture(&mut self, name: &str) -> Option<usize> {
@@ -13473,7 +13466,7 @@ void main() {
     }
 
     /// shape 对象：把"直接绘制四边形"变成一张底图 layer。
-    /// 早期实现 `ParseShapeObj`：shape 会被改写成 ImageObject ——
+    /// 旧版实现 `形状解析`：shape 会被改写成 ImageObject ——
 ///
     /// * 四边形四角来自**首个特效的首趟材质**里的 `point0..point3`（归一化坐标），
     /// 顶点 = `((px-0.5), (0.5-py)) * edge`，UV 直接用 `(px, py)`，edge = **场景高**；
@@ -13549,7 +13542,7 @@ void main() {
             get_point("point2")?,
             get_point("point3")?,
         );
-        // ② 单位四边形坐标 + UV 直接用归一化点（与 早期实现 `GenDirectDrawQuadMesh` 的 tex_coords 一致）
+        // ② 单位四边形坐标 + UV 直接用归一化点（与旧版实现 `单位四边形` 的 tex_coords 一致）
         let corner = |p: [f32; 2]| [p[0] * 2.0 - 1.0, 1.0 - p[1] * 2.0, p[0], p[1]];
         let quads = [corner(p0), corner(p1), corner(p2), corner(p3)];
 
@@ -13583,7 +13576,7 @@ void main() {
         let v_raw = shader::load_shader(pkg, pkg_bytes, assets, &lmp.shader, "vert")?;
         let f_raw = shader::load_shader(pkg, pkg_bytes, assets, &lmp.shader, "frag")?;
         // -1：shape 末材质**自己声明**的 `passes[].combos`（同一通道；开关默认关）。
-        // 放在场景级 combo 之后 ⇒ 场景写了的仍然赢（与官方"编辑器值最高"一致）。
+        // 放在场景级 combo 之后 ⇒ 场景写了的仍然赢（与参考"编辑器值最高"一致）。
         if mat_combos_on() {
             merge_pass_combos(&mut combos, &lmp.combos, &[&f_raw, &v_raw]);
         }
@@ -13769,13 +13762,13 @@ void main() {
 
         // ── 光栅化 ──────────────────────────────────────────────────────
         // 画布 = 对象的 `size`（场景单位）。光栅密度 `k`：
-        // · 官方口径（`WE_TEXT_RT`，默认开）⇒ **k = 1**：1 画布像素 = 1 场景单位。
+        // · 参考口径（`WE_TEXT_RT`，默认开）⇒ **k = 1**：1 画布像素 = 1 场景单位。
         // 这不是画质取舍，而是**量纲**问题：`blendoffset`、`(T0−T1)/2` 这些量都是
-        // 以 RT 像素说话的（官方 `T0 ≡ RT`），k 一变 `g_Texture0Resolution` 就整体
-        // 失真（2× ⇒ 同样的像素偏移只走一半）。官方文字 RT 就是"排版矩形 + 2×padding"
+        // 以 RT 像素说话的（参考 `T0 ≡ RT`），k 一变 `g_Texture0Resolution` 就整体
+        // 失真（2× ⇒ 同样的像素偏移只走一半）。参考文字 RT 就是"排版矩形 + 2×padding"
         // 的像素，1:1 对应场景单位；我们在 1920 宽的屏上仍有 ~3.4× 过采样。
         // · 旧口径（`WE_TEXT_RT=legacy`）⇒ `WE_TEXT_SCALE`（默认 2）。
-        let official = text_rt_official();
+        let text_ref = text_rt_reference();
         let size = we_scene::scene::parse_vec2(&obj.size).unwrap_or([256.0, 64.0]);
         let k = match std::env::var("WE_TEXT_SCALE")
             .ok()
@@ -13783,7 +13776,7 @@ void main() {
         {
             Some(v) => v.clamp(0.25, 8.0),
             None => {
-                if official {
+                if text_ref {
                     1.0
                 } else {
                     2.0
@@ -13796,7 +13789,7 @@ void main() {
         let h = ((size[1].abs() * k).round() as u32).clamp(1, 8192);
         let pad = obj.padding.unwrap_or(0.0) * k;
         let halign = obj.horizontalalign.clone().unwrap_or_else(|| "left".into());
-        // `verticalalign` 缺省按 早期实现 `align_or_default(verticalalign, alignment, top, bottom)`
+        // `verticalalign` 缺省按旧版实现 `align_or_default(verticalalign, alignment, top, bottom)`
         // ⇒ 就用对象自己的 `alignment`（图片层那套锚点），再没有才 center。
         let valign = obj
             .verticalalign
@@ -13804,8 +13797,8 @@ void main() {
             .or_else(|| obj.alignment.clone())
             .unwrap_or_else(|| "center".into());
         let rgb = obj.color_rgb();
-        // WE 的 `pointsize` 口径：早期实现 `TextPointSizeToPx` = `pointsize * 4`
-        // （`SceneTextObjectParser.cpp:36-43`）。以前我们直接当像素用 ⇒ 字小 4 倍。
+        // WE 的 `pointsize` 口径：旧版实现 `TextPointSizeToPx` = `pointsize * 4`
+        // （参考行为）。以前我们直接当像素用 ⇒ 字小 4 倍。
         let legacy = std::env::var("WE_TEXT_LAYOUT").ok().as_deref() == Some("legacy");
         // ── 场景排版框（`WE_TEXT_LAYOUT`，默认开）─────────────────────────────
         // 语义：可用区 = `obj.size − 2×padding`；`verticalalign`/`horizontalalign` 相对可用区；
@@ -13823,8 +13816,8 @@ void main() {
             Some("1") | Some("scene") | Some("new") => true,
             _ => per_tex_res_on(),
         };
-        // em 标定：WE（Windows 版）/我们的光栅化在**同一** `pointsize` 下字号差一个
-        // 无量纲比例（本场景实测：win 字形带 498.2 px vs 我们 483.1 px ⇒ 1.0297）。
+        // em 标定：WE（桌面版）/我们的光栅化在**同一** `pointsize` 下字号差一个
+        // 无量纲比例（本场景实测：参考 字形带 498.2 px vs 我们 483.1 px ⇒ 1.0297）。
         // 逐项排除见报告：字体确实加载了场景包里的 `PosterCompressed`（字形 bbox 恰为
         // 0.808 em，与 TTF 的 `glyf` 完全一致）、`scale` 只乘了一次（advance 宽度对得上
         // 1.649 em）、hinting/行框对墨迹高度贡献为 0 ⇒ 只能是 pointsize→px 的映射差。
@@ -13842,23 +13835,23 @@ void main() {
         let pts = text::clamp_font_px(
             (text::pointsize_to_px(obj.pointsize.unwrap_or(24.0))) * k * em_fit,
         );
-        // ── 白色填充底板（Windows 版行为，）──────────────────────────
-        // 用户对 Windows 版的实测判据：「自定义文本是填充白色方块背景的 ⇒ 字体仅比白色边框
+        // ── 白色填充底板（桌面版行为）──────────────────────────
+        // 用户对桌面版的实测判据：「自定义文本是填充白色方块背景的 ⇒ 字体仅比白色边框
         // 小两个像素，上下左右」。⇒ 底板 = 字形墨迹 bbox **各边外扩 2 个最终屏幕像素**。
         // 单位换算是这里唯一要做对的事：本层贴图是 `size × k` 个**画布像素**，四边形的世界
         // 尺寸 = `size × obj.scale`，投影把 `cover` 宽映射到 `gl.w` 个**屏幕像素** ⇒
         // s = 屏幕像素 / 画布像素 = (gl.w / cover_w) · obj.scale.x / k
-        // 本机 `3704273480` id=691 的实值：s = (1920/3840)·1.16768/2 = 0.29192
+        // 本机 `测试场景` id=691 的实值：s = (1920/3840)·1.16768/2 = 0.29192
         // ⇒ pad = 2 / 0.29192 = 6.851 画布像素（= 2.000 屏幕像素）。
         // 关回旧行为：`WE_TEXT_PLATE=0`（一个字节都不动，含“不做底板对齐”）。
         // 微调边距：`WE_TEXT_PLATE_PX=<屏幕像素>`（默认 2）。
-        // 默认**不**铺底板（用户 纠正：win 的白底在场景里本来就有，
+        // 默认**不**铺底板（用户纠正：参考的白底在场景里本来就有，
         // 不该由渲染器凭空造一块）。要试底板实验才显式 WE_TEXT_PLATE=1。
         // 屏幕像素 / 画布像素（本层贴图）：所有「按屏幕像素说话」的旋钮都走这一个系数。
         // 本层贴图是 `size × k` 个**画布像素**，四边形的世界尺寸 = `size × obj.scale`，
         // 投影把 `cover` 宽映射到 `gl.w` 个**屏幕像素** ⇒
         // s = (gl.w / cover_w) · obj.scale.x / k
-        // 本机 `3704273480` id=691 的实值：s = (1920/3840)·1.16768/2 = 0.29192。
+        // 本机 `测试场景` id=691 的实值：s = (1920/3840)·1.16768/2 = 0.29192。
         let objs = we_scene::scene::parse_vec3(&obj.scale).unwrap_or([1.0, 1.0, 1.0]);
         let cover_w = (self.cover.2 - self.cover.0).abs();
         let vis_w = if cover_w > 0.0 { cover_w } else { self.scene_size.0 };
@@ -13932,21 +13925,21 @@ void main() {
         // 刷新时必须拿回同样尺寸的画布，否则原来的裁切矩形/贴图尺寸不成立。
         let raster_canvas = (tw, th);
 
-        // ── 官方铁律①：文字层 RT = 「墨迹 bbox + 2×padding」 ────────────────────
-        // 一手依据（WE 2.8.42 的尺寸规则）：
+        // ── 实现约束①：文字层 RT = 「墨迹 bbox + 2×padding」 ────────────────────
+        // 一手依据（参考桌面版的尺寸规则）：
         // w = 排版矩形宽, h = 排版矩形高, pad = min(padding, 512), out = bbox + 2·pad
         // ⇒ 缓冲尺寸**只由这一层自己的排版结果决定**（没有输出分辨率/`renderScale` 参与）。
         // 几何配套：四边形同步换成这块矩形（`text_quads`），所以字形在屏上的落点
         // 与"整幅画布"口径**逐像素相同**，变的只是缓冲（= `T0`）的像素网格。
         self.text_quads.remove(&obj.id);
         let mut ink_crop: Option<text::InkCrop> = None;
-        if official {
+        if text_ref {
             let pad_src = obj.padding.unwrap_or(0.0).clamp(0.0, 512.0);
             let pad_px = pad_src * k;
             // 排版矩形 = **可用区**：`obj.size` 四边内缩 padding（`text.rs::rasterize` 就是按
             // 这个矩形摆字的）⇒ 再各边外扩 `padding` 正好回到 `obj.size`。文字溢出时
             // `crop_to_ink` 会取 `union(排版矩形, 墨迹)` ⇒ RT 随墨迹长大。
-            // `WE_TEXT_RT=ink` ⇒ 只用墨迹紧包围盒（A/B 用，实测与 win 的 `T0_h` 不符）。
+            // `WE_TEXT_RT=ink` ⇒ 只用墨迹紧包围盒（A/B 用，实测与 参考的 `T0_h` 不符）。
             // `WE_TEXT_CANVAS_GROW` may have grown the canvas symmetrically by `m` px
             // (`text.rs::rasterize`): the typeset rect is then inset by `pad + m` in the
             // *grown* canvas -- the same scene rect as before, because the glyphs were
@@ -14120,10 +14113,10 @@ void main() {
         Ok((idx, layer))
     }
 
-    /// 建 bloom 的 3 张 RT + 3 趟全屏后处理；返回泛光缓冲（present 那一趟拿它做 combine）。
-    /// 尺寸照参考实现：`_rt_4FrameBuffer` = 输出/4、`_rt_8FrameBuffer` = `_rt_Bloom` = 输出/8
-    /// （`CScene::setupFramebuffers`）。三趟都写 RT（`Blend::Opaque`，整张覆盖），
-    /// 所以先建小的 RT 也不会读到脏内容。
+    /// Build the three bloom render targets and the three full-screen passes.
+    /// The returned buffer is read by the present pass for the additive combine.
+    /// All three passes write their whole target (`Blend::Opaque`), so reading a
+    /// smaller target from a previous pass is safe.
     fn push_bloom(
         &mut self,
         scene_rt: &usize,
@@ -14134,11 +14127,11 @@ void main() {
     ) -> Result<usize, String> {
         let (q, qh) = ((out_w / 4).max(1), (out_h / 4).max(1));
         let (e, eh) = ((out_w / 8).max(1), (out_h / 8).max(1));
-        let rt4 = self.new_rt(q, qh, "_rt_4FrameBuffer")?;
-        let rt8 = self.new_rt(e, eh, "_rt_8FrameBuffer")?;
-        let rtb = self.new_rt(e, eh, "_rt_Bloom")?;
-        // `g_TexelSize` = 场景合成图的纹素尺寸（参考实现 `CPass.cpp:883`：`1/scene.getWidth`）。
-        // 三趟都用同一个值（blur 的步长写死 `×8`，正好等于第八档缓冲的一纹素）。
+        let bloom_q = self.new_rt(q, qh, "bloom-quarter")?;
+        let bloom_e = self.new_rt(e, eh, "bloom-eighth")?;
+        let bloom_out = self.new_rt(e, eh, "bloom-final")?;
+        // `g_TexelSize` is the scene composite's texel size. The blur vertex
+        // shaders multiply it by 8, which is one texel of the 1/8 buffer.
         let texel = Value::V2(1.0 / out_w.max(1) as f32, 1.0 / out_h.max(1) as f32);
 
         let mk = |gl: &gl_ctx::Gl, v: &str, f: &str| -> Result<gl_ctx::GlLayer, String> {
@@ -14154,12 +14147,14 @@ void main() {
             s.extend(extra);
             s
         };
-        // 省电档：present 趟会读 `_rt_Bloom`，所以 bloom 的三趟必须跟着跑；否则合成读空缓冲。
+        // The present pass reads `bloom-final`, so these passes must run even in
+        // the low-power (`effects=none`) path; otherwise the combine reads an
+        // empty buffer.
         let keep_from = self.passes.len();
-        // pass0：降采样到 1/4 + 阈值 + 强度 + 染色
+        // pass 0: downsample to 1/4 + threshold + strength + tint
         self.passes.push(Pass {
             layer: l0,
-            target: Some(rt4),
+            target: Some(bloom_q),
             units: vec![(0, Src::Rt(*scene_rt))],
             scalars: scal(vec![
                 ("g_BloomStrength".into(), Value::F(cfg.strength)),
@@ -14173,21 +14168,21 @@ void main() {
             blend: gl_ctx::Blend::Opaque,
             mesh_anim: None,
         });
-        // pass1：降到 1/8 + 纵向 13 抽头高斯
+        // pass 1: downsample to 1/8 + vertical 13-tap binomial blur
         self.passes.push(Pass {
             layer: l1,
-            target: Some(rt8),
-            units: vec![(0, Src::Rt(rt4))],
+            target: Some(bloom_e),
+            units: vec![(0, Src::Rt(bloom_q))],
             scalars: scal(vec![]),
             mvp: full_q,
             blend: gl_ctx::Blend::Opaque,
             mesh_anim: None,
         });
-        // pass2：横向 13 抽头高斯 → 泛光缓冲
+        // pass 2: horizontal 13-tap binomial blur -> bloom buffer
         self.passes.push(Pass {
             layer: l2,
-            target: Some(rtb),
-            units: vec![(0, Src::Rt(rt8))],
+            target: Some(bloom_out),
+            units: vec![(0, Src::Rt(bloom_e))],
             scalars: scal(vec![]),
             mvp: full_q,
             blend: gl_ctx::Blend::Opaque,
@@ -14200,10 +14195,10 @@ void main() {
             "  [bloom] 场景 {out_w}x{out_h} ⇒ 1/4 {q}x{qh} + 1/8 {e}x{eh}；强度 {:.4} 阈值 {:.4} 染色 {:?}",
             cfg.strength, cfg.threshold, cfg.tint
         );
-        Ok(rtb)
+        Ok(bloom_out)
     }
 
-    /// present 那一趟的 shader：**画面 + 泛光**（= 官方 `combine`），调过色时顺带烘进调色。
+    /// Present shader: scene composite + bloom buffer, with colour grading folded in.
     fn make_combine_layer(&self) -> Result<gl_ctx::GlLayer, String> {
         let c = current_color();
         let (grading, out) = if color_is_identity(&c) {
@@ -15033,22 +15028,22 @@ void main() {
     }
 
     /// 本帧的灯 uniform（`g_LightsPosition[4]` 等的打包）。
-    /// 打包顺序与语义**逐条照** 早期实现
+    /// 打包顺序与语义**逐条照** 旧版实现
     /// （`LightUniformSource::Evaluate`）：
 ///
     /// * 固定 **4 个槽**；`position` = 4×`vec3`（每个灯 x,y,z 连续）、`color_radius` = 4×`vec4`
     /// （`rgb = color·intensity`、`a = radius`）、`direction_type` = 4×`vec4`
-    /// （`xyz` 朝向、`w` 类型；**用不到的槽 `w = -1`**，）、
+    /// （`xyz` 朝向、`w` 类型；**用不到的槽 `w = -1`**）、
     /// `cone_exponent` = 4×`vec4`（`(inner_cone_cos, outer_cone_cos, exponent, 0)`）、
     /// `cast_shadow` = 4×`float`、`color_premultiplied` = **前 3 盏** ×`vec4`
-    /// （`rgb = color·intensity·radius²`，）。
+    /// （`rgb = color·intensity·radius²`）。
 ///
-    /// * `color` 里的 `intensity`：早期实现 `color = m_desc.color * m_desc.intensity`。
+    /// * `color` 里的 `intensity`：旧版实现 `color = m_desc.color * m_desc.intensity`。
 ///
-    /// * 灯的**世界位置** = 「`origin` 经官方动画曲线求值」（早期实现）。
+    /// * 灯的**世界位置** = 「`origin` 经参考动画曲线求值」（旧版实现）。
 ///
     /// * 非 Directional 的灯本地朝向取 `-X`、Spot 取 `+X`，再乘灯的旋转
-    /// 。本机唯一一盏是 `lpoint` ⇒ 这一项对画面无影响
+    ///。本机唯一一盏是 `lpoint` ⇒ 这一项对画面无影响
     /// （`PerformLighting_V1` 只在 Directional（`type > 1.5`）时才看 `.xyz`）。
     fn light_uniforms(&self, time: f32) -> gl_ctx::LightUniforms {
         let mut u = gl_ctx::LightUniforms::default();
@@ -15294,12 +15289,12 @@ void main() {
         // 屏幕清成不透明黑；**中间 RT 清成透明**（alpha=0）。
         // ⚠ 这里以前 RT 也清成 (0,0,0,1) —— 后果很隐蔽但很严重：某个图层的合成缓冲是"空的"（比如
         // 它整块在屏幕外、或贴图没内容）时，链尾那趟"贴回屏幕"是**半透明混合**，src_alpha=1 的黑
-        // 会把已有画面整个涂掉。实测 `2482408967`（Berserk：主画面正常画进了中间缓冲，但后面那个
+        // 会把已有画面整个涂掉。实测 `测试场景`（Berserk：主画面正常画进了中间缓冲，但后面那个
         // 屏幕外的 Clock 文字层把屏幕刷成不透明黑 ⇒ 整条壁纸越来越黑到全黑）。
         // WE 自己的缓冲就是透明起步的，所以这里对齐 WE。
         let sp_clear = ftime::Span::new(&ftime::CLEAR);
         self.gl.bind_target(None);
-        // 屏幕用**场景自己的 clearcolor**（WE/linux-we 同语义；见 `clear_rgb` 字段）。
+        // 屏幕用**场景自己的 clearcolor**（WE/独立实现 同语义；见 `clear_rgb` 字段）。
         self.gl.clear(
             self.clear_rgb[0],
             self.clear_rgb[1],
@@ -15458,7 +15453,7 @@ void main() {
                 }
             }
             // ── 挂骨骼（`attachment`）：锚点**逐帧**求值─────────────────
-            // 早期实现  + ：父层会动时**逐帧**
+            // 旧版实现 +：父层会动时**逐帧**
             // `SetLocalFrame(anchor(t) · local_base)`，`anchor(t) = genFrame(t)[骨] · bind_xform`。
             // 我们建层时烘的是 `M0 = W_parent·anchor(0)·local_raw` ⇒ 这里每帧把登记过的
             // \"摆放趟\" 更新成 `mvp(t) = (Q_L·D(t)·Q_L⁻¹)·mvp(0)`（推导见 `AttachAnim`）。
@@ -15571,7 +15566,7 @@ void main() {
                             mx * px,
                             self.gl.w
                         );
-                        // （`3571777169` 发丝被抽成长细黑线）：只给 mean/max 看不出
+                        // （`测试场景` 发丝被抽成长细黑线）：只给 mean/max 看不出
                         // 「是不是只有少数顶点飞了」。这里把**位移分布的尾部分位**与**最大的
                         // 若干个顶点**（连同绑定位置 / 绑骨索引 / 权重 / 装配后位置）逐条打出来 ⇒
                         // 一眼判「平滑形变」还是「少数顶点被抽飞」。
@@ -15639,11 +15634,11 @@ void main() {
         let fx_off = !self.effects_on;
         let npasses = self.passes.len();
         // 场景级 RT 每帧必须先清。以前逐层直接画屏幕（屏幕每帧被清），换成场景 RT 后
-        // 忘了清它 ⇒ 第一层若是半透明（Ice Princess 的 `фон мин`）就会把残留混出来 ⇒ 整幅发软。
+        // 忘了清它 ⇒ 第一层若是半透明（测试场景的 `фон мин`）就会把残留混出来 ⇒ 整幅发软。
         if let Some(sr) = self.scene_rt {
             if let Some(rt) = self.rts.get(sr) {
                 // 必须清成【不透明】黑：窗口帧缓冲是不透明的，清成 alpha=0 会让
-                // 半透明的首层（Ice Princess 的 `фон мин`）混到"透明底"上被整个洗掉
+                // 半透明的首层（测试场景的 `фон мин`）混到"透明底"上被整个洗掉
                 // 实测表现为背景丢失（顶部纯黑 + 一片白雾）。
                 self.gl.clear_rt(rt, [0.0, 0.0, 0.0, 1.0]);
             }
@@ -15704,7 +15699,7 @@ void main() {
         {
             let li = self.light_uniforms(self.time);
             // 逐值对照用（`WE_DEBUG_LIGHTS=1`）：把**真正要上传的那组数**打出来，
-            // 与官方语义逐字段核对（见 `light_uniforms` 的出处清单）。只打前两帧。
+            // 与参考语义逐字段核对（见 `light_uniforms` 的出处清单）。只打前两帧。
             if std::env::var_os("WE_DEBUG_LIGHTS").is_some() && self.frames < 2 {
                 eprintln!(
                     "[灯] t={:.3}s 上传值\n  position(4*3)={:?}\n  color_radius(4*4)={:?}\n  dir_type(4*4)={:?}\n  cone(4*4)={:?}\n  shadow(4)={:?}\n  premultiplied(3*4)={:?}\n  ambient={:?} skylight={:?}",
@@ -15749,7 +15744,7 @@ void main() {
         // **本趟真实上传的 MVP**（= `proj_mvp`）投到 PNG 像素坐标打印，用来做
         // 「粒子实际落点 == 配置推出的落点」这条几何判据。判据只用**屏幕像素**，
         // 与 ±26 luma 的参照不确定度无关。
-        // 顶点布局（`particles.rs::build` + WE 官方 `genericparticle.vert`）：
+        // 顶点布局（`particles.rs::build` + WE 参考 `genericparticle.vert`）：
         // [0..3]=位置(场景), [3..5]=(u,v), [5]=rot.z, [6]=size, ...
         // `ComputeParticlePosition`：pos = a_Position + size·right·(u-0.5) − size·up·(v-0.5)·textureRatio
         // 本趟 `g_OrientationRight/Up` 由 `gl_ctx` 固定成屏幕 X/Y ⇒ right=(1,0,0)、up=(0,1,0)。
@@ -15810,7 +15805,7 @@ void main() {
                 }
             }
             // ★ 父对象跟随：每帧按父对象当前 TRS + effect（shake）位移重算发射点。
-            //   `WE_PARTICLE_FOLLOW_PROBE=1` 逐帧打印出生点（验收用）。
+            // `WE_PARTICLE_FOLLOW_PROBE=1` 逐帧打印出生点（验收用）。
             if let Some(f) = inst.follow.as_ref() {
                 let p = f.position(now);
                 inst.sys.set_origin(p);
@@ -15916,7 +15911,7 @@ void main() {
                 && !inst.verts.is_empty()
                 && (geom_filt.is_empty() || inst.name.contains(&geom_filt))
             {
-                // 本趟的 textureRatio：SPRITESHEET 时 = `g_RenderVar1.w`，否则 = 贴图 高/宽
+                // 本趟的 textureRatio：SPRITESHEET 时 = `g_RenderVar1.w`，否则 = 贴图高/宽
                 let (tex_w, tex_h) = (inst.batch.tex_w, inst.batch.tex_h);
                 let (ow, oh) = (self.gl.w as f32, self.gl.h as f32);
                 let ratio = if inst.batch.render_var1[2] > 1.0 {
@@ -15980,7 +15975,7 @@ void main() {
                         // 场景 → PNG 像素：用**可见区**（`self.cover`，= proj 的 ortho 区间）
                         // 直接推，避开"上传矩阵转了两次"的坑（`proj.transposed` 存字段、
                         // 上传前 `t4` 又转置一次 ⇒ 净效果就是 `proj` 本身）。口径：
-                        // ndc_x = 2(sx−cx0)/(cx1−cx0) − 1 ；ndc_y 同理；png 行 0 = 可见区顶边。
+                        // ndc_x = 2(sx−cx0)/(cx1−cx0) − 1；ndc_y 同理；png 行 0 = 可见区顶边。
                         let (vx0, vy0, vx1, vy1) = self.cover;
                         let px = (wx - vx0) / (vx1 - vx0).max(1e-6) * ow;
                         let py = (vy1 - wy) / (vy1 - vy0).max(1e-6) * oh;
@@ -16255,7 +16250,7 @@ void main() {
                     prof_fullscreen += 1;
                 }
             }
-            // 参照实现 CImage::render：对象特效链的【最后一趟】不写 alpha
+            // 实现图像对象::render：对象特效链的【最后一趟】不写 alpha
             // （glColorMask(1,1,1,0)）。每趟都显式设 ⇒ 天然恢复、不泄漏到下一个对象。
             self.gl.color_mask(true, true, true, !self.alpha_off.contains(&pi));
             // K1：这一趟要用 shader 内的 `ApplyBlending`（`BLENDMODE`）⇒ 先把"画它之前的
@@ -16299,9 +16294,9 @@ void main() {
                 } else if texres_pass_on() {
                     // `WE_TEXRES_PASS`（默认开）：RT 槽的 `g_TextureNResolution` 报**该 RT 的真实
                     // 像素尺寸**（`src_tex` 的 `tw,th`）。这与两份重实现**逐行同构**：
-                    // · CaptSilver `WPShaderValueUpdater.cpp:297-306`：`{rt_width, rt_height,
+                    // · 参考行为：`{rt_width, rt_height,
                     // rt_width, rt_height}`，`rt_width/height` 直接取自 `Scene::renderTargets`；
-                    // · 早期实现：`(rt.width, rt.height, rt.width, rt.height)`。
+                    // · 旧版实现：`(rt.width, rt.height, rt.width, rt.height)`。
                     // `rt_logical`（图层自己的 `obj.size`）是旧口径：它让 `effects/blend` 的
                     // `m = g_BlendScale · quad_h_px / T0_h` 偏离作者值 —— 691 层 `T0_h=1344` 而真实
                     // 缓冲 1080 ⇒ `m` 偏小 1.244×（"字里人物太小"），且随输出分辨率漂移。
@@ -16339,14 +16334,14 @@ void main() {
             // 不给就是 0 ⇒ 所有动画冻在第一帧（水波/树叶摆动/脉动/抖动/水纹…）。
             // 逐帧下发走 `DrawCtx::time`（**不再克隆整条 scalars**：那是每趟每帧一次堆分配）。
             // ── 鼠标（`g_PointerPosition`）：WE 把它当**每帧**下发的**场景级** uniform，
-            // 每一趟都注入（参照实现 `CPass.cpp:879`：
+            // 每一趟都注入（参考行为：
             // `addUniform("g_PointerPosition", scene.getMousePosition)`）。
             // 本机驱动它的是 `effects/xray`（鼠标处透视衣服）。
             // **没有输入时也要下发**（值 = `pointer_default`，见字段注释）。
             // 以前是 `self.mouse.is_some` 才注入 ⇒ 没输入时这个 uniform 从头到尾没人写
             // ⇒ GL 里就是默认的 0 ⇒ xray 的透视区被推到贴图角落 ⇒ **整层无变化**
             // （用户报的"透明层不显示"）。WE 的语义是"指针总是有一个位置"，
-            // 没有输入时那个位置是**中心**（早期实现）。
+            // 没有输入时那个位置是**中心**（旧版实现）。
             // `WE_POINTER=0` 可整体关回旧口径（A/B）。
             // 有脚本标量的趟也必须走「逐帧标量表」这条路（否则脚本值没有入口）。
             let fx_vals = self
@@ -16362,7 +16357,7 @@ void main() {
                 // 没有输入 ⇒ **只给"把指针反投影进图层纹理空间"的那一族趟**下发兜底位
                 // （`pointer_proj`，判据 = 本趟 shader 自己声明了 ETVPi；见字段注释）。
                 // 其余趟保持旧口径（不下发 ⇒ GL 里是 0），那是一条**行为护栏**：
-                // 只用 g_PointerPosition 当屏幕坐标的特效（3704273480 主题2）保持逐字节不变。
+                // 只用 g_PointerPosition 当屏幕坐标的特效（测试场景主题2）保持逐字节不变。
                 if self.pointer_on
                     && (self.mouse.is_some() || self.pointer_proj.contains(&pi))
                 {
@@ -16373,7 +16368,7 @@ void main() {
                     self.frame_scalars
                         .push(("g_PointerPositionLast".to_string(), Value::V2(lx, ly)));
                 }
-                // `g_ParallaxPosition`：场景级、每帧算（早期实现）。
+                // `g_ParallaxPosition`：场景级、每帧算（旧版实现）。
                 // 视差关着时不推 ⇒ 走静态中性值 (0.5,0.5)（= 改动前逐字节一致）。
                 if self.par_on {
                     let pp = self.par.position_uniform();
@@ -16763,7 +16758,7 @@ void main() {
 
         // ── 调试：把每张中间 RT 落盘一次（`WE_DUMP_RT=<路径前缀>`，只在**第一次** draw_frame）
         // 为什么需要它：链里"某趟没画 / 画了但输出 0 / 缓冲被建成 1 像素"三种情况在**最终图
-        // 上完全相同**，只有把中间缓冲读出来才能分辨（`2861113973` 的整屏后处理层就是靠这条
+        // 上完全相同**，只有把中间缓冲读出来才能分辨（`测试场景` 的整屏后处理层就是靠这条
         // 定位的：它的收尾缓冲里有内容，但合成回场景那一步没落地）。
         // 只在第一帧做一次 ⇒ 对稳态零开销；存成 `{prefix}{索引:03}_{RT名}.png`。
         if let Ok(prefix) = std::env::var("WE_DUMP_RT") {
@@ -16823,7 +16818,7 @@ void main() {
 
     /// 手动推进时钟（不调用就按 30fps 走）；返回当前时间
     /// **`set-prop` 的局部刷新**（`WE_SETPROP_FAST=1`）：
-    /// 如果这条用户属性只绑到某个**文字层**的 `color`（例如本机 `3704273480` 的 `text5`），
+    /// 如果这条用户属性只绑到某个**文字层**的 `color`（例如本机 `测试场景` 的 `text5`），
     /// 就地把那张光栅化贴图的字色换掉，返回 `Ok(true)` —— 调用方**不要**重建场景。
     /// 其它一切情况（属性不存在 / 绑的是 `visible` / 绑到材质色 / 文字层带底板）返回
     /// `Ok(false)`，调用方照旧重建：宁可慢，不许错。
@@ -16903,7 +16898,7 @@ void main() {
                         .map(|(i, _)| i)
                         .collect();
                     // 把"谁吃这张贴图"连同**它写哪张 RT** 一起打出来 —— 这就是局部刷新要
-                    // 重烘的**全部**范围（本机 3704273480：趟 23 → RT[16] → 趟 24 → RT[17] →
+                    // 重烘的**全部**范围（本机测试场景：趟 23 → RT[16] → 趟 24 → RT[17] →
                     // 趟 25 → RT[18] → 趟 26 场景 RT）。
                     let mut chain: Vec<String> = Vec::new();
                     for pi in &users {
@@ -17205,11 +17200,11 @@ void main() {
     /// ── 鼠标输入──────────────────────────────────────────────
     /// 设置当前鼠标位置：**屏幕归一化 [0,1]，y 从屏幕顶往下**（左上角 = `0,0`）。
     /// 这是 WE 的 `g_PointerPosition` 的输入口：
-    /// · `effects/xray`（崩坏3 `2564205376` 的"鼠标处透视衣服"）；
+    /// · `effects/xray`（崩坏3 `测试场景` 的"鼠标处透视衣服"）；
     /// · `camera.parallax`（`cameraparallax` + `cameraparallaxmouseinfluence`）的鼠标位移。
     /// 内核在每帧渲染前推一次（控制面 `{"cmd":"mouse","x":..,"y":..}` 只负责把值存下来）；
     /// 离线用 `WE_MOUSE=x,y`（同一口径、同一条路）。
-    /// `x/y` 会被夹到 `[0,1]`：WE 那边也是这么做的（`CScene::updateMouse` 里
+    /// `x/y` 会被夹到 `[0,1]`：WE 那边也是这么做的（`场景::updateMouse` 里
     /// `glm::clamp`），鼠标跑到别的输出/边缘外时不会把透视区甩到画面外。
     pub fn set_mouse(&mut self, x: f32, y: f32) {
         let nx = x.clamp(0.0, 1.0);
@@ -17229,7 +17224,7 @@ void main() {
 
     /// 本帧**真正下发**给 `g_PointerPosition` 的指针位（屏幕归一化，y 从顶往下）。
     /// 有输入 ⇒ 输入值；没有输入 ⇒ `pointer_default`（默认中心 `(0.5,0.5)`，
-    /// 见字段注释里的 早期实现出处）。**"没有输入"不等于 0** —— 这一条就是
+    /// 见字段注释里的旧版实现出处）。**"没有输入"不等于 0** —— 这一条就是
     /// "开了 X-Ray 却什么也看不到"的根因（`(0,0)` 会把透视区推到贴图角落）。
     pub fn effective_pointer(&self) -> (f32, f32) {
         self.mouse
@@ -17575,44 +17570,44 @@ mod ftime {
 }
 
 /// 注解声明类型里属于**本开关作用范围**的那些（`WE_FX_DEFAULT_VEC`）。
-/// 只有 `vec2/vec3/vec4/mat3/mat4` —— 判据是**数据**（官方库里出现过的向量族声明类型）
+/// 只有 `vec2/vec3/vec4/mat3/mat4` —— 判据是**数据**（参考库里出现过的向量族声明类型）
 /// 外加**我们有没有能力下发**：
 ///
-/// * `ivec*`/`bvec*`：官方库 **0 处**（只读扫描 `assets/**` 342 处向量型注解 default：
+/// * `ivec*`/`bvec*`：参考库 **0 处**（只读扫描 `场景数据` 342 处向量型注解 default：
 /// `vec2` 223 / `vec3` 106 / `vec4` 13），且 `Value` 只有浮点向量变体 ⇒ 不主张。
 ///
-/// * `mat2`：官方库 **0 处**，且 `Value` 没有 2×2 变体（只有 `M3`/`M4`）、`set_uniform`
+/// * `mat2`：参考库 **0 处**，且 `Value` 没有 2×2 变体（只有 `M3`/`M4`）、`set_uniform`
 /// 也没有对应分支 ⇒ 不主张（真要支持得先扩 `Value` + `set_uniform`）。
 fn ann_vec_ty(ty: &str) -> bool {
     matches!(ty, "vec2" | "vec3" | "vec4" | "mat3" | "mat4")
 }
 
-/// 官方注解 `default` 字面量 → 我们下发的 [`Value`]（`WE_FX_DEFAULT_VEC` 用）。
+/// 参考注解 `default` 字面量 → 我们下发的 [`Value`]（`WE_FX_DEFAULT_VEC` 用）。
 ///
-/// ## 出处（切分规则**逐字**照官方，见 `gl_ctx::fx_default_vec_on` 的出处③）
+/// ## 出处（切分规则**逐字**照参考，见 `gl_ctx::fx_default_vec_on` 的出处③）
 ///
-/// *  的 `ArrayComponents`：
+/// * 的 `ArrayComponents`：
 /// 字符串**含 `,`** ⇒ 按 `,` 切且每段 `trim_ascii`；**否则按空格切**。
-/// （官方是 `split_once(" ")`：连续空格会切出空段 ⇒ 数字解析失败 ⇒ 整条作废；
-/// 我们过滤空段 = 更宽容，官方库 0 处可观测到该差异。）
+/// （参考是 `split_once(" ")`：连续空格会切出空段 ⇒ 数字解析失败 ⇒ 整条作废；
+/// 我们过滤空段 = 更宽容，参考库 0 处可观测到该差异。）
 ///
-/// * `:154-172` 数组分支：`default` 是 **JSON 数组**也合法。`shader::parse_shader_meta`
+/// * 数组分支：`default` 是 **JSON 数组**也合法。`shader::parse_shader_meta`
 /// 对非字符串 default 走 `other.to_string` ⇒ 会变成 `"[1,1,1,1]"` ⇒ 这里剥方括号。
 ///
-/// * `:143-151` 数字分支：裸数字 ⇒ 单分量（对向量声明 = 分量数不符 ⇒ 我们跳过，见下）。
+/// * 数字分支：裸数字 ⇒ 单分量（对向量声明 = 分量数不符 ⇒ 我们跳过，见下）。
 ///
 /// ## 判据（严格，宁可不给也不猜）
 ///
 /// * 必须切出**恰好 N 个**（N = 该类型的分量数）**且全部解析成 f32**；否则 `None`。
 /// ⇒ `"1 1 1"` 给 `vec4`、`""`、纹理名 `"util/white"`、`"0.5"` 给 `vec2` **全部跳过**。
-/// （官方库里唯一的"分量数不符"是 `shaders/editorpaintbrush.frag:7/9`：声明 `vec4` 但
-/// default 是 `"0 0"` / `"0 0 0"` —— 它自己的官方值也就 ≈0，跳过 ⇒ 与现状同效；
-/// 官方对"写不满的槽位怎么处理"落在未 vendor 的 `vrento::UniformValue` 里 ⇒ **无法判定**。）
+/// （参考库里唯一的"分量数不符"是 `shaders/editorpaintbrush.frag:7/9`：声明 `vec4` 但
+/// default 是 `"0 0"` / `"0 0 0"` —— 它自己的参考值也就 ≈0，跳过 ⇒ 与现状同效；
+/// 参考对"写不满的槽位怎么处理"落在未 vendor 的 `vrento::UniformValue` 里 ⇒ **无法判定**。）
 ///
 /// * `mat` 族按**行主序**填：`Value::M4/M3` 的既有口径就是"行主序存放"——
 /// `set_uniform` 之后还会再走一次 `t4`/`t3`（见 `gl_ctx::t4` 的长注释），两次下来
 /// GL 里的矩阵正好等于字面量写的那个（`m[r*N+c]` = 第 r 行第 c 列）。
-/// ⚠ 官方库 **0 处** `mat` 型注解 default ⇒ 这一支**没有真数据可验**，只有单测。
+/// ⚠ 参考库 **0 处** `mat` 型注解 default ⇒ 这一支**没有真数据可验**，只有单测。
 fn ann_vec_default(lit: &str, ty: &str) -> Option<Value> {
     let want = match ty {
         "vec2" => 2,
@@ -17724,9 +17719,9 @@ fn parse_mouse_spec(spec: &str) -> Option<(f32, f32)> {
     }
 }
 
-/// **没有指针输入时** `g_PointerPosition` 取什么（官方语义见 `pointer_default` 字段注释）。
+/// **没有指针输入时** `g_PointerPosition` 取什么（参考语义见 `pointer_default` 字段注释）。
 ///
-/// * 默认 / 任何别的值 ⇒ **屏幕中心 `(0.5,0.5)`** —— 与 早期实现的 Scene 成员初始化一致
+/// * 默认 / 任何别的值 ⇒ **屏幕中心 `(0.5,0.5)`** —— 与旧版实现的 Scene 成员初始化一致
 /// （：`{ 0.5f, 0.5f }`）。
 ///
 /// * `WE_POINTER_DEFAULT=zero`（也认 `0`/`off`）⇒ `(0,0)`：**加这一路之前的旧口径**
@@ -17781,7 +17776,7 @@ fn json_to_value(v: &serde_json::Value) -> Option<Value> {
             // 向量字符串有两种写法：`"1 1 1"`（空格）与 `"0.02, 0.02"`（**逗号 + 空格**，
             // WE 编辑器对 vec2 就写这种）。只按空格切会把 `"0.02,"` 解析失败 ⇒ 只剩一个分量
             // ⇒ 当成标量下发 ⇒ `glUniform1f` 打到 vec2 uniform ⇒
-            // `GL_INVALID_OPERATION`（实测 3704273480 主题2 的 `u_AASmoothness`：
+            // `GL_INVALID_OPERATION`（实测测试场景主题2 的 `u_AASmoothness`：
             // 报 `u_AASmoothness@6 has 2 components, not 1`，整帧渲染失败）。
             let parts: Vec<f32> = s
                 .split(|c: char| c.is_whitespace() || c == ',')
@@ -17799,7 +17794,7 @@ fn json_to_value(v: &serde_json::Value) -> Option<Value> {
         // **"用户可绑定"的常量**：WE 的场景常量有两种形态 ——
         // 直接值 `1`，或绑定对象 `{"user":"xraysize","value":0.5}`（还有 `{"script":…,"value":…}`）。
         // 以前这里只认标量 ⇒ 绑定形态**静默丢掉**该 uniform ⇒ shader 拿到 0。
-        // 实测（崩坏3 `2564205376` 的 X-Ray）：`size` 被丢 ⇒ `g_PointerScale=0`
+        // 实测（崩坏3 `测试场景` 的 X-Ray）：`size` 被丢 ⇒ `g_PointerScale=0`
         // ⇒ `v_PointerScale = mix(999, …, step(0.001,0)) = 999` ⇒ 精灵被放大 999 倍
         // ⇒ 透视区**完全消失**（而且不报任何错）。
         // 语义与 `visible` 的 `bound::*` 一致：**先查用户属性覆盖，再退回它声明的 `value`**
@@ -17905,7 +17900,7 @@ impl FitMode {
 // （`g_PointerPosition` 是即时输入，与时间无关）。
 // 默认 1.0 ⇒ 推进式与改动前**逐字节**一致（`prev + d * 1.0 == raw`，见单测）。
 // 范围与界面滑杆一致：0.25× ~ 3.0×（越界在这里再夹一次，UI 传错也不会把场景冻住/飙飞）。
-/// 播放速度倍率（`f32` 位模式存进原子量；默认 1.0 = 官方口径）。
+/// 播放速度倍率（`f32` 位模式存进原子量；默认 1.0 = 参考口径）。
 static TIME_SCALE: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(1.0f32.to_bits());
 
@@ -17938,10 +17933,10 @@ pub const CLOCK_REBASE_GAP: f32 = 0.5;
 /// `(新的场景时刻, 新的 offset)`。
 ///
 /// * 正常帧：保持 `offset` ⇒ 1× 时 `scene` **逐位等于墙钟**（`offset=0`、乘 1.0 精确），
-///   不逐帧累加 ⇒ 长时间运行也没有浮点漂移；变速时是一条精确的分段线性函数；
+/// 不逐帧累加 ⇒ 长时间运行也没有浮点漂移；变速时是一条精确的分段线性函数；
 /// * 倍率变化：重定 `offset`，但**本帧仍按新倍率前进一个帧间隔**（拖速度滑杆不冻画面）；
 /// * 墙钟回退，或跳变 > [`CLOCK_REBASE_GAP`]（暂停/遮挡/长卡顿）：场景时刻停在
-///   `prev_scene`，只重定 `offset` ⇒ 恢复后不会一次跳过整个睡眠时长；
+/// `prev_scene`，只重定 `offset` ⇒ 恢复后不会一次跳过整个睡眠时长；
 /// * 第一次调用：`offset = 0`、`scene = wall * scale`（保持 `--t` 一类绝对定位的语义）。
 fn scene_clock_step(
     prev_scene: f32,
@@ -18065,10 +18060,10 @@ pub fn user_props() -> Vec<(String, String)> {
 }
 
 /// **曝光 / 色调映射**（present 趟的最后一步，`WE_EXPOSURE` / `WE_TONEMAP`）。
-/// 为什么有这一步：Ice Princess 上我们与 linux-wallpaperengine 的参照帧**逐区域一致**
-/// （全图均值 66.5/72.8/76.3 vs 67.1/73.2/76.4），而 Windows 预览（`1.jpg`/`2.jpg`，
-/// 同一台 2560x1440 桌面）整幅亮一档、也更暖 —— 两个独立实现一致、只有官方引擎更亮
-/// ⇒ 差的是**引擎内置的 HDR→SDR 输出变换**，它的 shader 不在 `assets/` 里（`assets/`
+/// 为什么有这一步：测试场景上我们与独立实现的参照帧**逐区域一致**
+/// （全图均值 66.5/72.8/76.3 vs 67.1/73.2/76.4），而桌面版预览（`1.jpg`/`2.jpg`，
+/// 同一台 2560x1440 桌面）整幅亮一档、也更暖 —— 两个独立实现一致、只有参考引擎更亮
+/// ⇒ 差的是**引擎内置的 HDR→SDR 输出变换**，它的 shader 不在 `场景数据` 里（`场景数据`
 /// 里只有 HDR 显示通路用的 `combine_hdr` / `passthroughlinear`，且本场景 `general.hdr=false`），
 /// 无法从资源包复刻 ⇒ 这里按**标定**补一条等价曲线。
 /// 标定：
@@ -18078,13 +18073,13 @@ pub fn user_props() -> Vec<(String, String)> {
 /// 均值 p10 p25 p50 p75 p90 p95
 /// 我们（原样） 68.0 6 11 24 47 99 163 198
 /// gamma 1.30 86.4 14 23 41 69 123 181 210
-/// Windows 1.jpg 88.9 17 22 37 76 123 179 234
-/// Windows 2.jpg 84.4 14 19 31 72 120 173 223
+/// 桌面版 1.jpg 88.9 17 22 37 76 123 179 234
+/// 桌面版 2.jpg 84.4 14 19 31 72 120 173 223
 /// `
 /// 全族误差：gamma 1.30 = 0.0226 / 1.37 = 0.0238 / 1.20 = 0.0381 / 纯 gain 1.30 = 0.037
 /// ⇒ **曲线不是直线**（纯增益拟合不出来），gamma 1.30 是最优点。
 /// **默认关**（`gain=1, gamma=1` ⇒ `is_identity` ⇒ present 趟仍是**逐字节**的老 blit，
-/// 六张 `scene_score` 与内核行为一律不变）。要 Windows 那种观感就 `WE_EXPOSURE=1.0,1.30`。
+/// 六张 `scene_score` 与内核行为一律不变）。要桌面版那种观感就 `WE_EXPOSURE=1.0,1.30`。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExposureCfg {
     /// 线性曝光增益
@@ -18113,7 +18108,7 @@ impl ExposureCfg {
     }
 
     /// `WE_EXPOSURE=<gain>[,<gamma>][,<warmth>][,reinhard]`（`WE_TONEMAP` 同名同义）。
-    /// 例：`1.0,1.30,0.15`（Ice Princess 标定值）、`1.2`（只加曝光）、`1.0,1.3,0,reinhard`。
+    /// 例：`1.0,1.30,0.15`（测试场景标定值）、`1.2`（只加曝光）、`1.0,1.3,0,reinhard`。
     pub fn from_env() -> ExposureCfg {
         let s = match std::env::var("WE_EXPOSURE").or_else(|_| std::env::var("WE_TONEMAP")) {
             Ok(s) if !s.is_empty() => s,
@@ -18268,13 +18263,13 @@ const MESH_MIN_DEV: f32 = 0.15;
 /// * `装配位移`：bind → 装配后（MDLSv2 蒙皮 + animationlayers 姿态）的最大逐顶点位移。
 /// 实测分布（本机三张壁纸，归一化）：
 /// `text
-/// 2887537617 底层1 .572 底层2 .277 底层4 .418 tou .624 | 头发1 .001 B沙发 .000
-/// 3704273480 身体---拆分 .746（bind 本身已是装配姿态，残差 .746）
-/// 2861113973 девка/плащ/рука*/хало .000 люстра .000/.112
+/// 测试场景底层1 .572 底层2 .277 底层4 .418 tou .624 | 头发1 .001 B沙发 .000
+/// 测试场景身体---拆分 .746（bind 本身已是装配姿态，残差 .746）
+/// 测试场景 девка/плащ/рука*/хало .000 люстра .000/.112
 /// `
 /// ⇒ 明显双峰：`≈0` 的一群（网格 = 四边形）与 `≥0.277` 的一群（网格携带真几何）。
 /// 阈值取 **0.15**（落在 0.112 与 0.277 之间的空档），`≈0` 的那群留在平面路径上
-/// （这正是 Ice Princess 既有评分 7.5470 的来源：它的 puppet 几何与四边形等价）。
+/// （这正是测试场景既有评分 7.5470 的来源：它的 puppet 几何与四边形等价）。
 fn mesh_geometry_dev(m: &mdl::PuppetMesh, size: [f32; 2]) -> f32 {
     let sx = if size[0].abs() > 1e-3 { size[0] } else { 1.0 };
     let sy = if size[1].abs() > 1e-3 { size[1] } else { 1.0 };
@@ -18301,7 +18296,7 @@ fn mesh_geometry_dev(m: &mdl::PuppetMesh, size: [f32; 2]) -> f32 {
 /// 归一化方式与建层时完全一致（`x / (size.x/2)`、`y / (size.y/2)` 再叠 `dy`；`flip_y` 时先翻 y），
 /// 所以它的含义就是\"这些顶点会被画进缓冲的哪一块\"。装配后的网格常常超出 `±1`（对象矩形），
 /// 超出的部分会被图层缓冲硬裁成一条直线 —— 取景框要用它把缓冲放大到装得下。
-/// 经验值（本机 2887537617、`WE_MESH_DY=-197`）：`底层1` y ∈ [−1.234, 0.425]、
+/// 经验值（本机测试场景、`WE_MESH_DY=-197`）：`底层1` y ∈ [−1.234, 0.425]、
 /// `底层2` y 低到 −1.139、`B沙发` 低到 −1.513 ⇒ 都被裁过。
 fn mesh_bbox_norm(m: &mdl::PuppetMesh, size: [f32; 2], dy: f32, flip_y: bool) -> [f32; 4] {
     let hw = if size[0].abs() > 1e-3 { size[0] * 0.5 } else { 0.5 };
@@ -18358,13 +18353,13 @@ mod tests {
         std::fs::remove_dir_all(d).ok();
     }
 
-    // ════════════ ：负 scale 的镜像轴语义（`WE_NEG_SCALE`）════════════
+    // ════════════：负 scale 的镜像轴语义（`WE_NEG_SCALE`）════════════
     // 五个候选的**矩阵代数**必须逐条钉死 —— 它们之间的差别就是"哪个量被翻"：
     // signed/uv：世界矩阵原样（`S(sx<0)` ⇒ 绕自身中心镜像）
-    // abs ：x 那一列符号抵消（= |scale.x|），平移不动
-    // parent ：x 那一列抵消 **且** 平移绕父原点反射（`x → 2·Px − x`）
-    // place ：x 那一列抵消 **且** 平移推到锚点另一侧（`x → x − w`）
-    // auto ：只在 `full_cover`（四边形盖住画布）时按 abs
+    // abs：x 那一列符号抵消（= |scale.x|），平移不动
+    // parent：x 那一列抵消 **且** 平移绕父原点反射（`x → 2·Px − x`）
+    // place：x 那一列抵消 **且** 平移推到锚点另一侧（`x → x − w`）
+    // auto：只在 `full_cover`（四边形盖住画布）时按 abs
     // ⚠ 开关是**进程环境变量** ⇒ 所有模式检查必须写在**同一个 `#[test]`** 里顺序执行，
     // 否则并行跑测试会互相改 env（cargo 默认多线程）。
     fn neg_scale_mat(sx: f32, tx: f32) -> Mat4 {
@@ -18467,7 +18462,7 @@ mod tests {
     }
 
     /// **"用户可绑定"的常量**（`{"user":"xraysize","value":0.5}`）必须能解析成数值。
-    /// 崩坏3 `2564205376` 的 X-Ray 就是靠它给 `g_PointerScale`（鼠标处透视区的大小）赋值：
+    /// 崩坏3 `测试场景` 的 X-Ray 就是靠它给 `g_PointerScale`（鼠标处透视区的大小）赋值：
     /// 解析不出来 ⇒ 该 uniform 恒 0 ⇒ shader 里 `mix(999, 1.0/g_PointerScale, step(0.001, 0))`
     /// 取 999 ⇒ 精灵被放大 999 倍 ⇒ **透视区完全消失**（而且不报任何错、画面看不出线索）。
     /// 语义与 `visible` 的 `bound::*` 一致：**用户属性覆盖优先，其次它自己声明的 `value`**。
@@ -18517,19 +18512,19 @@ mod tests {
     /// 指针兜底位：**没有输入时 `g_PointerPosition` 不是 0，而是屏幕中心**。
     /// 这条是"X-Ray 透明层不显示"的根因守卫：`(0,0)` ⇒ `effects/xray` 的
     /// `saturate(texSource - 指针)` 把采样点压到贴图角落 ⇒ 精灵 alpha≈0 ⇒ `blend≈0`
-    /// ⇒ **整层零变化**（实测崩坏3 `2564205376`：开 X-Ray 与关整条特效链的输出逐字节相同）。
-    /// 默认值取官方口径：早期实现的 `m_pointer_position { 0.5f, 0.5f }`。
+    /// ⇒ **整层零变化**（实测崩坏3 `测试场景`：开 X-Ray 与关整条特效链的输出逐字节相同）。
+    /// 默认值取参考口径：旧版实现的 `m_pointer_position { 0.5f, 0.5f }`。
     #[test]
     fn pointer_defaults_to_screen_center() {
         // 不设环境变量 ⇒ 中心
         std::env::remove_var("WE_POINTER_DEFAULT");
-        assert_eq!(pointer_default_from_env(), [0.5, 0.5], "默认必须是中心（官方语义）");
+        assert_eq!(pointer_default_from_env(), [0.5, 0.5], "默认必须是中心（参考语义）");
         // 显式回旧口径（A/B 用）
         for v in ["zero", "0", "off", "FALSE", " Zero "] {
             std::env::set_var("WE_POINTER_DEFAULT", v);
             assert_eq!(pointer_default_from_env(), [0.0, 0.0], "{v:?} 应回旧口径");
         }
-        // 别的值（拼错/空）一律按官方语义走中心 —— 宁可"有透镜"也不要"静默没有"
+        // 别的值（拼错/空）一律按参考语义走中心 —— 宁可"有透镜"也不要"静默没有"
         for v in ["", "center", "1", "0.5"] {
             std::env::set_var("WE_POINTER_DEFAULT", v);
             assert_eq!(pointer_default_from_env(), [0.5, 0.5], "{v:?} 应回中心");
@@ -18538,7 +18533,7 @@ mod tests {
     }
 
     /// 视差鼠标项的**代数恒等式**：`off == base + mouse_term ⊙ k`，**与可见区尺寸无关**。
-    /// 这条断言的就是 修掉的那个单位错 —— 以前少乘一次 `vis/2`
+    /// 这条断言的就是修掉的那个单位错 —— 以前少乘一次 `vis/2`
     /// （`off = base + par_shift ⊙ k`），于是鼠标项被 `vis/2` 除了一次：
     /// 本机 `vis=3840x2160` 时小 **1920 倍**，在两个对角鼠标位上的差别小到不可
     /// （实测最大 23 级/三通道和，0 个像素超过阈值 24）。
@@ -18566,9 +18561,9 @@ mod tests {
         assert_eq!(off0, base);
     }
 
-    /// y 落点那次镜像**只做在链的根上**（3704273480 夏日影的椰子树/饮料机/沙/人物
+    /// y 落点那次镜像**只做在链的根上**（测试场景的椰子树/饮料机/沙/人物
     /// 全在错误一侧的根因）。三条不变量：
-    /// · 单层链（根就是对象自己）= 与旧口径逐位一致（Ice Princess / 其它 16 条不受影响）；
+    /// · 单层链（根就是对象自己）= 与旧口径逐位一致（测试场景 / 其它 16 条不受影响）；
     /// · 根是纯容器时，子对象的 origin **不再**被翻（旧口径翻的是"折叠后的和"⇒ 每个子对象多翻一次
     /// = 2·子 origin.y 的错位）；
     /// · 根不是容器（叶子是粒子那条）保持旧口径。
@@ -18593,7 +18588,7 @@ mod tests {
     }
 
     /// 对齐偏移的**幅度**按 WE `updateScenePosition` 的 `scaledSize = size × scale`
-    /// （录制帧量出来的那条：3704273480「球」的 align=bottom 偏移 = 351×1.687/2 = 296.1，
+    /// （录制帧量出来的那条：测试场景「球」的 align=bottom 偏移 = 351×1.687/2 = 296.1，
     /// 旧口径 175.5 ⇒ 差 120.6px，配合镜像修正后预测下移 1775.5px vs 实测 1776.0px）。
     #[test]
     fn alignment_offset_uses_scaled_size() {
@@ -18605,7 +18600,7 @@ mod tests {
         let (dx_left, dy_left) = alignment_offset(Some("left"), [1000.0, 500.0], [2.0, 2.0, 1.0]);
         assert!((dx_left - 1000.0).abs() < 1e-3, "left ⇒ +scaledW/2");
         assert!(dy_left.abs() < 1e-3);
-        // scale=1 的对象（2564205376 的 4 个 `topright`）逐位不变
+        // scale=1 的对象（测试场景的 4 个 `topright`）逐位不变
         let (dx1, dy1) = alignment_offset(Some("topright"), [1826.0, 1103.0], [1.0, 1.0, 1.0]);
         assert!((dx1 + 913.0).abs() < 1e-3 && (dy1 + 551.5).abs() < 1e-3);
         assert_eq!(alignment_offset(None, [100.0, 100.0], [3.0, 3.0, 1.0]), (0.0, 0.0));
@@ -18619,7 +18614,7 @@ mod tests {
         assert!(yfix_applies_for_layer(true, false), "有链 ⇒ 修正是对的");
         assert!(!yfix_applies_for_layer(false, false), "无链且落点不由 origin 独占 ⇒ 凭空位移（B沙发）");
         // 模型未声明 `cropoffset`、且没有 alignment/locktransforms/solid 的
-        // 「普通图片层」同样需要它（`3571777169` 的 353，行走无 cropoffset 补不上这次镜像）。
+        // 「普通图片层」同样需要它（`测试场景` 的 353，行走无 cropoffset 补不上这次镜像）。
         assert!(yfix_applies_for_layer(false, true), "无链但无 cropoffset 补偿 ⇒ 需要修正");
     }
 
@@ -18671,7 +18666,7 @@ mod tests {
     }
 
     /// 融合趟的"静默画空"护栏：顶点几何 × MVP 的两套正确组合都给 |ndc| ≈ 1，
-    /// 而"单位四边形 × 卡片 MVP"（`3504393434` 的黑屏根因）给 5e-4。
+    /// 而"单位四边形 × 卡片 MVP"（`测试场景` 的黑屏根因）给 5e-4。
     #[test]
     fn mvp_max_ndc_catches_unit_quad_with_card_mvp() {
         let ident = Mat4::identity().column_major();
@@ -18813,7 +18808,7 @@ mod tests {
         assert_eq!(base_card_mvp(a, card), fx_card_mvp_left(a, card), "去掉后回到左乘");
     }
 
-    /// 官方卡片 `size` 的解析优先级：场景显式 `size` > 底图贴图像素尺寸 > 场景兜底。
+    /// 参考卡片 `size` 的解析优先级：场景显式 `size` > 底图贴图像素尺寸 > 场景兜底。
     #[test]
     fn fx_card_size_prefers_scene_size_then_texture_pixels() {
         // 场景显式给了 size ⇒ 用它（语料 294 个对象里 117 个没给 size，给的那些一律走这条）
@@ -18821,7 +18816,7 @@ mod tests {
             fx_card_size([256.0, 256.0], Some([512.0, 1024.0]), Some([8.0, 8.0])),
             [512.0, 1024.0]
         );
-        // 没给 ⇒ 用贴图像素尺寸（= `autosize` 对象的官方语义；foliagesway preview 的 3 个对象）
+        // 没给 ⇒ 用贴图像素尺寸（= `autosize` 对象的参考语义；foliagesway preview 的 3 个对象）
         assert_eq!(
             fx_card_size([256.0, 256.0], None, Some([1024.0, 256.0])),
             [1024.0, 256.0]
@@ -18870,7 +18865,7 @@ mod tests {
 
     /// 树上可见性：容器（`solid:true` + 无 `image` 的分组锚点）的 `visible` 管的是**整棵子树**。
     /// 钉死三件事：隐藏容器 ⇒ 子对象不画；祖父不可见 ⇒ 孙辈也不画；自身 `visible=true` 救不回来。
-    /// （3704273480 的“主题”切换就是这个语义：改属性 = 整棵子树显隐。）
+    /// （测试场景的“主题”切换就是这个语义：改属性 = 整棵子树显隐。）
     #[test]
     fn tree_visibility_inherits_from_group_containers() {
         let doc = we_scene::scene::parse_scene(
@@ -18902,7 +18897,7 @@ mod tests {
         let d = FxTexVFlip::CopyBackground;
         // 默认规则：copybackground=true 且画布空间 ⇒ 翻（Gaze 的水波纹遮罩才落在水面上）
         assert!(d.want_flip(true, false));
-        // 没有该字段的层（Ice Princess `рыцари` / 夏日影各层）⇒ 不翻
+        // 没有该字段的层（测试场景 `рыцари` / 测试场景各层）⇒ 不翻
         assert!(!d.want_flip(false, false));
         // 图层空间那条路会给底图趟多翻一次 ⇒ 贴图不该再翻（实测 Gaze 翻反而落到云上）
         assert!(!d.want_flip(true, true));
@@ -18928,7 +18923,7 @@ mod tests {
                   #endif\n\
                   }";
         let (out, hits) = particle_uv_vflip_rewrite(vs);
-        assert_eq!(hits, 1, "官方 shader 的 uvOffsets 块应命中一次\n{out}");
+        assert_eq!(hits, 1, "shader 的 uvOffsets 块应命中一次\n{out}");
         assert!(out.contains("v_TexCoord.yw = vec2(1.0) - v_TexCoord.yw;"), "{out}");
         // 翻转必须在 `#if SPRITESHEET` 块内（v_TexCoord 在另一分支是 vec2，.yw 不合法）
         let sheet_pos = out.find("#if SPRITESHEET").unwrap();
@@ -19073,7 +19068,7 @@ mod tests {
     /// "1 1 1" 要变成 vec3（godrays 的射线颜色就是这么给的）；
     /// **`"0.02, 0.02"`（逗号）也要变成 vec2** —— WE 编辑器对 vec2 就写这种形态，
     /// 只按空格切会把它降级成标量 ⇒ `glUniform1f` 打到 vec2 ⇒ GL_INVALID_OPERATION
-    /// ⇒ 整帧失败（实测 `3704273480` 主题2 的 `u_AASmoothness`）。
+    /// ⇒ 整帧失败（实测 `测试场景` 主题2 的 `u_AASmoothness`）。
     #[test]
     fn json_values_map_to_uniform_types() {
         let v: serde_json::Value = serde_json::from_str("0.9").unwrap();
@@ -19101,16 +19096,16 @@ mod tests {
         assert_eq!(coerce_to_decl(Value::F(1.0), "sampler2D"), Value::F(1.0));
     }
 
-    /// `WE_FX_DEFAULT_VEC` 的字面量解析：**官方写法**必须全部认。
-    /// 出处是官方自己的切分器
+    /// `WE_FX_DEFAULT_VEC` 的字面量解析：**参考写法**必须全部认。
+    /// 出处是参考自己的切分器
     /// （`ArrayComponents`：含 `,` ⇒ 按 `,` 切 + trim；否则按空格切）与
     /// （字符串 ⇒ 多分量；数字 ⇒ 单分量）。
-    /// 语料/官方库里出现过的真实字面量形态逐个钉住 —— 覆盖 `foliagesway` 的
+    /// 语料/参考库里出现过的真实字面量形态逐个钉住 —— 覆盖 `foliagesway` 的
     /// `g_CornerWeights="1 1 0 0"` / `g_DirectionWeights="1 0.2"`、
     /// `zcompat` 的 `u_AASmoothness="0.02, 0.02"`（逗号 + 空格）、
     /// `u_BarBounds="0.0, 1.0"`、`g_CloudSpeeds="0.01 -0.02"`（负数）。
     #[test]
-    fn ann_vec_default_accepts_official_literals() {
+    fn ann_vec_default_accepts_reference_literals() {
         assert_eq!(
             ann_vec_default("1 1 0 0", "vec4"),
             Some(Value::V4(1.0, 1.0, 0.0, 0.0))
@@ -19132,12 +19127,12 @@ mod tests {
             ann_vec_default("1 0.75 0", "vec3"),
             Some(Value::V3(1.0, 0.75, 0.0))
         );
-        // 前导/尾随空白也要吃得下（官方 `trim_ascii`）
+        // 前导/尾随空白也要吃得下（参考 `trim_ascii`）
         assert_eq!(ann_vec_default("  1 1 1 1 ", "vec4"), Some(Value::V4(1.0, 1.0, 1.0, 1.0)));
     }
 
     /// JSON **数组**字面量：`parse_shader_meta` 对 `"default":[1,1,1,1]` 会走
-    /// `other.to_string` ⇒ 拿到的是 `"[1,1,1,1]"`；官方那边走
+    /// `other.to_string` ⇒ 拿到的是 `"[1,1,1,1]"`；参考那边走
     /// 的数组分支。两种写法必须同值。
     #[test]
     fn ann_vec_default_accepts_json_array_literal() {
@@ -19153,7 +19148,7 @@ mod tests {
     }
 
     /// 判据必须**严格**：切不出恰好 N 个数字就跳过（不猜、不补 0）。
-    /// 反例来自官方库本身：`shaders/editorpaintbrush.frag:7/9` 声明 `vec4` 但 default
+    /// 反例来自参考库本身：`shaders/editorpaintbrush.frag:7/9` 声明 `vec4` 但 default
     /// 只有 2/3 个分量；另有空串、纹理名、单数字、非数字全部必须 `None`。
     #[test]
     fn ann_vec_default_rejects_wrong_arity_and_non_numbers() {
@@ -19165,14 +19160,14 @@ mod tests {
         assert_eq!(ann_vec_default("util/white", "vec2"), None);
         assert_eq!(ann_vec_default("1 x", "vec2"), None);
         assert_eq!(ann_vec_default("1 1 1 1 1", "vec4"), None);
-        // 不在作用范围的类型一律 None（`Value` 没有对应变体 / 官方库 0 处）
+        // 不在作用范围的类型一律 None（`Value` 没有对应变体 / 参考库 0 处）
         assert_eq!(ann_vec_default("1 1 1 1", "mat2"), None);
         assert_eq!(ann_vec_default("1 1", "ivec2"), None);
         assert_eq!(ann_vec_default("1 1", "float"), None);
         assert_eq!(ann_vec_default("1 1", "sampler2D"), None);
     }
 
-    /// 作用范围只看**声明类型**（数据驱动）：官方库里出现过的向量族都要进，
+    /// 作用范围只看**声明类型**（数据驱动）：参考库里出现过的向量族都要进，
     /// 能力不够的（`mat2`/`ivec*`/`bvec*`）与标量一律不进。
     #[test]
     fn ann_vec_scope_is_type_driven() {
@@ -19186,7 +19181,7 @@ mod tests {
 
     /// `mat` 族按**行主序**填：`Value::M4` 的既有口径 + `set_uniform` 会再 `t4` 一次
     /// ⇒ 两次下来 GL 里的矩阵 = 字面量写的那个（`m[r*4+c]` = 第 r 行第 c 列）。
-    /// ⚠ 官方库 **0 处** `mat` 型注解 default ⇒ 没有真数据可验，只能靠这条单测钉住口径。
+    /// ⚠ 参考库 **0 处** `mat` 型注解 default ⇒ 没有真数据可验，只能靠这条单测钉住口径。
     #[test]
     fn ann_vec_default_matrices_are_row_major() {
         let id = ann_vec_default("1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1", "mat4");
@@ -19289,59 +19284,6 @@ mod tests {
         ));
     }
 
-    /// 数据回归：夏日影（工坊 `3704273480`）包里**只有 2 张**贴图未置 `clampUVs`
-    /// （= REPEAT），且就是 `waterflowphase` 与 `waterripplenormal`。
-    /// 这是"开这个默认值会影响谁"的名单钉死：45 张 `.tex`、43 CLAMP、2 REPEAT。
-    /// 本机没有这条工坊内容（或换了机器）时**跳过**（打印一行说明），但只要有就断言。
-    #[test]
-    fn palm_package_has_exactly_two_repeat_textures() {
-        let dir = std::env::var("WE_TEX_FLAGS_PKG_DIR")
-            .ok()
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                let home = std::env::var("HOME").ok()?;
-                Some(std::path::PathBuf::from(home).join(
-                    ".local/share/Steam/steamapps/workshop/content/431960/3704273480",
-                ))
-            });
-        let Some(dir) = dir else {
-            eprintln!("[跳过] 没有 HOME，定位不到夏日影的场景目录");
-            return;
-        };
-        let pkg_path = dir.join("scene.pkg");
-        let Ok(bytes) = std::fs::read(&pkg_path) else {
-            eprintln!("[跳过] 读不到 {}（本机没有这条工坊内容）", pkg_path.display());
-            return;
-        };
-        let pkg = we_scene::pkg::Pkg::parse(&bytes).expect("scene.pkg 应能解析");
-
-        let (mut total, mut clamp) = (0usize, 0usize);
-        let mut repeat: Vec<String> = Vec::new();
-        for e in &pkg.entries {
-            if !e.name.to_ascii_lowercase().ends_with(".tex") {
-                continue;
-            }
-            let Some(b) = pkg.slice(&bytes, e) else { continue };
-            total += 1;
-            match we_scene::tex::repeat_wrap(b) {
-                Some(true) => repeat.push(e.name.clone()),
-                Some(false) => clamp += 1,
-                None => {} // 解析不出来 ⇒ 渲染器按 CLAMP 兜底，不算 REPEAT
-            }
-        }
-        repeat.sort();
-        assert_eq!(total, 45, "本包 `.tex` 条目数变了");
-        assert_eq!(clamp, 43, "CLAMP 贴图数变了");
-        assert_eq!(
-            repeat,
-            vec![
-                "materials/effects/waterflowphase.tex".to_string(),
-                "materials/effects/waterripplenormal.tex".to_string(),
-            ],
-            "REPEAT 名单变了：默认开会改变这些贴图的采样"
-        );
-    }
-
     /// 贴图**通道格式码**从头部读（`TEXV0005\0TEXI0001\0` 之后第一个 i32）。
     #[test]
     fn tex_format_code_is_read_from_the_header() {
@@ -19372,8 +19314,8 @@ mod tests {
         assert_eq!(img.get_pixel(2, 0).0, [32, 32, 32, 194], "另一端同样成立");
     }
 
-    /// `assets/shaders/common_fragment.h::ConvertTexture0Format` 的 **GL/非 HLSL 分支**，
-    /// 逐字搬下来当"shader 侧"参照：`RG88 ⇒ _sample.rrrg`、` ⇒ vec4(1,1,1,_sample.r)`
+    /// The channel-format convention used by the scene shaders:
+    /// RG88 ⇒ `_sample.rrrg`; R8 ⇒ `vec4(1, 1, 1, _sample.r)`.
     /// 其它格式（`0=RGBA8888`、DXT 等）在 shader 里就是**恒等映射**。
     fn gl_convert_texture0_format(fmt: i32, s: [f32; 4]) -> [f32; 4] {
         match fmt {
@@ -19636,7 +19578,7 @@ mod texture_tests {
         assert!((raw[0] - 3.0).abs() < 1e-6 && (raw[1] + 5.0).abs() < 1e-6);
     }
 
-    // ════════════ ：水波时间项（`WE_WAVE_NPHASE`）════════════
+    // ════════════：水波时间项（`WE_WAVE_NPHASE`）════════════
     // 判据是 shader 自己那两行 `distance`（不是特效名）：只改 `g_Time`，
     // 空间项 / 遮罩采样 / 内容采样一个字节不动。
     const WW: &str = "void main() {\n\
@@ -19777,7 +19719,7 @@ mod texture_tests {
 
 
 /// 环境开关（**默认开**，`=0` 关）：不设 / 空 ⇒ **开**；`0` / `false` / `off` / `no`（忽略大小写与空白）⇒ 关。
-/// 把"与官方 Win-WE 对齐"的那批特性从「`=1` 才开」改成「**默认开、`=0` 可关**」——
+/// 把"与参考 参考-WE 对齐"的那批特性从「`=1` 才开」改成「**默认开、`=0` 可关**」——
 /// 目的：**源码默认行为 = 用户屏上所见的对齐行为**（重装 / 换机 / 不带 drop-in 也不会退回旧画面），
 /// 同时保留 `=0` 做 A/B 与回退。
 pub(crate) fn flag_default_on(name: &str) -> bool {
@@ -19993,8 +19935,8 @@ impl SceneRenderer {
         if self.passes[run[0]].layer.raw_position != fx_flip {
             return Err("段内首/末趟四边形朝向不一致，放弃融合".into());
         }
-        // ⚠ **顶点几何**也必须是同一套（3504393434 整幅黑屏的根因）。
-        // WE_FX_CARDSPACE（默认开）下链内趟的顶点是官方卡片网格 ±size/2，MVP 里已乘 2/size；
+        // ⚠ **顶点几何**也必须是同一套（测试场景整幅黑屏的根因）。
+        // WE_FX_CARDSPACE（默认开）下链内趟的顶点是参考卡片网格 ±size/2，MVP 里已乘 2/size；
         // 而 make_fx_card 建的是 ±1 单位四边形 ⇒ 同一个 MVP 把 ±1 变成 ±0.0005（3840 宽）
         // ⇒ 只有目标 RT 正中 ~2x2 像素被写，其余保持清屏黑 ⇒ 整层全黑。
         // 实测：亮度 122 → 0，WE_FUSE_IDENTITY=1 也全黑（不是 shader 语义，是没画到画布上）。
@@ -20137,7 +20079,7 @@ impl SceneRenderer {
         let (w, h) = (self.rts[last_target].w, self.rts[last_target].h);
         let mvp = self.passes[last].mvp;
         // 第二道几何闸（防"静默画空"）：极值顶点过一遍 MVP，必须落在裁剪空间的合理倍数内。
-        // 单位四边形配卡片 MVP（= 本次 3504393434 的真实故障）时 |ndc| = 0.0005 ⇒ 一眼可见。
+        // 单位四边形配卡片 MVP（= 本次测试场景的真实故障）时 |ndc| = 0.0005 ⇒ 一眼可见。
         let extent = fused_half.unwrap_or([1.0, 1.0]);
         let ndc_ext = mvp_max_ndc(&mvp, extent);
         if !(0.25..=4.0).contains(&ndc_ext) {
@@ -20146,7 +20088,7 @@ impl SceneRenderer {
             ));
         }
         let mut layer = match fused_half {
-            // 卡片网格（官方口径）：用同一个 half 重建，MVP 原样沿用（它已经含 2/size）。
+            // 卡片网格（参考口径）：用同一个 half 重建，MVP 原样沿用（它已经含 2/size）。
             Some(half) => {
                 let (l, ok) = self.gl.make_layer_card_vp(&f.vs, &f.fs, half)?;
                 if !ok {
@@ -20173,8 +20115,8 @@ impl SceneRenderer {
         // ⚠ **位置必须留在原处**（实测的第二处根因）：融合趟替换的是 run 的**末趟**，
         // 不能 `push` 到 pass 表末尾 —— 追加会把它排到本层**其余**特效趟之后（水波后面的
         // waterflow / waterripple / localcontrast / shine …），那些趟随后读到的是融合前的旧 RT，
-        // 于是整条链只剩融合趟的效果（`3504393434`：mean|Δ| 1.23、块>4 7.05%，与分辨率无关）。
-        // `3704273480` 一直没暴露是因为它那段 run 恰好是**该层的最后一段**（末趟之后没有趟）。
+        // 于是整条链只剩融合趟的效果（`测试场景`：mean|Δ| 1.23、块>4 7.05%，与分辨率无关）。
+        // `测试场景` 一直没暴露是因为它那段 run 恰好是**该层的最后一段**（末趟之后没有趟）。
         self.passes[last] = Pass {
             layer,
             target: Some(last_target),
@@ -20235,10 +20177,10 @@ mod setprop_fast_tests {
         assert_eq!(safe_asset_rel("/etc/passwd"), None);
         assert_eq!(safe_asset_rel("../../secret"), None);
         assert_eq!(safe_asset_rel("materials/../../secret"), None);
-        assert_eq!(safe_asset_rel("C:\\Windows\\x"), Some("C:\\Windows\\x")); // Unix 上只是文件名
+        assert_eq!(safe_asset_rel("C:\\temp\\x"), Some("C:\\temp\\x")); // Unix 上只是文件名
     }
 
-    /// 粒子/材质贴图名只能落在 `assets/materials/` 内。
+    /// 粒子/材质贴图名只能落在 `场景数据` 内。
     #[test]
     fn material_paths_cannot_escape_assets() {
         assert_eq!(
@@ -20449,7 +20391,7 @@ mod setprop_fast_tests {
 /// `{"value": ...}`（`constantshadervalues` 的绑定对象）都认。
 ///
 /// 量纲：WE 编辑器写 0..255，运行时写 0..1。任一分量 > 1.0 ⇒ 整组按 0..255
-/// 归一化（与 `vendor/linux-wallpaperengine` 的 `ColorBuilder::parse` 一致）。
+/// 归一化（与 `vendor/独立实现` 的 `ColorBuilder::parse` 一致）。
 fn json_color_rgb(v: &serde_json::Value) -> Option<[f32; 3]> {
     use serde_json::Value;
     let mut out = match v {

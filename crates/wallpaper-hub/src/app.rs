@@ -155,7 +155,7 @@ pub struct AppModel {
     discover_thumb_raw: HashMap<String, Vec<u8>>,
     discover_loading: bool,
     /// 上一次搜索**页面里** `filedetails/?id=` 链接的出现次数（含重复）。
-    /// 与 `discover_items.len()` 一起显示，就是为了把"页面里同一 id 出现两次"（Steam 常态，
+    /// 与 `discover_items.len` 一起显示，就是为了把"页面里同一 id 出现两次"（Steam 常态，
     /// 每条两处链接）和"上屏列表里同一 id 出现两次"（**不许发生**）分清楚。
     discover_links: usize,
     /// 上屏前按 id 折叠掉的重复条数（`workshop::dedupe_by_id`；正常 0）
@@ -171,7 +171,7 @@ pub struct AppModel {
     discover_sort: usize,
     /// 「已安装」页当前页（本地列表，`PAGE_SIZE` 条一页）。筛选/搜索一变就回到第 1 页。
     installed_page: u32,
-    /// 工坊页筛选，**与 Win 版 WE 面板同构**（黑名单取反 / 默认值照抄；语义见
+    /// 工坊页筛选，**与桌面版 WE 面板同构**（黑名单取反 / 默认值沿用；语义见
     /// `workshop::Filter::query`）。持久化见 `Config::workshop_filter_state`。
     discover_filter: workshop::Filter,
     /// 折叠态：`键 = 是否展开`（[`FILTER_PANEL_KEY`] = 整个「筛选」区，其余是组键）。
@@ -187,7 +187,7 @@ pub struct AppModel {
     /// 就能一眼看出"5 次点击 → 1 次放行 → 1 次搜索"这条链，而不会把**重试**误读成
     /// "又搜了一次"（重试发生在一次搜索内部，见 `workshop::Stats::retries`）。
     filter_searches: usize,
-    /// 上一次放行那一刻的 `workshop::browse_fetch_count()`；搜索回来时相减 =
+    /// 上一次放行那一刻的 `workshop::browse_fetch_count`；搜索回来时相减 =
     /// 这一次筛选真实打了 Steam 几次（组合多选时 > 1）
     filter_fetch_mark: u64,
     /// 上一次搜索结果里 Steam 报的**工坊总条数**（筛选生效的硬证据，界面显示"共 N 条"）
@@ -196,7 +196,7 @@ pub struct AppModel {
     discover_queries: usize,
     /// **脚本化拖动**（只给验收用）：本机是 Wayland，没有输入模拟工具，点不动 UI 滑杆。
     /// 这条会按 10 ms 一拍、把同一个 `Message::TimeScaleSet/MusicVolumeSet` 连续喂进来
-    /// （= 真拖动时滑杆回调喂的那条），从而走**完全相同**的 update → 出站队列 → 内核 链路。
+    /// （= 真拖动时滑杆回调喂的那条），从而走**完全相同**的 update → 出站队列 → 内核链路。
     /// `None` = 没在脚本拖动。
     drag: Option<Drag>,
     /// 脚本化拖动的**起始时刻**（`WPHUB_DRAG_DELAY_MS`，默认 0）：给第一屏缩略图解码留时间，
@@ -205,7 +205,7 @@ pub struct AppModel {
     /// 只给截图用：`--workshop-select <工坊id>` —— 工坊页结果回来后选中这条
     /// （= 点一下缩略图，走**完全相同**的 `Message::SelectWorkshop`）。本机没有输入模拟工具。
     pending_workshop_select: Option<String>,
-    /// 卡片尺寸档（小/中/大 三档，见 [`CARD_SIZES`]；默认中 = 280×158，= 上一轮的「大」）。
+    /// 卡片尺寸档（小/中/大三档，见 [`CARD_SIZES`]；默认中 = 280×158，= 上一轮的「大」）。
     /// 只影响**渲染尺寸**，不落盘 —— 换了档立刻按新宽度重排（列数/行数都跟着窗口算），
     /// 因此**重启后仍回到「中」**（用户要求：不能每次弹回小）。
     card_idx: usize,
@@ -222,7 +222,7 @@ pub struct AppModel {
     /// 主窗口的**逻辑宽度**（订阅 iced 的 resize 事件拿到）。
     /// 方块缩略图靠它自己算"每行放几个"，不写死列数。
     win_w: f32,
-    /// 窗口逻辑高度（订阅 resize 得到）。Windows 版布局按行高自动分配，不再用它算筛选面板上限。
+    /// 窗口逻辑高度（订阅 resize 得到）。桌面版布局按行高自动分配，不再用它算筛选面板上限。
     win_h: f32,
 
     // ── WE 皮肤：详情面板 / 逐壁纸属性编辑 ──────────────────────────────
@@ -231,7 +231,7 @@ pub struct AppModel {
     /// 属性面板里当前展开取色的属性键
     open_color: Option<String>,
     /// 只给截图用（`--open-color <键>`）：**第一次**选中壁纸时把这条属性展开成色盘，
-    /// 之后照常收起（`take()` ⇒ 一次性）。
+    /// 之后照常收起（`take` ⇒ 一次性）。
     pending_open_color: Option<String>,
     /// 逐壁纸属性覆盖：id → (键 → 值)。
     /// **数据驱动**：键与类型全部来自 `project.json` 的 `general.properties`
@@ -244,7 +244,7 @@ pub struct AppModel {
     clip_out: Option<String>,
     /// 右侧详情面板是否显示（顶栏「显示」按钮）
     show_panel: bool,
-    /// 已安装/创意工坊页左侧筛选栏是否展开（280px 竖向筛选栏；比 Windows 的 230px 宽）
+    /// 已安装/创意工坊页左侧筛选栏是否展开（280px 竖向筛选栏；比桌面版的 230px 宽）
     browse_filter_open: bool,
     /// 迷你模式：只显示右侧属性面板（窗口位置不动）。
     mini: bool,
@@ -284,7 +284,7 @@ pub struct AppModel {
     /// 预览图尺寸缓存（选中时算一次，状态条显示用；不每帧读文件）
     dims: HashMap<String, (u32, u32)>,
     /// 面板顶部大图**实际用的文件**（id → 路径）。默认就是封面；包内若有
-    /// **像素比封面更大**的本地图（`select()` 时扫一遍目录）则记成那张 —— 见「优先用大图」。
+    /// **像素比封面更大**的本地图（`select` 时扫一遍目录）则记成那张 —— 见「优先用大图」。
     preview_src: HashMap<String, PathBuf>,
     /// 上面那张大图的**原始像素**（id → (w,h)）。显示尺寸按它算：**不放大**超过这个像素。
     /// 与 `dims`（封面 preview 的尺寸，缩略图 chips 显示用）分开存，别混。
@@ -401,11 +401,11 @@ pub enum Message {
     WallpaperFpsReset,
     /// 设置页：全局默认帧率（没有单独配置的壁纸跟随它）
     GlobalFpsSet(u64),
-    /// 高级：渲染尺寸 物理(锐) ↔ 逻辑(省 GPU)
+    /// 高级：渲染尺寸物理(锐) ↔ 逻辑(省 GPU)
     PerfScaleToggle,
-    /// 高级：特效链 全部 ↔ 静态帧（省电：出一帧满特效画面后冻结，0 出帧）
+    /// 高级：特效链全部 ↔ 静态帧（省电：出一帧满特效画面后冻结，0 出帧）
     PerfEffectsToggle,
-    /// 高级：睡眠策略循环 从不 → 全屏时 → 最大化时
+    /// 高级：睡眠策略循环从不 → 全屏时 → 最大化时
     PerfSleepCycle,
     /// 把当前四项立刻再下发一次（内核重启后不用重开界面）
     PerfPush,
@@ -530,7 +530,7 @@ pub enum Message {
     PropsShareJson,
     /// 「您的预设·重置」：丢掉这条壁纸的所有改动，回到 project.json 的默认值（并下发）
     PropsReset,
-    /// 左侧筛选栏（Windows 版布局）：展开/收起
+    /// 左侧筛选栏（桌面版布局）：展开/收起
     ToggleBrowseFilter,
     /// 迷你模式：折叠左侧浏览区，只保留右侧属性面板（方便调亮度等）
     ToggleMini,
@@ -578,7 +578,7 @@ pub enum Message {
     ShowWindow,
     /// 托盘「退出」：唯一退出口（先停内核，再退事件循环）
     Quit,
-    /// SIGTERM / SIGINT：与托盘「退出」走**同一条** `quit()`
+    /// SIGTERM / SIGINT：与托盘「退出」走**同一条** `quit`
     Signal(String),
 }
 
@@ -685,11 +685,11 @@ fn msg_stats_bump(m: &Message) {
     MSG_COUNTS[msg_bucket(m)].fetch_add(1, Ordering::Relaxed);
 }
 
-/// 单次 `update()` 的**最坏耗时**（微秒）—— 用来回答"UI 到底卡没卡"：
+/// 单次 `update` 的**最坏耗时**（微秒）—— 用来回答"UI 到底卡没卡"：
 /// 只要它远小于一帧（60fps = 16.7ms），用户就感觉不到卡顿。
 static UPD_MAX_US: AtomicU64 = AtomicU64::new(0);
 
-/// 放在 `update()` 门口；靠 Drop 记录耗时（早退分支也能记上）。
+/// 放在 `update` 门口；靠 Drop 记录耗时（早退分支也能记上）。
 struct UpdateTimer(std::time::Instant);
 
 impl Drop for UpdateTimer {
@@ -733,10 +733,10 @@ impl cosmic::Application for AppModel {
         &mut self.core
     }
 
-    /// ★ 关窗口 = **真的关窗口**（Windows 习惯），不是最小化、也不是退出进程。
+    /// ★ 关窗口 = **真的关窗口**（桌面版习惯），不是最小化、也不是退出进程。
     ///
     /// 标题栏关闭按钮（libcosmic 自绘的 CSD）走的是 `cosmic::Action::Close`：
-    /// 默认实现会 `window::close()` 直接销毁窗口，`close_requests` 订阅根本收不到。
+    /// 默认实现会 `window::close` 直接销毁窗口，`close_requests` 订阅根本收不到。
     /// 返回一条消息即可接管关闭：`Message::WindowClose` 会销毁主窗口；
     /// 应用本身是 iced daemon（零窗口时事件循环继续跑），托盘、内核、壁纸都不受影响。
     fn on_app_exit(&mut self) -> Option<Self::Message> {
@@ -749,7 +749,7 @@ impl cosmic::Application for AppModel {
     /// 主窗口要在这里清掉 `core.main_window_id`，托盘下次「显示主窗口」才会走重建分支。
     /// `core.exit_on_main_window_closed` 是 false（`settings.exit_on_close(false)`），
     /// 且 libcosmic 用 `iced::daemon` 起事件循环（零窗口不退出），所以进程和内核都
-    /// 继续活着 —— 退出只走托盘「退出」/ SIGTERM 那一条 `quit()`。
+    /// 继续活着 —— 退出只走托盘「退出」/ SIGTERM 那一条 `quit`。
     fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Self::Message> {
         eprintln!("[close] 表面 {id:?} 已销毁");
         Some(Message::WindowDestroyed(id))
@@ -794,7 +794,7 @@ impl cosmic::Application for AppModel {
             // `discover` 是旧名字，发现页已删除 ⇒ 落到创意工坊。
             "workshop" | "discover" => 1,
             "downloads" | "download" => 2,
-            // 兼容旧名字：行为/显示器/状态/参数 都落到设置页
+            // 兼容旧名字：行为/显示器/状态/参数都落到设置页
             "settings" | "behavior" | "displays" | "status" | "props" => 3,
             _ => 0,
         };
@@ -812,11 +812,11 @@ impl cosmic::Application for AppModel {
             .map(|s| s.to_string());
 
         // 验收专用（本机 Wayland 下没有输入模拟工具）：
-        //   --card-size 小|中|大|0..2     卡片档（走和「尺寸」滑杆**完全相同**的 Message）
-        //   --time-scale <0.25..3>        单次设播放速度（走 TimeScaleSet）
-        //   --volume <0..100>             单次设场景音频音量（走 MusicVolumeSet）
-        //   --drag-time-scale from:to[:steps] / --drag-volume from:to[:steps]
-        //        按 10 ms 一拍连续喂同一个 Message（= 拖动），用来量**端到端**节流
+        // --card-size 小|中|大|0..2 卡片档（走和「尺寸」滑杆**完全相同**的 Message）
+        // --time-scale <0.25..3> 单次设播放速度（走 TimeScaleSet）
+        // --volume <0..100> 单次设场景音频音量（走 MusicVolumeSet）
+        // --drag-time-scale from:to[:steps] / --drag-volume from:to[:steps]
+        // 按 10 ms 一拍连续喂同一个 Message（= 拖动），用来量**端到端**节流
         let arg_of = |name: &str| -> Option<String> {
             args.iter()
                 .position(|a| *a == name)
@@ -966,9 +966,9 @@ impl cosmic::Application for AppModel {
 
         let start_native = config.backend_native;
         // ★ 2026-10-15：连上内核时"自动推进上次应用"的总开关。
-        //   默认取持久配置（`Config::auto_apply_last`，默认 true = "内核空闲时补一条"）；
-        //   `--no-auto-apply` / `WPHUB_NO_AUTO_APPLY=1` 本次会话强制关（一个字也不推）。
-        //   注意：**无论开关如何，内核正在播的那条永远不会被换掉**（见 `decide_auto_apply`）。
+        // 默认取持久配置（`Config::auto_apply_last`，默认 true = "内核空闲时补一条"）；
+        // `--no-auto-apply` / `WPHUB_NO_AUTO_APPLY=1` 本次会话强制关（一个字也不推）。
+        // 注意：**无论开关如何，内核正在播的那条永远不会被换掉**（见 `decide_auto_apply`）。
         let no_auto_apply = args.contains(&"--no-auto-apply")
             || matches!(
                 std::env::var("WPHUB_NO_AUTO_APPLY").ok().as_deref(),
@@ -1050,7 +1050,7 @@ impl cosmic::Application for AppModel {
             filter_fetch_mark: 0,
             discover_total: None,
             discover_queries: 0,
-            // 卡片尺寸 / 播放速度 / 场景音频音量（速度 1.0 = 官方口径；
+            // 卡片尺寸 / 播放速度 / 场景音频音量（速度 1.0 = 参考口径；
             // 音量默认 100% —— **不读**系统音量：那是别的东西，读进来就跟着 PC 的音量条跑了）
             card_idx: card_size_arg.unwrap_or(CARD_DEFAULT),
             drag_start: drag.as_ref().map(|_| {
@@ -1166,7 +1166,7 @@ impl cosmic::Application for AppModel {
 
         // 「宣传图」**默认开**（见 `Config::show_promo`：用户要"放回来/默认展示"）。
         // 本次会话想临时改：
-        //   --promo / --no-promo（启动参数）  或  WPHUB_PROMO=1 / =0（环境变量，供脚本用）
+        // --promo / --no-promo（启动参数） 或 WPHUB_PROMO=1 / =0（环境变量，供脚本用）
         // 只改本次会话的内存值；要长期生效用设置页那个开关（它会持久化）。
         if args.contains(&"--promo") {
             app.config.show_promo = true;
@@ -1204,12 +1204,12 @@ impl cosmic::Application for AppModel {
         // ── 验收脚本：筛选项注入（**没有输入模拟工具**，所以靠启动参数点标签）──────
         // 每一条都走 `app.update(Message::DiscoverFilterToggleTag(..))`，和鼠标点 chip 是
         // **完全同一条**分支 ⇒ 防抖/网络计数/持久化全都照走，不是"另开一条捷径"。
-        //   --workshop-filter "genre:Anime,kind:Scene"   按顺序点这些标签（一组一个 → AND）
-        //   --workshop-filter "genre:Anime,genre:Game"   同组两个 → 组内 OR（2 个组合）
-        //   --workshop-filter-burst "genre:Anime"        连点同一个标签（默认 5 次）验防抖
-        //   --workshop-filter-burst-count N              改连点次数
+        // --workshop-filter "genre:Anime,kind:Scene" 按顺序点这些标签（一组一个 → AND）
+        // --workshop-filter "genre:Anime,genre:Game" 同组两个 → 组内 OR（2 个组合）
+        // --workshop-filter-burst "genre:Anime" 连点同一个标签（默认 5 次）验防抖
+        // --workshop-filter-burst-count N 改连点次数
         let mut filter_clicks: Vec<(String, String)> = Vec::new();
-        // 启动参数是按空白切词的（`flags.split_whitespace()`）⇒ 带空格的标签
+        // 启动参数是按空白切词的（`flags.split_whitespace`）⇒ 带空格的标签
         // （`3840 x 2160`）在命令行里要写 `3840_x_2160`：这里把 `_` 还原成空格。
         let unspace = |t: &str| t.trim().replace('_', " ");
         if let Some(spec) = args
@@ -1274,7 +1274,7 @@ impl cosmic::Application for AppModel {
 
         // --perf-preset <名字>：走和设置页按钮完全相同的那条 update 分支
         // （真正的下发要等内核连上：request_async 会失败并留下 perf_synced=false，
-        //   第一次 NativeStatus 时自动补发 —— 这就是"内核无状态、界面负责同步"那条路）
+        // 第一次 NativeStatus 时自动补发 —— 这就是"内核无状态、界面负责同步"那条路）
         if let Some(name) = perf_preset {
             let preset = app.update(Message::PerfPreset(name));
             command = Task::batch(vec![command, preset]);
@@ -1298,9 +1298,9 @@ impl cosmic::Application for AppModel {
         app.adopt_wallpapers(local::scan_with(&app.config.library_dirs));
         // 启动参数：选中第一条 / 指定的那一条（截图/验证右侧详情面板）
         // ★ 放在 --toggle-prop / --preset-* 之前：那两组参数都作用于「当前选中的那条」。
-        // ★ 走 `Message::Select` 这条**和点缩略图完全相同**的路（而不是直接调 select()）：
-        //   选中会顺手起「宣传图」的后台下载流，那条流是在 update 的末尾统一发出去的，
-        //   绕过 update 就没人把它交出去（*首次实测踩过*）。
+        // ★ 走 `Message::Select` 这条**和点缩略图完全相同**的路（而不是直接调 select）：
+        // 选中会顺手起「宣传图」的后台下载流，那条流是在 update 的末尾统一发出去的，
+        // 绕过 update 就没人把它交出去（*首次实测踩过*）。
         if let Some(id) = select_id {
             if app.wallpapers.iter().any(|w| w.id == id) {
                 let sel = app.update(Message::Select(id));
@@ -1374,8 +1374,8 @@ impl cosmic::Application for AppModel {
         }
 
         // ★ 内核绑定（本次改动的核心）：
-        //   1) 托盘先注册 —— 窗口一藏起来，它就是找回来的唯一入口；
-        //   2) 内核启动放到后台（`KernelBoot` 的 update 分支里起线程），UI 立刻可交互。
+        // 1) 托盘先注册 —— 窗口一藏起来，它就是找回来的唯一入口；
+        // 2) 内核启动放到后台（`KernelBoot` 的 update 分支里起线程），UI 立刻可交互。
         tray::spawn();
         let boot = app.update(Message::KernelBoot);
         command = Task::batch(vec![command, boot]);
@@ -1496,7 +1496,7 @@ impl cosmic::Application for AppModel {
                 .into();
         }
 
-        // Windows 版结构：左侧主区（来源标签 + 搜索 + 筛选/网格）+ 右侧 320px 详情栏，
+        // 桌面版结构：左侧主区（来源标签 + 搜索 + 筛选/网格）+ 右侧 320px 详情栏，
         // 底部一条横跨全宽的操作条（左状态、右确认/取消）。设置页没有详情栏。
         let detail_visible =
             self.show_panel && !matches!(page, Page::Settings | Page::Downloads);
@@ -1589,7 +1589,7 @@ impl cosmic::Application for AppModel {
             tray::subscription(),
             // 单实例：任务栏/启动器图标再点一次 ⇒ 第二个进程发 show，这里唤醒原窗口
             single::subscription(),
-            // SIGTERM / SIGINT：与托盘「退出」同一条 quit()
+            // SIGTERM / SIGINT：与托盘「退出」同一条 quit
             kernel::signal_subscription(),
         ];
         // 脚本化拖动（验收）：10 ms 一拍 ⇒ 100 Hz 喂值，和真拖动同一个频率量级。
@@ -1706,7 +1706,7 @@ impl cosmic::Application for AppModel {
                 }
             },
 
-            // ── 关窗口 = 真的关窗口（Windows 习惯），进程留在托盘 ──────────────
+            // ── 关窗口 = 真的关窗口（桌面版习惯），进程留在托盘 ──────────────
             Message::WindowClose(id) => {
                 if self.core.main_window_id() != Some(id) {
                     // 非主窗口的关闭请求（正常不会出现）：直接关，不影响托盘。
@@ -1786,7 +1786,7 @@ impl cosmic::Application for AppModel {
                 }
                 // 内核连上了、当前正停在设置页、这次还没要到 sink 列表 ⇒ 在后台补要一次。
                 // （只补一次：拿到回执后 `audio_sinks_asked` 就是 true；内核报"无法枚举"也**不重试**，
-                //   用户点「重新枚举」或重新进设置页才会再来。）
+                // 用户点「重新枚举」或重新进设置页才会再来。）
                 if self.native.is_some()
                     && !self.audio_sinks_asked
                     && self.nav.active_data::<Page>().copied() == Some(Page::Settings)
@@ -1856,10 +1856,10 @@ impl cosmic::Application for AppModel {
                             native::request_async(native::cmd_set_volume(v));
                         }
                         // ★ 2026-10-15：内核里**已经在播**的壁纸是权威 —— 启动同步**绝不**把它换掉。
-                        //   这是真实困扰的修法：为装/装修复而重启内核时，桌面壁纸不该被 app
-                        //   "上次应用"那条换走（实测 X-Ray 2564205376 被换成 1931934283）。
-                        //   只有内核**空闲**（没内容 / 没在播）时才允许推进"上次应用"；
-                        //   `--no-auto-apply` / 配置关掉则**一个字也不推**。判据是纯函数 `decide_auto_apply`。
+                        // 这是真实困扰的修法：为装/装修复而重启内核时，桌面壁纸不该被 app
+                        // "上次应用"那条换走（实测 X-Ray 测试场景被换成测试场景）。
+                        // 只有内核**空闲**（没内容 / 没在播）时才允许推进"上次应用"；
+                        // `--no-auto-apply` / 配置关掉则**一个字也不推**。判据是纯函数 `decide_auto_apply`。
                         let kernel_busy = kernel_has_content(self.native.as_ref());
                         let has_last = self.native_last.is_some();
                         match decide_auto_apply(self.auto_apply_enabled, kernel_busy, has_last) {
@@ -1893,11 +1893,11 @@ impl cosmic::Application for AppModel {
                             AutoApply::NothingRemembered => {}
                         }
                         // ★ 2026-10-12：**分槽画面色彩**也走这条"连上就重发"的路。内核无状态
-                        //   （重启后色彩是中性），而界面按壁纸 id 存着各自的色彩（`color_by_id`）
-                        //   ⇒ 把**这次要播的那张**的色彩补发一次：**优先用内核当前在播的那张**
-                        //   （内核是权威 —— 与上面"不换掉在播的那条"同一条事实），
-                        //   内核没在播时才退回 `native_last`（启动参数刚下发的那条）；
-                        //   都没有才用旧的全局值。此后切壁纸/拖滑块仍走即时下发（见 `set_color`）。
+                        // （重启后色彩是中性），而界面按壁纸 id 存着各自的色彩（`color_by_id`）
+                        // ⇒ 把**这次要播的那张**的色彩补发一次：**优先用内核当前在播的那张**
+                        // （内核是权威 —— 与上面"不换掉在播的那条"同一条事实），
+                        // 内核没在播时才退回 `native_last`（启动参数刚下发的那条）；
+                        // 都没有才用旧的全局值。此后切壁纸/拖滑块仍走即时下发（见 `set_color`）。
                         let color_id = self
                             .playing_id()
                             .or_else(|| {
@@ -1912,9 +1912,9 @@ impl cosmic::Application for AppModel {
                         let who = color_id.clone().unwrap_or_else(|| "(全局)".into());
                         self.push_color(&col, &format!("启动同步（这条壁纸 {who} 的色彩）"));
                         // ★ 2026-10-12：**属性覆盖表**同理 —— 内核重启后覆盖表是空的，而界面存了一份
-                        //   （`prop_overrides.json`）⇒ 把"正在播放那张"的整套属性重发一次
-                        //   （`clear=true`：先清空再写，避免上一张的属性残留）。这样"界面显示的状态"
-                        //   与"屏幕上实际的状态"始终一致；此后每次改动仍走即时下发（见 `set_prop`）。
+                        // （`prop_overrides.json`）⇒ 把"正在播放那张"的整套属性重发一次
+                        // （`clear=true`：先清空再写，避免上一张的属性残留）。这样"界面显示的状态"
+                        // 与"屏幕上实际的状态"始终一致；此后每次改动仍走即时下发（见 `set_prop`）。
                         let playing_path = self
                             .native
                             .as_ref()
@@ -1954,7 +1954,7 @@ impl cosmic::Application for AppModel {
                     self.kernel_perf = native::perf_from_reply(&reply);
                 }
                 // 音频那两条：① 列可用输出（存进模型，供设置页画选择器）
-                //             ② 切输出源（提示跟上了哪一路；失败把内核的理由原样带出来）
+                // ② 切输出源（提示跟上了哪一路；失败把内核的理由原样带出来）
                 if cmd == "audio" {
                     let asked_sink = native::raw_value(&request, "sink").unwrap_or_default();
                     if native::get_bool(&request, "sinks") {
@@ -2003,7 +2003,7 @@ impl cosmic::Application for AppModel {
                 }
                 // 用户动作的回执 ⇒ 立刻刷一次状态，不等下一个 3 秒 tick。
                 // ⚠ **只有非 status 的回执才允许再发 status**：status 的请求也会走
-                // `rx.recv() → Message::NativeReply` 这条路回来；若不判断，回执又会再发一次
+                // `rx.recv → Message::NativeReply` 这条路回来；若不判断，回执又会再发一次
                 // status ⇒ `status → reply → status → …` **自我循环**，以 socket 往返速度空转
                 // （实测空闲 ~8k 请求/秒、主线程约 100% CPU，纯浪费、状态还一份没多刷）。
                 // 周期性刷新由 subscription 里那条 3 秒 ticker（`Message::NativeStatus`）负责。
@@ -2211,8 +2211,8 @@ impl cosmic::Application for AppModel {
             Message::SearchChanged(text) => {
                 self.search = text;
                 // 搜索词一变 ⇒ 列表条数/内容变 ⇒ 回到第 1 页。
-                // **只改内存里的过滤词**：列表已经扫好了，`filtered_wallpapers()` 会按
-                // `self.search` 过滤。以前这里调 `refresh_wallpapers()` ⇒ 每敲一个字
+                // **只改内存里的过滤词**：列表已经扫好了，`filtered_wallpapers` 会按
+                // `self.search` 过滤。以前这里调 `refresh_wallpapers` ⇒ 每敲一个字
                 // 重扫所有库根 + 解析每个 project.json（UI 线程卡顿、磁盘狂转）。
                 self.installed_page = 1;
             }
@@ -2284,16 +2284,16 @@ impl cosmic::Application for AppModel {
                 match *result {
                     Ok(found) => {
                         // 阶段一的结果：条目**先上屏**（还没有图 ⇒ 界面给"无预览"占位）。
-                        // 这是一次性 search() 的关键改动：以前要等 items+thumbs 全好才显示。
+                        // 这是一次性 search 的关键改动：以前要等 items+thumbs 全好才显示。
                         //
                         // ⚠ **上屏前的最后一道按 id 去重**（`workshop::dedupe_by_id`）：
-                        //   数据层（`search_entries`）已经折过一次，这里再折一次是因为**列表的
-                        //   组装点**才是不许重复的那一处 —— 以后如果本地已下载条目、缓存条目、
-                        //   第二页结果并进这个列表，重复 id 只可能出现在这里。
-                        //   判据只有 id 相等（不按标题：标题极像的两条是**不同**条目，见
-                        //   `dedupe_never_merges_different_ids_even_with_identical_titles`）。
-                        //   去重是"整条丢/整条留"，留下那条的 id 不变 ⇒ 右上角"已订阅"角标
-                        //   （按 id 查本机订阅集合）不会因为去重而丢。
+                        // 数据层（`search_entries`）已经折过一次，这里再折一次是因为**列表的
+                        // 组装点**才是不许重复的那一处 —— 以后如果本地已下载条目、缓存条目、
+                        // 第二页结果并进这个列表，重复 id 只可能出现在这里。
+                        // 判据只有 id 相等（不按标题：标题极像的两条是**不同**条目，见
+                        // `dedupe_never_merges_different_ids_even_with_identical_titles`）。
+                        // 去重是"整条丢/整条留"，留下那条的 id 不变 ⇒ 右上角"已订阅"角标
+                        // （按 id 查本机订阅集合）不会因为去重而丢。
                         let (items, dup_ids) = workshop::dedupe_by_id(found.items);
                         self.discover_links = found.stats.link_occurrences;
                         // 筛选的证据：Steam 报的总条数（一页只发一条查询 ⇒ queries 恒为 1）
@@ -2777,7 +2777,7 @@ impl cosmic::Application for AppModel {
             }
 
             // 类型/标签筛选：**下拉选中**（不再是循环点击）—— 选中即改下标，
-            // 列表每帧由 `filtered_wallpapers()` 现算，所以不用重扫磁盘。
+            // 列表每帧由 `filtered_wallpapers` 现算，所以不用重扫磁盘。
             Message::SetTypeFilter(i) => {
                 self.type_filter = i.min(self.known_types.len());
                 // 换了筛选 ⇒ 回到第 1 页（否则停在一个已经不存在的页上）
@@ -3124,7 +3124,7 @@ impl cosmic::Application for AppModel {
 }
 
 /// 最后一道闸：事件循环以**任何**方式结束（托盘退出 / 信号 / 意外返回）时，
-/// 内核都由这里收尾。`kernel::shutdown()` 幂等，且只停"本次由我们启动的"。
+/// 内核都由这里收尾。`kernel::shutdown` 幂等，且只停"本次由我们启动的"。
 impl Drop for AppModel {
     fn drop(&mut self) {
         kernel::shutdown();
@@ -3141,7 +3141,7 @@ impl AppModel {
     /// 托盘「显示主窗口」再 `window::open` 重建。
     fn close_main_window(&mut self, id: window::Id) -> Task<cosmic::Action<Message>> {
         // 迷你属性面板如果还开着，跟着主窗口一起收起：关闭 = 前台全部清掉、只留后台。
-        // 这里**不能**走 `close_mini_layer()` —— 它会先把主窗口 unminimize 再还原焦点，
+        // 这里**不能**走 `close_mini_layer` —— 它会先把主窗口 unminimize 再还原焦点，
         // 而主窗口马上就要销毁了。
         let mut tasks = Vec::new();
         if let Some(layer) = self.mini_layer.take() {
@@ -3179,7 +3179,7 @@ impl AppModel {
         );
 
         // Wayland 的 `focus_window` 是空实现，新窗口默认不抢焦点（COSMIC 防抢焦策略）。
-        // 走和托盘唤醒旧的同一套外部 activate；`activate()` 内部会等新 toplevel 注册。
+        // 走和托盘唤醒旧的同一套外部 activate；`activate` 内部会等新 toplevel 注册。
         win_activate::request_activate();
 
         let title = self.update_title();
@@ -3330,7 +3330,7 @@ impl AppModel {
     /// 顺序是硬要求：**先把内核收尾，再退事件循环**。反过来的话进程先没了，
     /// 内核就成了没人管的孤儿（systemd 不会因此停它，它只会在会话里一直渲染）。
     ///
-    /// `kernel::shutdown()` 自己只停"本次由本程序启动的"内核，并且幂等 ——
+    /// `kernel::shutdown` 自己只停"本次由本程序启动的"内核，并且幂等 ——
     /// `Drop`/`main` 里再调也不会重复 stop。
     fn quit(&mut self) -> Task<cosmic::Action<Message>> {
         eprintln!("[quit] 退出程序：先停内核（UI 是内核属主），再退出事件循环");
@@ -3340,7 +3340,7 @@ impl AppModel {
         // 单实例 socket 也摘掉：下次启动是干净的；留着也能被认成死文件接管。
         single::cleanup();
         // 收尾已经**同步**做完了（内核 stop 返回、托盘 shutdown 请求发出）。
-        // 这里直接结束进程：`iced::exit()` 的 Exit 动作在这个 libcosmic 版本里
+        // 这里直接结束进程：`iced::exit` 的 Exit 动作在这个 libcosmic 版本里
         // 实测只把内核停了、事件循环还挂在最小化的窗口上（进程不退）—— 退出必须
         // 是确定性的，不能赌事件循环。退出码 0（unit 里 SuccessExitStatus=0）。
         eprintln!("[quit] 收尾完成 ⇒ 退出进程");
@@ -3715,7 +3715,7 @@ impl AppModel {
     /// 拖动色盘/滑块时 `set_prop` 每帧都被调一次（30~60 次/秒），逐条 `fs::write`
     /// 整个 JSON 纯属白扔 IO，而且全在 **UI 线程**上。这里：
     /// * `force=false` ⇒ 距上次落盘不到 250 ms 就只 Mark dirty（内存里的 `prop_edits`
-    ///   已经是最新值，界面读的是它，不会看到旧值）；
+    /// 已经是最新值，界面读的是它，不会看到旧值）；
     /// * `force=true`（松手 / 3 秒 status tick）⇒ 一定落盘。
     ///
     /// 最坏情况：拖动中崩进程 ⇒ 丢掉最后 ≤250 ms 的预览值（松手那一下会强落，所以
@@ -3746,8 +3746,8 @@ impl AppModel {
         // 只是不每帧都写盘 —— 见 `persist_props`。
         self.persist_props(false);
         // ★ 2026-10-12：除了落盘，**还要下发给正在播放的那张壁纸**（README 承诺"改完立即生效"）。
-        //   走内核的通用控制面命令 `set-prop`（名值对，由渲染器按 project.json 的 general.properties
-        //   解释；内核与渲染器都不针对属性名/类型做特判）。若改的不是当前在播的那张，只落盘。
+        // 走内核的通用控制面命令 `set-prop`（名值对，由渲染器按 project.json 的 general.properties
+        // 解释；内核与渲染器都不针对属性名/类型做特判）。若改的不是当前在播的那张，只落盘。
         if !self.native.is_none() {
             let dir = self
                 .wallpapers
@@ -3770,9 +3770,9 @@ impl AppModel {
     /// ★ 2026-10-12：**按壁纸 id 分槽**（用户要求「不要全局生效，而是针对那一个壁纸」）：
     /// 有选中就写进这条壁纸自己的槽（值为中性 ⇒ 删掉这条覆盖，等于回到默认）。
     /// ★ 2026-10-14：**没有选中的壁纸 ⇒ 一个字也不写**（既不落盘也不下发）。
-    ///   以前无选中时会把值写进**全局** `color`，让所有还没记过槽的壁纸一起被改掉 ——
-    ///   那条真实路径是 `--perf-msg color-reset`（性能自检在"选中"之前就按了按钮），
-    ///   它把分槽设计打穿了。落点判定拆成纯函数 [`write_color`]，单测直接钉它。
+    /// 以前无选中时会把值写进**全局** `color`，让所有还没记过槽的壁纸一起被改掉 ——
+    /// 那条真实路径是 `--perf-msg color-reset`（性能自检在"选中"之前就按了按钮），
+    /// 它把分槽设计打穿了。落点判定拆成纯函数 [`write_color`]，单测直接钉它。
     fn set_color(&mut self, c: [f32; 6], throttled_persist: bool) {
         let is_default = c == [1.0f32, 1.0, 1.0, 0.0, 0.0, 1.0];
         let (who, s) = match write_color(&mut self.config, self.selected.as_deref(), c) {
@@ -3848,9 +3848,9 @@ impl AppModel {
     /// 下发一条画面色彩到内核，并留一行**journal 可见**的证据。
     ///
     /// ⚠ 内核对 `{"cmd":"set","color":…}` **不打印任何日志**（它只给 `set-prop` 打；
-    ///   实测两条命令的回执里也没有 color 字段）⇒ "确实下发了"这条证据只能留在**界面这一侧**
-    ///   的控制面日志里（标识 `[控制面]`，和内核自己的日志同一批格式）。配合截图（画面真的变了）
-    ///   一起看才算完整证据链。
+    /// 实测两条命令的回执里也没有 color 字段）⇒ "确实下发了"这条证据只能留在**界面这一侧**
+    /// 的控制面日志里（标识 `[控制面]`，和内核自己的日志同一批格式）。配合截图（画面真的变了）
+    /// 一起看才算完整证据链。
     fn push_color(&mut self, col: &str, why: &str) {
         eprintln!("[控制面] set-color 值={col} · {why}");
         native::request_async(native::cmd_set_color(col));
@@ -3879,11 +3879,11 @@ impl AppModel {
     /// （一处口径，不会漂）。
     ///
     /// 一次做三件事：
-    ///   ① **下发内容** —— scene 包 ⇒ `kind=scene` + 目录；视频/图片 ⇒ 对应文件（直接问磁盘，不问 daemon）；
-    ///   ② **整套作者属性**（`clear=true`）—— 内核先清空覆盖表再写，避免上一张的属性残留
-    ///      （属性名跨壁纸重名很常见，例如两张壁纸都有 `newproperty`）；
-    ///   ③ **这条壁纸自己的画面色彩**（分槽）—— 内核那层色彩是一趟**全局** shader，
-    ///      不跟着换就会把上一条的偏色带到这一条身上（这正是用户要修的问题）。
+    /// ① **下发内容** —— scene 包 ⇒ `kind=scene` + 目录；视频/图片 ⇒ 对应文件（直接问磁盘，不问 daemon）；
+    /// ② **整套作者属性**（`clear=true`）—— 内核先清空覆盖表再写，避免上一张的属性残留
+    /// （属性名跨壁纸重名很常见，例如两张壁纸都有 `newproperty`）；
+    /// ③ **这条壁纸自己的画面色彩**（分槽）—— 内核那层色彩是一趟**全局** shader，
+    /// 不跟着换就会把上一条的偏色带到这一条身上（这正是用户要修的问题）。
     fn apply_native(&mut self, id: &str) {
         let picked = self
             .wallpapers
@@ -3914,8 +3914,8 @@ impl AppModel {
                     let col = config::color_for_id(&self.config, id).to_string();
                     self.push_color(&col, &format!("切换壁纸 {id}"));
                     // ★ 2026-10-14：**这条场景自己的帧率**也要跟着切。内核的 fps 是**全局运行态**
-                    //   （`set` 只改字段、不重建），不重发就会把上一条的帧率带到这一条身上 ——
-                    //   重场景 30 / 轻场景 60 就是靠这一下发成立的。来源写进那行日志。
+                    // （`set` 只改字段、不重建），不重发就会把上一条的帧率带到这一条身上 ——
+                    // 重场景 30 / 轻场景 60 就是靠这一下发成立的。来源写进那行日志。
                     self.push_scene_perf(Some(id), &format!("应用壁纸 {id}"));
                 } else {
                     self.error = Some("下发内核指令失败：后台没在跑".into());
@@ -4154,7 +4154,7 @@ impl AppModel {
 
     // ── 视图 ───────────────────────────────────────────────────────────────
 
-    /// 已安装页：Windows 版布局——来源标签 / 搜索行 / 左侧筛选栏 + 缩略图网格 / 翻页。
+    /// 已安装页：桌面版布局——来源标签 / 搜索行 / 左侧筛选栏 + 缩略图网格 / 翻页。
     fn view_wallpapers<'a>(&'a self, left_w: f32) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
         // 整份（筛选/排序之后）与**这一页**分开：翻页只切本地的这一段，
@@ -4214,7 +4214,7 @@ impl AppModel {
         let type_combo = filter_combo(type_opts, type_label.clone(), types_for_map, false);
         let tag_combo = filter_combo(tag_opts, tag_label.clone(), tags_for_map, true);
 
-        // 排序下拉（Windows 版在搜索行最右侧，宽 220）
+        // 排序下拉（桌面版在搜索行最右侧，宽 220）
         let sort_opts: Vec<String> = SORTS.iter().map(|s| (*s).to_string()).collect();
         let sort_combo = cosmic::iced::widget::pick_list(
             sort_opts,
@@ -4225,7 +4225,7 @@ impl AppModel {
         .padding([2.0, 4.0])
         .width(Length::Fixed(220.0));
 
-        // 尺寸三档：Windows 版是 small / default / large，这里仍用三个按钮切换。
+        // 尺寸三档：桌面版是 small / default / large，这里仍用三个按钮切换。
         let mut size_switch = widget::row::with_capacity(3).spacing(2.0);
         for (i, name) in ["小", "中", "大"].iter().enumerate() {
             let on = i == self.card_idx.min(2);
@@ -4287,7 +4287,7 @@ impl AppModel {
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center);
 
-        // 左侧筛选栏（280px；比 Windows 的 230px 宽，避免长标签挤行）。
+        // 左侧筛选栏（280px；比桌面版的 230px 宽，避免长标签挤行）。
         let filter_pane: Option<Element<_>> = self.browse_filter_open.then(|| {
             let inner = widget::scrollable(
                 widget::column::with_capacity(3)
@@ -4399,7 +4399,7 @@ impl AppModel {
 
         let thumb = if !entry.preview.is_empty() && Path::new(&entry.preview).exists() {
             // ★ CPU 预缩放（Lanczos3）到卡片**正好那么大** ⇒ 上屏 1:1，不糊也不锯齿
-            //   （iced/wgpu 那条路没有 mipmap，直接缩原图会走样，见 `thumb_from_path`）。
+            // （iced/wgpu 那条路没有 mipmap，直接缩原图会走样，见 `thumb_from_path`）。
             Some(thumb_from_path(
                 &entry.preview,
                 self.card_w() as u32,
@@ -4438,7 +4438,7 @@ impl AppModel {
         self.view_browse(left_w)
     }
 
-    /// 浏览视图（Windows 版结构）：来源标签 → 搜索行 →［280px 筛选栏 + 网格］→ 居中翻页。
+    /// 浏览视图（桌面版结构）：来源标签 → 搜索行 →［280px 筛选栏 + 网格］→ 居中翻页。
     fn view_browse<'a>(&'a self, left_w: f32) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
         let page = Page::Workshop;
@@ -4688,7 +4688,7 @@ impl AppModel {
     /// * 放在内容区**最下面单独一行**（调用方保证：它是页面的最后一个孩子）；
     /// * 当前页 = 强调色实心 + 不可再点（点它也只会回到同一页）；
     /// * 不可用（第一页时的"上一页"、最后一页时的"下一页"、总页未知时的"尾页"）= 置灰且
-    ///   **不挂消息**（按下去什么都没发生，这正是"置灰"该有的行为）。
+    /// **不挂消息**（按下去什么都没发生，这正是"置灰"该有的行为）。
     fn view_page_bar(&self, current: u32, total: Option<u32>) -> Element<'_, Message> {
         // 总页未知时，围绕当前页算出"看得见"的那一段（不假装知道末尾）
         let pages = total.unwrap_or_else(|| clamp_page(current, u32::MAX).max(1) + PAGE_NUMBERS);
@@ -4696,7 +4696,7 @@ impl AppModel {
         let prev_ok = cur > 1;
         let next_ok = total.map_or(true, |t| cur < t.max(1));
 
-        // Windows 版翻页：居中、只有 « / 页码 / »，当前页强调色。
+        // 桌面版翻页：居中、只有 « / 页码 / »，当前页强调色。
         // 用户 2026-12-07：翻页按键太小 ⇒ 字号 11→13、内边距 [2,7]→[5,11]、
         // 按钮间距 2→6，整条翻页条上下留白 4→8（只放大控件，不改分页逻辑）。
         let mut row = widget::row::with_capacity(PAGE_NUMBERS as usize + 2)
@@ -4723,14 +4723,14 @@ impl AppModel {
             .into()
     }
 
-    /// 工坊页的「筛选」区：**照抄 Win 版 WE 面板的结构与语义**。
+    /// 工坊页的「筛选」区：**沿用桌面版 WE 面板的结构与语义**。
     ///
     /// * 四组、**顺序与 WE 一致**（`仅显示` → 类型 → 年龄分级 → 分辨率 → 标签）；
-    ///   「来源」组已按用户要求删掉（Official/Workshop/Local 对浏览页没有意义）；
+    /// 「来源」组已按用户要求删掉（参考/Workshop/Local 对浏览页没有意义）；
     /// * **勾选 = 不排除**（黑名单取反，见 `workshop::Filter::query`）：
-    ///   组内只排"未勾"的 = OR，多组各自的排除叠加在**一条**查询里 = AND；
+    /// 组内只排"未勾"的 = OR，多组各自的排除叠加在**一条**查询里 = AND；
     /// * **默认全部展开**（`Group::expanded` = true）；用户亲手折起来的组/整块面板
-    ///   记在 `filter_fold` 并落盘 ⇒ 下次打开还是那个样子；
+    /// 记在 `filter_fold` 并落盘 ⇒ 下次打开还是那个样子；
     /// * 「重置过滤器」= **回到默认筛选**（不是清空），并且套 `defaultfilterconfig`；
     /// * 分辨率 5 个宽高比子组各带「所有 / 无」，标签组在组头上一对；
     /// * **防抖**：勾选只改状态 + 排一条 300ms 定时消息，不立刻打网络。
@@ -4936,7 +4936,7 @@ impl AppModel {
                 block = block.push(line);
             }
             // chip 用 FlexRow **按可用宽度自动换行**：以前按窗口宽度算每行个数
-            // （`content_w()` 是整页宽，不是筛选栏宽）⇒ 一行塞进 6~9 个，
+            // （`content_w` 是整页宽，不是筛选栏宽）⇒ 一行塞进 6~9 个，
             // 文字被裁掉/挤成多行，横向竖向全乱。FlexRow 的宽度来自父容器，
             // `align_items(Start)` 让每个 chip 保持自身高度（不纵向拉满）。
             let chips: Vec<Element<'_, Message>> = section
@@ -5586,7 +5586,7 @@ impl AppModel {
             .into()
     }
 
-    /// 右侧详情/属性面板（Windows 版结构）：260px 预览 → 居中标题 → chips →
+    /// 右侧详情/属性面板（桌面版结构）：260px 预览 → 居中标题 → chips →
     /// 逐行通栏动作 → 「属性」分组 → 「您的预设」。
     ///
     /// 「宣传图」段的位置（2026-10-13 用户要求）：**壁纸参数区的顶部** —— 紧跟在「通用色彩调整」
@@ -5664,7 +5664,7 @@ impl AppModel {
             .spacing(spacing.space_s)
             .width(Length::Fill);
 
-        // 1) 预览区：Windows 版固定 260px 高，图按 contain 居中，不裁切、不放大。
+        // 1) 预览区：桌面版固定 260px 高，图按 contain 居中，不裁切、不放大。
         let preview: Element<_> = match &src_path {
             Some(p) => widget::image::Image::new(bounded_image_handle(p))
                 .content_fit(cosmic::iced::ContentFit::Contain)
@@ -5688,7 +5688,7 @@ impl AppModel {
                 .padding([0.0, 10.0]),
         );
 
-        // 2) 标题：Windows 版居中、字号 125%（≈15.6px）。
+        // 2) 标题：桌面版居中、字号 125%（≈15.6px）。
         col = col.push(
             widget::container(we_ui::label(entry.name.clone(), 15.5, we_ui::ink_text()))
                 .width(Length::Fill)
@@ -5711,7 +5711,7 @@ impl AppModel {
         }
         col = col.push(widget::container(chips).width(Length::Fill).align_x(Horizontal::Center));
 
-        // 4) 动作：Windows 版是逐行通栏按钮（4px 间距）。
+        // 4) 动作：桌面版是逐行通栏按钮（4px 间距）。
         col = col.push(we_ui::wide_button(
             "应用",
             "media-playback-start-symbolic",
@@ -5744,8 +5744,8 @@ impl AppModel {
         ));
 
         // 7) 「属性」分组：**上半 = 引擎内置项（带小图标）** → 一条细分割线 →
-        //    **下半 = 作者自定义项（只有标签 + 控件、不带图标）**，逐条遍历
-        //    general.properties（数据驱动、foreach，不认属性名）
+        // **下半 = 作者自定义项（只有标签 + 控件、不带图标）**，逐条遍历
+        // general.properties（数据驱动、foreach，不认属性名）
         col = col.push(we_ui::section("属性"));
         let props = parse_props(&entry.user_properties_schema);
 
@@ -5767,12 +5767,12 @@ impl AppModel {
         rows = rows.push(self.engine_row_actions());
 
         // ── **作者嵌入的宣传图**：放在**壁纸参数区的顶部**（用户 2026-10-13：「宣传图一般是
-        //    壁纸参数的顶部，而不是边栏的顶部，应该在通用色彩设置的下方」）——
-        //    即紧跟上面「通用色彩调整」这一组（引擎项，含对齐方式/六项色彩/重新下发按钮）之后、
-        //    作者自定义项之前。原来是画在面板最上面（缩览图 / chips 一带），位置不对。
-        //    数据仍来自 `promo` 模块（遍历 project.json 每条属性的 `text` + `description`；
-        //    不新建第二套抓取），**默认展示**（`Config::show_promo` 默认 true，开关保留）：
-        //    开着就出这一段；关掉而这条又有图时，给一行开关提示。
+        // 壁纸参数的顶部，而不是边栏的顶部，应该在通用色彩设置的下方」）——
+        // 即紧跟上面「通用色彩调整」这一组（引擎项，含对齐方式/六项色彩/重新下发按钮）之后、
+        // 作者自定义项之前。原来是画在面板最上面（缩览图 / chips 一带），位置不对。
+        // 数据仍来自 `promo` 模块（遍历 project.json 每条属性的 `text` + `description`；
+        // 不新建第二套抓取），**默认展示**（`Config::show_promo` 默认 true，开关保留）：
+        // 开着就出这一段；关掉而这条又有图时，给一行开关提示。
         if self.config.show_promo {
             if let Some(section) = self.view_promo(&id, preview_w) {
                 rows = rows.push(section);
@@ -5856,7 +5856,7 @@ impl AppModel {
         col = col.push(widget::container(rows).width(Length::Fill));
 
         // 8) 「您的预设」：保存 / 加载 / 应用到所有壁纸 / 分享 JSON / 重置
-        //    （参考图 7-4 底部那五连：两个半宽 + 三个通栏，最后一个是红底）
+        // （参考图 7-4 底部那五连：两个半宽 + 三个通栏，最后一个是红底）
         col = col.push(we_ui::section("您的预设"));
         col = col.push(widget::container(self.view_presets(&id, &props)).width(Length::Fill));
 
@@ -5982,8 +5982,8 @@ impl AppModel {
         // `SCROLL_PAD`（滚动条叠画在内容上）⇒ 这里**不再重复留右内边距**，免得图偏窄。
         //
         // ★ 末尾留 `PREVIEW_GAP`：这张/这几张宣传图（也是"壁纸图"）**下面**紧跟着
-        //   就是作者属性控件（滑动条/下拉框），用户 2026-10-22 要求至少 12–16px 的
-        //   间距 —— 属性行的 `ROW_GAP` 只有 4，靠它不够。
+        // 就是作者属性控件（滑动条/下拉框），用户 2026-10-22 要求至少 12–16px 的
+        // 间距 —— 属性行的 `ROW_GAP` 只有 4，靠它不够。
         let el: Element<'a, Message> = widget::column::with_capacity(3)
             .push(we_ui::section("宣传图"))
             .push(widget::container(items).width(Length::Fill))
@@ -6249,7 +6249,7 @@ impl AppModel {
     /// （参考图 7-4 底部：两个半宽 + 三个通栏，最后一个是红底通栏）。
     ///
     /// * **保存 / 加载**：本程序一条壁纸一个槽位（`presets.json`）—— 不做命名槽位、
-    ///   也没有文件对话框，这一点和 WE 不同（如实标出来）。
+    /// 也没有文件对话框，这一点和 WE 不同（如实标出来）。
     /// * **应用到所有壁纸**：凡是「也有这个属性名、且类型对得上」的壁纸都会写上。
     /// * **分享 JSON**：导出当前改动（复制到剪贴板）；**重置**：丢掉改动回到默认值并下发。
     fn view_presets<'a>(&'a self, id: &str, props: &[Prop]) -> Element<'a, Message> {
@@ -6486,7 +6486,7 @@ impl AppModel {
                 bits.push(format!("内存 {:.0} MB", n.rss_mb));
                 bits.push(format!("{} 帧", n.frames));
                 // ★ 2026-10-15：把"两边看到的当前场景 id"都摆出来，便于一眼核对
-                //   —— 内核在播的（权威） vs 界面记着的"上次应用"。不一致时一眼能看出。
+                // —— 内核在播的（权威） vs 界面记着的"上次应用"。不一致时一眼能看出。
                 let kernel_id = self.playing_id().unwrap_or_else(|| {
                     if kernel_has_content(Some(n)) {
                         "（内核在播，不在本地列表）".to_string()
@@ -6520,10 +6520,10 @@ impl AppModel {
 /// 连上内核时要不要把「上次应用」那条推给内核 —— **纯函数**，单测直接钉（见 `auto_apply_tests`）。
 ///
 /// 设计要点（用户明确要求）：
-///   · 内核里**已经在播**的那条是**权威** ⇒ 启动同步绝不把它换掉；
-///   · 只有内核**空闲**（没内容 / 没在播）时，才允许推进"上次应用"（否则会出现"重启内核后
-///     桌面被换成 app 记得的那条"这种不可接受的副作用）；
-///   · 开关关掉 ⇒ **一个字也不推**。
+/// · 内核里**已经在播**的那条是**权威** ⇒ 启动同步绝不把它换掉；
+/// · 只有内核**空闲**（没内容 / 没在播）时，才允许推进"上次应用"（否则会出现"重启内核后
+/// 桌面被换成 app 记得的那条"这种不可接受的副作用）；
+/// · 开关关掉 ⇒ **一个字也不推**。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoApply {
     /// 开关关了（`--no-auto-apply` / 配置 `auto_apply_last=false`）⇒ 不推
@@ -6578,7 +6578,7 @@ fn color_value_text(i: usize, v: f32) -> String {
 /// 下载全在后台线程里跑（`load_thumbs_streaming`），UI 只收消息 ⇒ 全程可交互、滚动不卡。
 /// 全部结束后再发一条 `Message::DiscoverThumbsDone`（带统计）。
 ///
-/// `want = items.len()` ⇒ 这一页**全部**都要（以前写死 24，第 25 张起永远没图）。
+/// `want = items.len` ⇒ 这一页**全部**都要（以前写死 24，第 25 张起永远没图）。
 fn discover_thumb_stream(
     items: Vec<workshop::Item>,
 ) -> impl cosmic::iced::futures::Stream<Item = Message> {
@@ -6660,14 +6660,14 @@ fn promo_stream(
 
 /// 卡片尺寸三档 `(宽, 高)`（16:9；逻辑像素）。
 ///
-/// 结构照 Windows 版，但整体放大一档（用户反馈 168px 太小、看着不方便）：
+/// 结构照桌面版，但整体放大一档（用户反馈 168px 太小、看着不方便）：
 /// 小 176×99 / **中 240×135（默认）** / 大 320×180。
 const CARD_SIZES: [(f32, f32); 3] = [(176.0, 99.0), (240.0, 135.0), (320.0, 180.0)];
 /// 默认档 = 中（240×135）。
 const CARD_DEFAULT: usize = 1;
-/// 格子之间的最小横向间距（Windows 版默认卡片 margin 4px；多余宽度由 space-between 分摊）。
+/// 格子之间的最小横向间距（桌面版默认卡片 margin 4px；多余宽度由 space-between 分摊）。
 const TILE_GAP: f32 = 4.0;
-/// 上下两排缩略图之间的间距（用户要求比 Windows 版宽松，避免行与行挤在一起）。
+/// 上下两排缩略图之间的间距（用户要求比桌面版宽松，避免行与行挤在一起）。
 const ROW_GAP: f32 = 16.0;
 
 /// **属性控件与壁纸图之间的最小垂直间距**（用户 2026-10-22：「滑动条与壁纸之间加间距，
@@ -6693,7 +6693,7 @@ const FILTER_PANEL_KEY: &str = "panel";
 /// **默认窗口尺寸**（逻辑像素）—— 一次性来源：`main.rs` 的开窗设置和 `AppModel.win_w`
 /// 的初值都取这里，别再各写一份。
 ///
-/// Windows 版结构：左右各 18px clientArea 边距 + 320px 详情栏；1488 宽窗口的左侧
+/// 桌面版结构：左右各 18px clientArea 边距 + 320px 详情栏；1488 宽窗口的左侧
 /// 主区 1132px，默认档 240px 卡片能排 4 列（带筛选栏时 3 列）。
 pub const WIN_DEFAULT: (f32, f32) = (1488.0, 900.0);
 
@@ -6701,7 +6701,7 @@ pub const WIN_DEFAULT: (f32, f32) = (1488.0, 900.0);
 /// 都从这里取，别再各写一份。
 pub const WIN_MIN: (f32, f32) = (900.0, 560.0);
 
-/// 详情栏里预览区的可用尺寸（Windows 版 320 宽侧栏：左右各 20px 内边距 ⇒ 280×260）。
+/// 详情栏里预览区的可用尺寸（桌面版 320 宽侧栏：左右各 20px 内边距 ⇒ 280×260）。
 fn detail_preview_size(_content_w: f32, _card_w: f32) -> (f32, f32) {
     (280.0, 260.0)
 }
@@ -6712,7 +6712,7 @@ fn tiles_per_row(avail: f32, card_w: f32) -> usize {
     (((avail + TILE_GAP) / (card_w + TILE_GAP)).floor() as usize).clamp(1, 12)
 }
 
-/// 同行卡片之间的实际间距：Windows 版网格是 `justify-content: space-between`，
+/// 同行卡片之间的实际间距：桌面版网格是 `justify-content: space-between`，
 /// 卡片排不满时把余量均摊到间隙里，而不是全部堆在最右边。
 fn tile_gap_for(avail: f32, per_row: usize, card_w: f32) -> f32 {
     let avail = (avail - GRID_SCROLL_RESERVE).max(card_w);
@@ -6789,7 +6789,7 @@ fn panel_scroll_direction() -> cosmic::iced::widget::scrollable::Direction {
 /// `view_browse`），改这里就三页同时生效，别再各写一份。
 ///
 /// ★ 为什么要显式给 `Scrollbar`：cosmic 的 `widget::scrollable` 默认是
-/// `Scrollbar::new()`，它的 `spacing` 是 `None` ⇒ iced 的 `Scrollable::layout()`
+/// `Scrollbar::new`，它的 `spacing` 是 `None` ⇒ iced 的 `Scrollable::layout`
 /// 只在 `spacing` 有值时才给内容留右侧 padding（`padding = width + margin*2 + spacing`），
 /// 否则内容右边缘 = 滚动区右边界 ⇒ 卡片身上压着滚动条（用户说的「贴在一起」）。
 /// 这里把 `spacing` 设成沟槽宽 ⇒ 滚动条可见（宽 8，不是 0）且卡片让开 12 px。
@@ -6810,7 +6810,7 @@ fn grid_scrollable<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, 
 
 /// ── 翻页（三个页共用的一套纯函数）────────────────────────────────────────────
 ///
-/// 用户 2026-10-22：「翻页单独一行、放最下面；控件顺序 首页 / 上一页 / 最近 7 个页码 /
+/// 用户 2026-10-22：「翻页单独一行、放最下面；控件顺序首页 / 上一页 / 最近 7 个页码 /
 /// 下一页 / 尾页；当前页高亮、不可用时置灰」。判据全在这几个函数里 ⇒ 能单测，
 /// 界面只负责画（不自己算错一次）。
 
@@ -6932,8 +6932,8 @@ fn debounce_should_fire(msg_generation: u64, current_generation: u64) -> bool {
 }
 
 /// 筛选防抖的**状态机**（app 里真正在用的那个，不是测试专用仿制品）：
-/// `bump()` 排在每次勾选后（返回本次的代数，定时消息带着它回来），
-/// `fire()` 在定时消息到点时调用 —— 只有代数仍是最新的才放行，并记一次 release。
+/// `bump` 排在每次勾选后（返回本次的代数，定时消息带着它回来），
+/// `fire` 在定时消息到点时调用 —— 只有代数仍是最新的才放行，并记一次 release。
 ///
 /// 一次 release = 一次 `DiscoverRunSearch` = **一次** browse 请求（一页只发一条查询，
 /// 见 `wp::workshop::Filter::query`），所以"连点 5 次 → release 1 次"就等于"1 次请求"。
@@ -7330,28 +7330,28 @@ fn parse_props(schema: &str) -> Vec<Prop> {
 /// 不看属性名、不看壁纸名、不按 `key` 白名单。规则（每一条都有本机真实数据兜底）：
 ///
 /// 1. `text` 为空（trim 后）⇒ `Blank` 跳过。
-///    *实测* `2887537617` 的 `xian` / `xinzeng2,3,4,5,9`、`3704273480` 的 `kong1/2/4`：
-///    `type:"text"` 而 `text:""` —— 作者拿它占位。
+/// *实测* `测试场景` 的 `xian` / `xinzeng2,3,4,5,9`、`测试场景` 的 `kong1/2/4`：
+/// `type:"text"` 而 `text:""` —— 作者拿它占位。
 /// 2. `text` 是 `ui_*` 本地化键（如 `ui_browse_properties_scheme_color`）⇒ `LocalizedKey` 跳过
-///    （没有翻译表就只剩键名，**别把键名当标签**）。
-///    ⚠ **例外（2026-10-14）**：`type:"color"` 且 `value` 是**可解析颜色** ⇒ 留作可编辑**色盘**
-///    （键名经 `pretty_label` 美化后当标签）。判据仍然只看数据：`type` + `value` 的形状
-///    + `text` 的形态，**不看 `key`/属性名/壁纸名**。
-///    以前整行跳过 ⇒ 作者那排"配色/主题色"色盘在面板里**根本看不到**（本机
-///    `2887537617` / `3704273480` / `2564205376` / `2823687015` 的 `schemecolor` 都是这种）。
-///    图片型/排版型 `text` **不享受**这个例外（它们走下面 3 / 4 两条，照旧只读/归宣传图）。
+/// （没有翻译表就只剩键名，**别把键名当标签**）。
+/// ⚠ **例外（2026-10-14）**：`type:"color"` 且 `value` 是**可解析颜色** ⇒ 留作可编辑**色盘**
+/// （键名经 `pretty_label` 美化后当标签）。判据仍然只看数据：`type` + `value` 的形状
+/// + `text` 的形态，**不看 `key`/属性名/壁纸名**。
+/// 以前整行跳过 ⇒ 作者那排"配色/主题色"色盘在面板里**根本看不到**（本机
+/// `测试场景` / `测试场景` / `测试场景` / `测试场景` 的 `schemecolor` 都是这种）。
+/// 图片型/排版型 `text` **不享受**这个例外（它们走下面 3 / 4 两条，照旧只读/归宣传图）。
 /// 3. `text` 里有图片引用、去掉标记后没有文字 ⇒ `MediaOnly`。
-///    这类图 `promo` 模块已经在「宣传图」段画出来了（遍历每条属性的 text），这里不再出行。
+/// 这类图 `promo` 模块已经在「宣传图」段画出来了（遍历每条属性的 text），这里不再出行。
 /// 4. `text` 是**排版块**（块级标记：`<h1..h6>` / `<div>` / `<p>` / `<center>` / `<br>` /
-///    `[center]` / `[hr]` …，或带换行）⇒ 不是控件标签：
-///    - 去掉标记还有文字 ⇒ `Heading`（作者的**分组标题/横幅**，只读、加粗带线）；
-///    - 没有文字 ⇒ `MediaOnly` / `Blank`（按有没有图）。
-///    只有**行内**标记（`<b>` / `[b]` / `[i]` 这种包着标签文字的）才当标签看。
+/// `[center]` / `[hr]` …，或带换行）⇒ 不是控件标签：
+/// - 去掉标记还有文字 ⇒ `Heading`（作者的**分组标题/横幅**，只读、加粗带线）；
+/// - 没有文字 ⇒ `MediaOnly` / `Blank`（按有没有图）。
+/// 只有**行内**标记（`<b>` / `[b]` / `[i]` 这种包着标签文字的）才当标签看。
 /// 5. 剩下的就是「干净标签 + 作者真给用户编辑的类型」：
-///    - `bool` / `slider` / `color` / `combo` / `textinput` ⇒ `Editable`（照旧出控件）；
-///    - `text` 类型要看 `value`：只有**用户真填过字符串**（非空字符串，不是 `false`/`null`）
-///      才当输入框（实测 `3704273480` 的 `key="text"` 就是 `type:"textinput"`、
-///      `value:"mouse pad"`）；否则没有可编辑语义 ⇒ `ReadOnlyNote`（只读一行，不出输入框）。
+/// - `bool` / `slider` / `color` / `combo` / `textinput` ⇒ `Editable`（照旧出控件）；
+/// - `text` 类型要看 `value`：只有**用户真填过字符串**（非空字符串，不是 `false`/`null`）
+/// 才当输入框（实测 `测试场景` 的 `key="text"` 就是 `type:"textinput"`、
+/// `value:"mouse pad"`）；否则没有可编辑语义 ⇒ `ReadOnlyNote`（只读一行，不出输入框）。
 fn classify_prop(type_str: &str, text: &str, value: &serde_json::Value) -> PropForm {
     let raw = text.trim();
     let plain = strip_markup(raw);
@@ -7413,26 +7413,26 @@ fn kind_of(type_str: &str) -> PropKind {
 // 数据事实（本机 17 条工坊工程；属性字段全集只有
 // `{order,text,type,value,fraction,max,min,precision,step,condition,index,options}`）：
 // `condition` 只有三种形态 ——
-//   ① **缺席**（多数，如 `2887537617` 的 23 条全没有）⇒ 恒显示；
-//   ② **指向兄弟属性的表达式**，实测两例：`2823687015` 的 `_12hmode` = `clock.value == true`、
-//      `3704273480` 的 `text` / `text5` / `newproperty1` = `newproperty.value == 2`；
-//      语义是「**依赖显示**」（条件成立这一行才该出现），不是互斥/单选；
-//   ③ 作者手填的任意串：`2564205376` 的 `"true"`、`2481886649` 的 `"Water Flow"`、
-//      `2482408967` 的空串。
+// ① **缺席**（多数，如 `测试场景` 的 23 条全没有）⇒ 恒显示；
+// ② **指向兄弟属性的表达式**，实测两例：`测试场景` 的 `_12hmode` = `clock.value == true`、
+// `测试场景` 的 `text` / `text5` / `newproperty1` = `newproperty.value == 2`；
+// 语义是「**依赖显示**」（条件成立这一行才该出现），不是互斥/单选；
+// ③ 作者手填的任意串：`测试场景` 的 `"true"`、`测试场景` 的 `"Water Flow"`、
+// `测试场景` 的空串。
 //
 // **[策略] 解析不了的一律「恒显示」**（fail-open）。依据三条：
-//   1. 形态①（缺席）与空串在数据里就等于「没有条件」⇒ 解析不了不该比没写显示得更少；
-//   2. 本程序**不实现任意表达式求值器**（那要一个 JS 解释器，超出范围）。能**确证**的只有
-//      `<属性key>.value <op> <单个字面量>` 这种**单操作数**形状；右操作数必须是一个不带空白的
-//      单 token（引号包着的串除外），像 `a.value == 1 && b.value == 2` 这种复合式一律不猜；
-//   3. 代价不对称：**错隐**会让用户**再也拿不到**作者给的控件（面板里无处可点），**错显**只是
-//      多一行。⇒ 只有「能解析 + 引用得到那个兄弟属性 + 比较为假」才隐藏。
+// 1. 形态①（缺席）与空串在数据里就等于「没有条件」⇒ 解析不了不该比没写显示得更少；
+// 2. 本程序**不实现任意表达式求值器**（那要一个 JS 解释器，超出范围）。能**确证**的只有
+// `<属性key>.value <op> <单个字面量>` 这种**单操作数**形状；右操作数必须是一个不带空白的
+// 单 token（引号包着的串除外），像 `a.value == 1 && b.value == 2` 这种复合式一律不猜；
+// 3. 代价不对称：**错隐**会让用户**再也拿不到**作者给的控件（面板里无处可点），**错显**只是
+// 多一行。⇒ 只有「能解析 + 引用得到那个兄弟属性 + 比较为假」才隐藏。
 //
 // **[策略] 条件不成立时仍然照常下发该属性**（只是这一行不画）。依据：`condition` 管的是
-//   **编辑器里这一行显不显示**，不是这个值生不生效；`prop_edits` / `prop_overrides.json` 与
-//   内核 `set-prop` 都不看条件。若「不满足就不下发」，用户把下拉改回去时那一行会带着旧值重现、
-//   而屏幕上是内核的默认值 —— 界面与屏幕就不一致了（本程序最忌讳这个）。
-//   ⇒ 门控**只发生在视图层**（`view_detail`），落盘与下发链路一行没动。
+// **编辑器里这一行显不显示**，不是这个值生不生效；`prop_edits` / `prop_overrides.json` 与
+// 内核 `set-prop` 都不看条件。若「不满足就不下发」，用户把下拉改回去时那一行会带着旧值重现、
+// 而屏幕上是内核的默认值 —— 界面与屏幕就不一致了（本程序最忌讳这个）。
+// ⇒ 门控**只发生在视图层**（`view_detail`），落盘与下发链路一行没动。
 
 /// 一条属性的「依赖显示」条件（来自 `condition` 字段）
 #[derive(Debug, Clone, PartialEq)]
@@ -7564,7 +7564,7 @@ fn cond_holds(cond: &PropCond, value_of: &dyn Fn(&str) -> Option<serde_json::Val
 /// 条件里的等值比较：`<兄弟属性的值>` vs `<字面量>`。
 ///
 /// **类型不严格**是必须的、不是放松：同一件事在数据里两种写法都有 ——
-/// `3704273480` 的 combo `newproperty` **默认值**是字符串 `"1"`（`options` 的 value 也是字符串），
+/// `测试场景` 的 combo `newproperty` **默认值**是字符串 `"1"`（`options` 的 value 也是字符串），
 /// 而用户在下拉里选过之后写回覆盖表的是**数字**（`Message::PropCombo` → `combo_value_json`）
 /// ⇒ `"2"` 与 `2` 必须算相等，否则同一条条件的显示状态会随「用户有没有动过这个控件」跳变。
 fn cond_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
@@ -7878,7 +7878,7 @@ fn engine_color_icon(i: usize) -> &'static str {
 
 /// 参数面板里的一行：上面小字标签，下面控件。
 fn param_row<'a>(label: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
-    // Windows 版 infoTable：标签在左，控件在右，各占一半。
+    // 桌面版 infoTable：标签在左，控件在右，各占一半。
     widget::row::with_capacity(2)
         .push(
             widget::container(we_ui::label(label, 12.0, we_ui::ink_dim()))
@@ -7925,7 +7925,7 @@ fn audio_sink_option(cur: &str, value: &str, label: String) -> Element<'static, 
     )
 }
 
-/// 卡片标题最多显示几个字符：Windows 版标题条允许两行（40px），按 11px 字号折两行算。
+/// 卡片标题最多显示几个字符：桌面版标题条允许两行（40px），按 11px 字号折两行算。
 fn title_chars(card_w: f32) -> usize {
     ((card_w / 7.0) as usize).clamp(10, 28)
 }
@@ -8130,7 +8130,7 @@ impl AppModel {
         let (scale, effects, sleep) = config::effective(&self.config);
         let current = config::preset_for(&scale, &effects, &sleep).unwrap_or("custom");
         // 设置页底部显示**配置的**库根目录。只读配置、不探磁盘：这一行每帧都会重建，
-        // 而 `library::roots()` 要 stat 几个 Steam 候选目录 + 读 libraryfolders.vdf。
+        // 而 `library::roots` 要 stat 几个 Steam 候选目录 + 读 libraryfolders.vdf。
         let dirs_text = if self.config.library_dirs.is_empty() {
             "~/Templates（默认）".to_string()
         } else {
@@ -8621,9 +8621,9 @@ mod layout_tests {
         crate::ui::content_width(win_w)
     }
 
-    /// Windows 版几何：内容区 = 窗口 − 左右各 18px；详情栏固定 320。
+    /// 桌面版几何：内容区 = 窗口 − 左右各 18px；详情栏固定 320。
     #[test]
-    fn content_and_detail_widths_match_windows_geometry() {
+    fn content_and_detail_widths_match_desktop_geometry() {
         assert_eq!(content(1488.0), 1452.0);
         assert_eq!(content(900.0), 864.0);
         assert_eq!(crate::ui::left_width(content(1488.0), true), 1132.0);
@@ -8633,7 +8633,7 @@ mod layout_tests {
     }
 
     /// 防抖：**连点 5 次只放行 1 次** —— 用的是 app 里**真正在跑**的那个状态机
-    /// （`FilterDebounce`：`arm_filter_debounce` 调 `bump()`，定时消息到点调 `fire()`），
+    /// （`FilterDebounce`：`arm_filter_debounce` 调 `bump`，定时消息到点调 `fire`），
     /// 不是测试里另写一份仿制品。一次放行 = 一次 `DiscoverRunSearch` = 一条 browse 请求
     /// （一页只发一条查询），所以"5 次点击 → 1 次请求"在这是可断言的。
     #[test]
@@ -8739,7 +8739,7 @@ mod layout_tests {
 
     /// 宽度扫描表（`cargo test --release -- --nocapture` 可看）：每档列数 + 右侧剩余空白。
     #[test]
-    fn width_scan_table_matches_windows_density() {
+    fn width_scan_table_matches_desktop_density() {
         eprintln!("win_w | 小176 列 | 中240 列 | 大320 列");
         for w in (1000..=2000).step_by(50) {
             let left = crate::ui::left_width(content(w as f32), true);
@@ -8767,7 +8767,7 @@ mod layout_tests {
         }
     }
 
-    /// 卡片最小横向间距 4px（Windows 版默认档），其余由 space-between 分摊；
+    /// 卡片最小横向间距 4px（桌面版默认档），其余由 space-between 分摊；
     /// 纵向行距单独放大，避免上下两排挤在一起。
     #[test]
     fn tile_gap_and_row_gap_are_sane() {
@@ -9008,10 +9008,10 @@ mod auto_apply_tests {
     }
 
     /// ① **内核有在播 ⇒ 绝不换掉它**（这就是本轮要修的真实困扰：重启内核后桌面被换成
-    ///    app"上次应用"那条）。即使手上确实记着一条"上次应用"，判定也必须是 `KernelBusy`。
+    /// app"上次应用"那条）。即使手上确实记着一条"上次应用"，判定也必须是 `KernelBusy`。
     #[test]
     fn kernel_busy_is_authoritative_so_last_applied_is_never_pushed() {
-        // 内核在播 X-Ray 2564205376；app 记得"上次应用"= 1931934283（两者不同）
+        // 内核在播 X-Ray 测试场景；app 记得"上次应用"= 测试场景（两者不同）
         let playing = st(
             "scene",
             "/home/dev/.local/share/Steam/steamapps/workshop/content/431960/2564205376",
@@ -9066,7 +9066,7 @@ mod auto_apply_tests {
     }
 
     /// ④ **"用户暂停"与"全屏遮挡"都还算是内容**：内核没在画（`playing=false`）但那条壁纸
-    ///    还在 ⇒ 也**不算空闲**、不许被"上次应用"换掉。（判据刻意不看 `playing`。）
+    /// 还在 ⇒ 也**不算空闲**、不许被"上次应用"换掉。（判据刻意不看 `playing`。）
     #[test]
     fn paused_or_suppressed_wallpaper_still_counts_as_content() {
         let paused = st("scene", "/x/scene.pkg", false, true, false);
@@ -9079,7 +9079,7 @@ mod auto_apply_tests {
     }
 
     /// ⑤ 从**真·内核 status 行**（内核自己那套格式）解析出来也要判对 —— 避免"只在手造
-    ///    结构体上成立、换个字段名就漂"。
+    /// 结构体上成立、换个字段名就漂"。
     #[test]
     fn parses_real_kernel_status_lines() {
         let playing = r#"{"ok":true,"kind":"scene","path":"/home/dev/.local/share/Steam/steamapps/workshop/content/431960/2564205376","playing":true,"suppressed":false,"user_paused":false,"frames":1234,"fps":60}"#;
@@ -9092,7 +9092,7 @@ mod auto_apply_tests {
     }
 
     /// ⑥ 默认是"不乱换"：持久配置里 `auto_apply_last` 默认 `true`（允许在内核空闲时补一条），
-    ///    而**内核在播时**仍然判成 `KernelBusy`（不动作）。
+    /// 而**内核在播时**仍然判成 `KernelBusy`（不动作）。
     #[test]
     fn config_default_is_do_not_swap() {
         let cfg = config::Config::default();
@@ -9163,7 +9163,7 @@ mod color_slot_tests {
         assert!(cfg.color_by_id.get("A").is_none(), "中性值等于没有覆盖");
 
         // ④ 连按几次"没选中时的颜色键"（`--perf-msg color-reset` / `bright+` 那条路）：
-        //    全局值、分槽表都原封不动
+        // 全局值、分槽表都原封不动
         let before = cfg.color.clone();
         for c in [
             [1.0f32, 1.0, 1.0, 0.0, 0.0, 1.0],
@@ -9355,17 +9355,17 @@ mod prop_tests {
         let j = |s: &str| serde_json::Value::String(s.to_string());
         let f = |t: &str, text: &str, v: serde_json::Value| classify_prop(t, text, &v);
 
-        // 1) 空 text ⇒ 跳过（本机 2887537617 的 xian / xinzeng2…9 就是这种）
+        // 1) 空 text ⇒ 跳过（本机测试场景的 xian / xinzeng2…9 就是这种）
         assert_eq!(f("text", "", j("false")), PropForm::Blank);
         assert_eq!(f("text", "   ", j("false")), PropForm::Blank);
         // 2) 本地化键 ⇒ 跳过（键名不当标签）
-        //    ⚠ 例外：**真·颜色控件**（type=color + 可解析颜色）留作可编辑色盘（2026-10-14）
+        // ⚠ 例外：**真·颜色控件**（type=color + 可解析颜色）留作可编辑色盘（2026-10-14）
         assert_eq!(
             f("color", "ui_browse_properties_scheme_color", j("0 0 0")),
             PropForm::Editable(PropKind::Color),
             "本地化键挂在真颜色控件上 ⇒ 保留成色盘（整行跳过的话用户看不到它）"
         );
-        //    判据只看数据：换个键名、换个可解析颜色写法，结论一样
+        // 判据只看数据：换个键名、换个可解析颜色写法，结论一样
         assert_eq!(
             f("color", "ui_properties_whatever_scheme", j("0.1 0.2 0.3")),
             PropForm::Editable(PropKind::Color)
@@ -9375,7 +9375,7 @@ mod prop_tests {
             PropForm::Editable(PropKind::Color),
             "数组写法的颜色同样认"
         );
-        //    不是 color 类型 / 值不成形状 ⇒ 照旧跳过（不许把任意本地化键都变成控件）
+        // 不是 color 类型 / 值不成形状 ⇒ 照旧跳过（不许把任意本地化键都变成控件）
         assert_eq!(
             f("bool", "ui_browse_properties_scheme_color", j("0 0 0")),
             PropForm::LocalizedKey
@@ -9389,7 +9389,7 @@ mod prop_tests {
             f("color", "ui_browse_properties_scheme_color", serde_json::json!(true)),
             PropForm::LocalizedKey
         );
-        //    HTML/图片型 text 不享受这个例外：图片型仍归「宣传图」段（只读展示）
+        // HTML/图片型 text 不享受这个例外：图片型仍归「宣传图」段（只读展示）
         assert_eq!(
             f(
                 "color",
@@ -9445,7 +9445,7 @@ mod prop_tests {
         assert_eq!(f("wat", "", serde_json::Value::Null), PropForm::Blank);
     }
 
-    /// 真数据回归：本机装的 `2887537617`（麻匪 礼服斯卡蒂）与 `3704273480`（麻匪 夏日影）。
+    /// 真数据回归：本机装的 `测试场景`（麻匪礼服斯卡蒂）与 `测试场景`（麻匪测试场景）。
     /// 打印「可编辑控件数 / 各跳过项 / 只读块数」，并钉住数字 —— 面板里不该再有没意义的输入框。
     #[test]
     fn real_projects_have_no_meaningless_editable_controls() {
@@ -9494,7 +9494,7 @@ mod prop_tests {
             if id == "2887537617" {
                 // 23 条里 9 条是真控件（4 bool + 2 slider + 2 color + **1 个本地化键色盘**）
                 // ★ 2026-10-14：`schemecolor`（`type=color` + `text=ui_browse_properties_scheme_color`）
-                //   以前整行跳过 ⇒ 用户看不到那个色盘；现在保留成可编辑色盘 ⇒ 可编辑 8→9、本地化键跳过 1→0
+                // 以前整行跳过 ⇒ 用户看不到那个色盘；现在保留成可编辑色盘 ⇒ 可编辑 8→9、本地化键跳过 1→0
                 assert_eq!(
                     (editable, heading, media, blank, loc),
                     (9, 1, 7, 6, 0),
@@ -9562,22 +9562,22 @@ mod prop_tests {
 
     /// 真数据回归：**为什么 `nsfwversion`/`sfwversion`/`xrayversion`/`xrayglasses` 没做成单选组**。
     ///
-    /// 用户（2026-10-13）指出崩坏3 `2564205376` 的这四个 bool 「表现上像一组互斥选项」
+    /// 用户（2026-10-13）指出崩坏3 `测试场景` 的这四个 bool 「表现上像一组互斥选项」
     /// （渲染器侧实测：`xrayversion=true` + `sfwversion=true` 与纯 SFW **逐像素 0 差异** ——
     /// 是 scene.json 里 SFW 层画在 X-Ray 层**之上**把它盖住了），要求**按数据**找分组信号、
     /// 找到才渲染 radio。这个测试把「找信号」这件事本身钉住，判据**只用真 `project.json` 的字段**：
     ///
     /// 1. 这 5 条属性（4 bool + 1 slider）的 `condition` **逐字节相同** = 字面量 `"true"`（恒显示）
-    ///    ⇒ `condition` 既隔离不出那 4 个（把 slider 一起圈进来）、也没有互斥语义；
+    /// ⇒ `condition` 既隔离不出那 4 个（把 slider 一起圈进来）、也没有互斥语义；
     /// 2. `index` / `order` 是 0,1,2,3,4 / 100..104 的**逐条递增序号**（slider 夹在 0 与 2 之间）
-    ///    ⇒ 不是「序号族」，切不出这四个；
+    /// ⇒ 不是「序号族」，切不出这四个；
     /// 3. 本机全部工坊工程的属性字段**全集**只有
-    ///    {order,text,type,value,fraction,max,min,precision,step,condition,index,options}
-    ///    —— **没有** group / radio / mutex / exclusive 之类组标记。
+    /// {order,text,type,value,fraction,max,min,precision,step,condition,index,options}
+    /// —— **没有** group / radio / mutex / exclusive 之类组标记。
     ///
     /// ⇒ 找不到可靠信号 ⇒ **不做单选组、也不按属性名硬编码**（面板里仍是 4 个独立勾选框）。
     /// 反面也量了：把「condition 相同 ⇒ 一组」当规则用，会在 7 条工程上把 49 个互不相干的 bool
-    /// 并成一组（`3299815325` 13 个、`2823687015` 9 个、`3571777169` 9 个、`2080534540` 6 个…）
+    /// 并成一组（`测试场景` 13 个、`测试场景` 9 个、`测试场景` 9 个、`测试场景` 6 个…）
     /// ⇒ 这条近似规则在真数据上就是错的，所以不能用。
     #[test]
     fn no_group_signal_so_author_bools_stay_independent() {
@@ -9666,7 +9666,7 @@ mod prop_tests {
             "假分组数 {false_groups} 组 / {false_group_props} 条 与记录的不符（数据变了？）"
         );
 
-        // `2564205376`：那四个 bool 今天就是四个独立勾选框（没有任何合并），且五条 `condition` 全同
+        // `测试场景`：那四个 bool 今天就是四个独立勾选框（没有任何合并），且五条 `condition` 全同
         let pj = base.join("2564205376/project.json");
         let Ok(js) = std::fs::read_to_string(&pj) else {
             eprintln!("跳过 2564205376：本机没有它的 project.json");
@@ -9687,7 +9687,7 @@ mod prop_tests {
             editable,
             vec![
                 // ★ 2026-10-14：`schemecolor`（本地化键 + color）与 `xrayversion` 都是 `index 0`，
-                //   稳定排序下按文件里的顺序 ⇒ 它在最前。以前它被整行跳过，所以那时从 xrayversion 起。
+                // 稳定排序下按文件里的顺序 ⇒ 它在最前。以前它被整行跳过，所以那时从 xrayversion 起。
                 ("schemecolor", PropKind::Color),
                 ("xrayversion", PropKind::Bool),
                 ("xraysize", PropKind::Slider),
@@ -9722,10 +9722,10 @@ mod prop_tests {
         // 形态①：缺席 / 空串 ⇒ 恒显示
         assert_eq!(parse_condition(""), PropCond::Always);
         assert_eq!(parse_condition("   "), PropCond::Always);
-        // 字面量（本机 `2564205376` 五条都是 "true"）
+        // 字面量（本机 `测试场景` 五条都是 "true"）
         assert_eq!(parse_condition("true"), PropCond::Const(true));
         assert_eq!(parse_condition(" FALSE "), PropCond::Const(false));
-        // 形态②：指向兄弟属性 —— 本机实测那两例，逐字节照抄
+        // 形态②：指向兄弟属性 —— 本机实测那两例，逐字节沿用
         assert_eq!(
             parse_condition("clock.value == true"),
             PropCond::Cmp {
@@ -9842,8 +9842,8 @@ mod prop_tests {
         assert!(holds("plain", &none));
     }
 
-    /// 真数据回归：本机装的 `3704273480` / `2823687015`，逐条钉住「哪一行被条件挡住」。
-    /// 面板行数因此改变（`3704273480` 的 9 行 → 6 行；★ 2026-10-14 起多一条 `schemecolor`
+    /// 真数据回归：本机装的 `测试场景` / `测试场景`，逐条钉住「哪一行被条件挡住」。
+    /// 面板行数因此改变（`测试场景` 的 9 行 → 6 行；★ 2026-10-14 起多一条 `schemecolor`
     /// 色盘 ⇒ 10 → 7，**两边都 +1，差仍为 3**），所以这条测试也是那两次改动的回归网。
     #[test]
     fn real_projects_gate_rows_by_condition() {
@@ -9881,8 +9881,8 @@ mod prop_tests {
         };
         let mut checked = 0;
 
-        // ① 3704273480（麻匪 夏日影）：combo `newproperty` 默认值**字符串** "1"
-        //    ⇒ `text` / `text5` / `newproperty1` 三行（`condition = newproperty.value == 2`）不显示
+        // ① 测试场景（麻匪测试场景）：combo `newproperty` 默认值**字符串** "1"
+        // ⇒ `text` / `text5` / `newproperty1` 三行（`condition = newproperty.value == 2`）不显示
         if let Some(props) = props_of(&base, "3704273480") {
             let np = props.iter().find(|p| p.key == "newproperty").unwrap();
             assert_eq!(
@@ -9926,7 +9926,7 @@ mod prop_tests {
             eprintln!("跳过 3704273480：本机没有它的 project.json");
         }
 
-        // ② 2823687015：`_12hmode` 依赖 `clock.value == true`（clock 默认 true ⇒ 显示；关掉 ⇒ 不显示）
+        // ② 测试场景：`_12hmode` 依赖 `clock.value == true`（clock 默认 true ⇒ 显示；关掉 ⇒ 不显示）
         if let Some(props) = props_of(&base, "2823687015") {
             let p = props.iter().find(|x| x.key == "_12hmode").unwrap();
             assert_eq!(
@@ -10055,7 +10055,7 @@ mod ui5_tests {
         assert_eq!(fold.get("tags"), Some(&true));
     }
 
-    /// ③ **工坊页没有「来源」组**：组表里没有，词表也不再有 Official/Workshop/Local。
+    /// ③ **工坊页没有「来源」组**：组表里没有，词表也不再有 BuiltIn/Workshop/Local。
     #[test]
     fn workshop_filter_has_no_source_group() {
         assert_eq!(workshop::GROUPS.len(), 4, "类型/年龄分级/分辨率/标签");
@@ -10063,7 +10063,7 @@ mod ui5_tests {
             !workshop::GROUPS.iter().any(|g| g.key == "source"),
             "「来源」组必须已删除"
         );
-        for t in ["Official", "Workshop", "Local"] {
+        for t in ["BuiltIn", "Workshop", "Local"] {
             assert!(
                 !workshop::is_real_tag("source", t),
                 "{t} 不该再是真标签（来源组已删）"
@@ -10130,7 +10130,7 @@ mod ui5_tests {
             !code.contains("page_txt"),
             "工具栏里那个「第 N 页 →」按钮必须已经删掉（翻页只在底部那一行）"
         );
-        // 翻页控件（Windows 版：« / 页码 / »）
+        // 翻页控件（桌面版：« / 页码 / »）
         let mut last = 0usize;
         for label in ["«", "»"] {
             let at = code

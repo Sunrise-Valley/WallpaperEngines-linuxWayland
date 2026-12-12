@@ -7,11 +7,11 @@
 //! 1. **`project.json` → `general.properties[*].text` 里的 HTML / BBCode 图片** —— 真·宣传图。
 //! 作者把 `<img src="…">` 写进属性的 `text`（WE 的属性面板把这段当富文本渲染，
 //! 上次本程序用 `strip_markup` 把它整段删掉了 ⇒ 用户看不到）。
-//! 实测：`2887537617`（麻匪 礼服斯卡蒂）**7 张**、`3704273480`（麻匪 夏日影）**7 张**，
+//! 实测：`测试场景`（麻匪礼服斯卡蒂）**7 张**、`测试场景`（麻匪测试场景）**7 张**，
 //! 全是 `https://i.ibb.co/…` 外链。**用户反馈里那张图就是这个来源。**
 //!
 //! 2. **`project.json` → `description` 里的 `[img]URL[/img]`** —— 描述里的宣传图。
-//! 实测：`3299815325`（Shinobu Kocho）1 张（kym-cdn 外链）。
+//! 实测：`测试场景`（Shinobu Kocho）1 张（kym-cdn 外链）。
 //!
 //! 3. **`project.json` → `preview` 字段** → 目录里的 `preview.jpg` / `preview.gif` —— 那是**封面**，
 //! 17 条全都有；界面已经拿它当详情面板顶部的大图，**不算"宣传图"**，本模块不碰它。
@@ -19,7 +19,7 @@
 //! 4. **`scene.pkg` 里的 `"preview": "preview/project.json"`** —— 实测**不是**图片资源：
 //! 它是 WE 场景预览相机的工程引用（`camerapreview` 那一组配置）；
 //! `strings scene.pkg | grep preview/` 只匹配到这些 JSON 键值，pkg 的目录树里没有
-//! `preview/` 图片（`2887537617` 解包出来也只有 effects / materials / models / particles /
+//! `preview/` 图片（`测试场景` 解包出来也只有 effects / materials / models / particles /
 //! scene.json / shaders）。⇒ **不作为宣传图来源**。
 //! 结论：**宣传图 = 工程文件文本里嵌入的图片引用**。遍历 `general.properties`（**每条属性**都看）
 //! + `description`，认三种写法：`<img src=…>` / `[img]…[/img]` / `[img=…]`。
@@ -540,7 +540,7 @@ pub fn fetch_remote(url: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    /// 麻匪 礼服斯卡蒂（2887537617）真实 project.json 的片段。
+    /// 麻匪礼服斯卡蒂（测试场景）真实 project.json 的片段。
     const MAFEI: &str = r#"{
         "title": "麻匪 礼服斯卡蒂",
         "type": "scene",
@@ -623,7 +623,7 @@ mod tests {
         );
     }
 
-    /// 描述里的宣传图也算（实测 3299815325 就是这种）。
+    /// 描述里的宣传图也算（实测测试场景就是这种）。
     #[test]
     fn picks_up_description_images() {
         let json = r#"{"description":"[img] https://i.kym-cdn.com/photos/images/x.gif [/img] 标题", "general":{"properties":{}}}"#;
@@ -778,7 +778,7 @@ mod tests {
 mod real_data_tests {
     use super::*;
 
-    /// 拿本机真实工坊内容跑一遍（**没装那条就跳过**）：确认「麻匪 礼服斯卡蒂」的
+    /// 拿本机真实工坊内容跑一遍（**没装那条就跳过**）：确认「麻匪礼服斯卡蒂」的
     /// 宣传图能被抽出来、且都是外链。
     #[test]
     fn real_workshop_project_yields_remote_promo_when_present() {

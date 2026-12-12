@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 //
-//! Windows Wallpaper Engine 式外壳：顶部来源标签 + 左侧内容/右侧详情 + 底部操作条。
+//! 桌面版 Wallpaper Engine 式外壳：顶部来源标签 + 左侧内容/右侧详情 + 底部操作条。
 //!
-//! 尺寸对照 Windows 版 2.8.42 的实际界面校准：
+//! 尺寸对照桌面版 参考版本 的实际界面校准：
 //! * `clientArea` 左右/下边距 18px，详情栏固定 320px；
 //! * 来源标签高 36px，下方 3px 强调色分隔线；
 //! * 详情栏预览区高 260px；底部操作条右侧 95px 的确认/取消。
 //!
-//! 颜色仍全部取自当前 COSMIC 主题（不复制 Windows 皮肤），只复刻结构与比例。
+//! 颜色仍全部取自当前 COSMIC 主题（不复制桌面版皮肤），只复刻结构与比例。
 
 use crate::app::{Message, Page};
 use crate::we_ui;
@@ -18,15 +18,15 @@ use cosmic::theme::Theme as CTheme;
 use cosmic::widget::{self, icon};
 use cosmic::Element;
 
-/// Windows 版 `clientArea` 的左右/下边距。
+/// 桌面版 `clientArea` 的左右/下边距。
 pub const CONTENT_PAD_X: f32 = 18.0;
-/// 窗口 CSD 标题栏下面留一点呼吸空间（Windows 版这里还有 30px 自绘标题栏）。
+/// 窗口 CSD 标题栏下面留一点呼吸空间（桌面版这里还有 30px 自绘标题栏）。
 pub const CONTENT_PAD_TOP: f32 = 8.0;
-/// 底部留白（Windows 版 clientArea bottom: 18px）。
+/// 底部留白（桌面版 clientArea bottom: 18px）。
 pub const CONTENT_PAD_BOTTOM: f32 = 8.0;
-/// 右侧详情栏固定宽度（Windows 版 min/max-width: 320px）。
+/// 右侧详情栏固定宽度（桌面版 min/max-width: 320px）。
 pub const DETAIL_W: f32 = 320.0;
-/// 左侧筛选栏展开宽度：Windows 版是 230px，但中文/长标签（`Dual 7680 x 2160`、
+/// 左侧筛选栏展开宽度：桌面版是 230px，但中文/长标签（`Dual 7680 x 2160`、
 /// `Portrait 1440 x 2560`）在那里会挤成两三行；这里加宽到 280px，并让 chip 自动换行。
 pub const FILTER_W: f32 = 280.0;
 /// 来源标签行高。
@@ -44,7 +44,7 @@ pub fn left_width(content_w: f32, detail: bool) -> f32 {
     (content_w - if detail { DETAIL_W } else { 0.0 }).max(240.0)
 }
 
-/// 一条来源标签（已安装 / 创意工坊 / 下载），高度与 Windows 版一致。
+/// 一条来源标签（已安装 / 创意工坊 / 下载），高度与桌面版一致。
 fn source_tab(
     page: Page,
     active: Page,
@@ -76,9 +76,9 @@ fn source_tab(
     .into()
 }
 
-/// Windows 版顶部来源栏：三个标签占满左侧主区，右侧是设置/刷新/暂停。
+/// 桌面版顶部来源栏：三个标签占满左侧主区，右侧是设置/刷新/暂停。
 ///
-/// 它只存在于左侧主区（详情栏从内容区顶部直接开始），与 Windows 版布局一致。
+/// 它只存在于左侧主区（详情栏从内容区顶部直接开始），与桌面版布局一致。
 pub fn source_bar(active: Page, paused: bool) -> Element<'static, Message> {
     let tabs = widget::row::with_capacity(3)
         .push(source_tab(
@@ -151,7 +151,7 @@ pub fn source_bar(active: Page, paused: bool) -> Element<'static, Message> {
         .into()
 }
 
-/// 设置页顶部的分类标签（对应 Windows 版 settingsTabs）。
+/// 设置页顶部的分类标签（对应桌面版 settingsTabs）。
 pub fn settings_tabs(active: usize) -> Element<'static, Message> {
     let labels = ["性能", "通用", "音频", "指针"];
     let mut row = widget::row::with_capacity(4).spacing(2.0);
@@ -190,7 +190,7 @@ pub fn settings_tabs(active: usize) -> Element<'static, Message> {
         .into()
 }
 
-/// Windows 版 `groupBox`：细边框 + 标题 + 内容。设置页的每个分组用它。
+/// 桌面版 `groupBox`：细边框 + 标题 + 内容。设置页的每个分组用它。
 pub fn group_box<'a>(
     title: &'static str,
     content: impl Into<Element<'a, Message>>,
@@ -221,7 +221,7 @@ pub fn group_box<'a>(
         .into()
 }
 
-/// 底部操作条：左侧状态文字，右侧确认/取消（Windows 版右侧按钮 95px）。
+/// 底部操作条：左侧状态文字，右侧确认/取消（桌面版右侧按钮 95px）。
 pub fn footer<'a>(status: Element<'a, Message>, actions: Element<'a, Message>) -> Element<'a, Message> {
     let row = widget::row::with_capacity(2)
         .push(widget::container(status).width(Length::Fill).align_y(Alignment::End))
@@ -237,7 +237,7 @@ pub fn footer<'a>(status: Element<'a, Message>, actions: Element<'a, Message>) -
         .into()
 }
 
-/// 底部右侧的确认/取消按钮对（Windows 版 95px 宽）。
+/// 底部右侧的确认/取消按钮对（桌面版 95px 宽）。
 pub fn footer_buttons(
     ok: Option<Message>,
     cancel: Option<Message>,
@@ -274,7 +274,7 @@ pub fn footer_buttons(
     row.into()
 }
 
-/// 缩略图底部标题条（Windows 版 40px、半透明黑、居中白字）。
+/// 缩略图底部标题条（桌面版 40px、半透明黑、居中白字）。
 fn caption_style() -> impl Fn(&CTheme) -> ContStyle + Copy {
     |_t: &CTheme| ContStyle {
         background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
@@ -283,7 +283,7 @@ fn caption_style() -> impl Fn(&CTheme) -> ContStyle + Copy {
     }
 }
 
-/// 无封面占位（方角，与 Windows 版卡片一致）。
+/// 无封面占位（方角，与桌面版卡片一致）。
 fn placeholder_style() -> impl Fn(&CTheme) -> ContStyle + Copy {
     |t: &CTheme| {
         let c = &t.cosmic().primary(t.transparent).component;
@@ -300,7 +300,7 @@ fn placeholder_style() -> impl Fn(&CTheme) -> ContStyle + Copy {
     }
 }
 
-/// Windows 版 16:9 缩略图卡：方角 + 阴影 + 40px 底部标题条 + 左上状态条。
+/// 桌面版 16:9 缩略图卡：方角 + 阴影 + 40px 底部标题条 + 左上状态条。
 pub struct MediaCard {
     thumb: Option<widget::image::Handle>,
     placeholder: String,
@@ -407,7 +407,7 @@ impl MediaCard {
             .height(Length::Fill)
             .align_y(cosmic::iced::alignment::Vertical::Bottom);
 
-        // Windows 版卡片阴影：2px 2px 3px rgba(0,0,0,.4)
+        // 桌面版卡片阴影：2px 2px 3px rgba(0,0,0,.4)
         let base = widget::container(thumb).style(|_t: &CTheme| ContStyle {
             shadow: Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, 0.4),
@@ -460,7 +460,7 @@ impl MediaCard {
             stack = stack.push(layer);
         }
 
-        // 选中 = 3px 强调色描边（Windows 版 `.selectBorder`），画在最上层。
+        // 选中 = 3px 强调色描边（桌面版 `.selectBorder`），画在最上层。
         let border_layer = widget::container(space::horizontal())
             .width(Length::Fill)
             .height(Length::Fill)

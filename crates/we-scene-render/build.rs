@@ -4,12 +4,12 @@
 //! 版本变，手抄成 Rust FFI 既长又没法校验。放 C 里由**真头文件**保证正确，Rust 侧只看到
 //! 一个 5 函数的稳定 ABI（`c/av_decode.h`）。
 //! 头文件是无 root 提的 dev 包（`apt-get download` + `dpkg -x`，做法写在
-//! 说明 的常用命令里）。路径可用 `FFMPEG_DEV_ROOT` 覆盖。
+//! 说明的常用命令里）。路径可用 `FFMPEG_DEV_ROOT` 覆盖。
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// 读 `#define NAME <n>`（ffmpeg 的 `version_major.h` / `version.h` 两种布局都认）。
+/// 读 `#define NAME <n>`（ffmpeg 的参考行为 / 参考行为两种布局都认）。
 fn av_major(inc: &Path, lib: &str, macro_name: &str) -> Option<u32> {
     for file in ["version_major.h", "version.h"] {
         let Ok(s) = std::fs::read_to_string(inc.join(lib).join(file)) else {

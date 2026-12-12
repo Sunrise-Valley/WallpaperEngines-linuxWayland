@@ -162,7 +162,7 @@ void main() {
 "#;
 
 const FS: &str = r#"#version 120
-// NV12 → RGB：Y 在 unit0（ 单通道），UV 在 unit1（GR88，.r=U .g=V）
+// NV12 → RGB：Y 在 unit0（单通道），UV 在 unit1（GR88，.r=U .g=V）
 varying vec2 v_UV;
 uniform sampler2D g_TexY;
 uniform sampler2D g_TexUV;

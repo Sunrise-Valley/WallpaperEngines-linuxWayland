@@ -16,19 +16,19 @@
 //!
 //! 2. WE 自带的 `<assets>/fonts/<名字>`（本机 19 个，`Alcubierre.otf` 这种）
 //!
-//! 3. `systemfont_*` → 映射到系统字体（Linux 上 WE 的 Windows 字体名不可用）
+//! 3. `systemfont_*` → 映射到系统字体（Linux 上 WE 的桌面版字体名不可用）
 
 use std::path::{Path, PathBuf};
 
 /// 带**场景包**的字体解析：返回字体字节。
-/// 为什么需要它（`3704273480` 主题2 的巨型排版字）：WE 的
+/// 为什么需要它（`测试场景` 主题2 的巨型排版字）：WE 的
 /// `scene.pkg` **会带作者自带的字体**（`fonts/*.ttf|otf`）——
-/// 实测 `3704273480` 带 `fonts/PosterCompressed-Regular.ttf`（upem 1000 / xHeight 800 /
-/// ascender 933 的**极限压缩体**）、`3299815325` 带 `fonts/Your Everything otf.otf`。
+/// 实测 `测试场景` 带 `fonts/PosterCompressed-Regular.ttf`（upem 1000 / xHeight 800 /
+/// ascender 933 的**极限压缩体**）、`测试场景` 带 `fonts/Your Everything otf.otf`。
 /// 旧的 `resolve_font` 只查 assets 目录 ⇒ 这两条被误判成「作者字体两边都没有」而
 /// **静默退回 Liberation Sans**：现象是「字能显示、但不是作者那款」——`mouse pad`
 /// 画出来是普通无衬线，而作者字体应该是又高又窄的压缩体（判据：字形宽高比与
-/// `xHeight/upem=0.8` 完全对不上）。旧注释里「实测 3299815325 / 3704273480 两边都没有」
+/// `xHeight/upem=0.8` 完全对不上）。旧注释里「实测测试场景 / 测试场景两边都没有」
 /// 就是这条误判留下的记录。
 ///
 /// 顺序：包内（场景写的路径 → `fonts/<名>` → 同基名，大小写不敏感）→ 文件系统/assets → 系统退路。
@@ -80,7 +80,7 @@ pub fn resolve_font_bytes(
 
 /// 字体解析：返回字体文件路径。
 ///
-/// 实测：WE 的场景包本身**不含字体**（`fonts/X` 指向 WE 安装目录的 `assets/fonts/X`），
+/// 实测：WE 的场景包本身**不含字体**（`fonts/X` 指向 WE 安装目录的 `场景数据`），
 /// 作者自带的字体（如 `Your Everything otf.otf`）常常两边都没有 ⇒ 这时退回系统无衬线，
 /// 和 WE 在缺字体时的退路一致（行为上是"字能显示、但不是作者那款"）。
 pub fn resolve_font(assets: &Path, name: &str) -> Option<PathBuf> {
@@ -120,7 +120,7 @@ pub fn resolve_font(assets: &Path, name: &str) -> Option<PathBuf> {
     if let Some(p) = cands.into_iter().find(|p| p.exists()) {
         return Some(p);
     }
-    // 作者自带字体两边都没有（实测 3299815325 / 3704273480）⇒ 退回系统无衬线
+    // 作者自带字体两边都没有（实测测试场景 / 测试场景）⇒ 退回系统无衬线
     for c in [
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -138,7 +138,7 @@ pub fn resolve_font(assets: &Path, name: &str) -> Option<PathBuf> {
 ///
 /// ⚠ 抽成公开函数是**必需的**：`crate::propscript`（场景属性脚本，如
 /// `instanceoverride.rate` 的 `{"script": …}`）里的脚本**同样**会先调
-/// `createScriptProperties` 声明编辑器属性（实测 `3299815325` 的
+/// `createScriptProperties` 声明编辑器属性（实测 `测试场景` 的
 /// `Частинки пилу` 就是 —— 没有这份垫片时它会 `ReferenceError` ⇒ 整段脚本装载失败）。
 /// 两处共用同一份实现，避免漂移。
 pub fn script_properties_shim() -> &'static str {
@@ -147,12 +147,12 @@ var __we_props = {};
 // 绑定级 `scriptproperties` 覆盖（WE 语义：编辑器写在绑定对象里的值**优先**于
 // 脚本 `.addSlider({value:…})` 里声明的默认值）。**默认空对象 ⇒ 行为与改动前逐位相同**；
 // 只有场景属性脚本那条路（`crate::propscript`，开关 `WE_SCRIPT_AUDIO=1`）会往里填。
-// （实测本机 `3299815325`/`3571777169` 的 rate 绑定带的 scriptproperties 与脚本默认
+// （实测本机 `测试场景`/`测试场景` 的 rate 绑定带的 scriptproperties 与脚本默认
 // 并不一致，例如 `minvalue 0.25` vs 脚本里的 `0.1`、`frequency 15` vs `0`。）
 var __we_overrides = {};
 function createScriptProperties() {
     // 每种属性类型的默认值：**没写 `value` 时不能给 null** ——
-    // 实测 `3299815325` 的日期脚本用 `.addCombo({options:[{value:'1'},…]})`（不带 value），
+    // 实测 `测试场景` 的日期脚本用 `.addCombo({options:[{value:'1'},…]})`（不带 value），
     // WE 的默认是**第一个选项**；给 null 会让后面的 `scriptProperties.x == 1` 全不成立、
     // 脚本里据此初始化的变量变 undefined ⇒ TypeError。
     function __we_default(kind, opt) {
@@ -203,7 +203,7 @@ function createScriptProperties() {
 ///
 /// 为什么需要：场景的时间文字每 1 秒重跑一次脚本，脚本里读真实墙钟 Date
 /// 所以同一个二进制两次 --frames N 的结果会随墙钟秒变化
-/// 2887537617 在 640x360/300 帧上跨进程差 1-4 px、最大 1/255，差异落在时间文字层 id=887
+/// 测试场景在 640x360/300 帧上跨进程差 1-4 px、最大 1/255，差异落在时间文字层 id=887
 /// 关掉该层后 6/6 逐字节相同。钉住之后离线 A/B 才可复现。
 fn clock_shim_at(secs: f64) -> String {
     let ms = secs.mul_add(1000.0, 0.5) as i64;
@@ -361,7 +361,7 @@ pub fn static_value(text: &serde_json::Value) -> Option<String> {
         serde_json::Value::Object(m) => {
             // **用户属性绑定**（`{"user": "<名>", "value": <默认>}`）：有覆盖用覆盖，否则用 `value`
             // 与 `we_scene::scene` 的 `bound::inner` / `Visibility::resolve` 同一口径。
-            // 以前只读 `"value"` ✗ ⇒ WE 界面里改文本框（如 `3704273480` 的 `text`）我们不跟着变。
+            // 以前只读 `"value"` ✗ ⇒ WE 界面里改文本框（如 `测试场景` 的 `text`）我们不跟着变。
             // ⚠ 无覆盖时**逐字节**走旧路径（`m.get("value")`）⇒ 默认行为不变。
             if let Some(u) = m.get("user") {
                 let name = match u {
@@ -402,7 +402,7 @@ pub fn script_body(text: &serde_json::Value) -> Option<String> {
 pub struct TextStyle<'a> {
     /// 字号（**画布像素**）
     pub font_px: f32,
-    /// 四周留白（画布像素；早期实现只用它算文字 bbox/背景块，**不参与字形摆放**）
+    /// 四周留白（画布像素；旧版实现只用它算文字 bbox/背景块，**不参与字形摆放**）
     pub padding: f32,
     /// 水平对齐 `left`/`center`/`right`
     pub halign: &'a str,
@@ -415,7 +415,7 @@ pub struct TextStyle<'a> {
     /// `build_text_layer`），并把**底板**（而不是字形墨迹）摆到该文字层的锚点上。
     /// `None` ⇒ 旧行为：只画字形、按字体度量块居中 —— **逐字节**不变（回归基线靠它）。
 ///
-    /// 判据（用户对 Windows 版实测）："自定义文本是填充白色方块背景的：字体仅比白色边框小
+    /// 判据（用户对桌面版实测）："自定义文本是填充白色方块背景的：字体仅比白色边框小
     /// 两个像素，上下左右" ⇒ 底板 = 墨迹 bbox 各边 +2 屏幕像素，字必须落在底板内居中。
 ///
     /// `plate_follow_glyph`：`false`（默认）⇒ **底板**按 `halign`/`valign` 落到锚点、字形跟着
@@ -425,8 +425,8 @@ pub struct TextStyle<'a> {
     pub plate: Option<f32>,
     pub plate_follow_glyph: bool,
     /// **首行锚定**（`WE_TEXT_FIRSTLINE`，默认开）：块的原点按「**首行**」算，而不是「块心」。
-    /// 用户对 Windows 版的判据（第二轮）：「换字符串就上移」= 位置随**行数**变 ⇒
-    /// win 是**首行位置固定、字多就往下长**；我们以前按 `block_h` 居中 ⇒ 每多一行，
+    /// 用户对桌面版的判据（第二轮）：「换字符串就上移」= 位置随**行数**变 ⇒
+    /// 参考 是**首行位置固定、字多就往下长**；我们以前按 `block_h` 居中 ⇒ 每多一行，
     /// 首行就上移 `line_h/2`（本机 `pointsize=256`、`WE_TEXT_SCALE=2` 时 ≈ **128 屏幕像素/行**，
     /// 两行字首行直接顶出画布）。
 ///
@@ -440,14 +440,14 @@ pub struct TextStyle<'a> {
     /// ⇒ 首行墨迹顶部/基线与行数（也即字符串长度）**无关**，单行时与旧实现逐像素相同。
     /// `false` ⇒ 旧口径（整块按 `block_h` 居中），给 A/B 用。
     pub firstline: bool,
-    /// **场景排版框**（`WE_TEXT_LAYOUT`，默认开）：按官方语义排版 ——
+    /// **场景排版框**（`WE_TEXT_LAYOUT`，默认开）：按参考语义排版 ——
     /// 可用区 = `obj.size − 2×padding`，`verticalalign`/`horizontalalign` **相对可用区**；
     /// 块高用 `ascent + (行数−1)·line_h`（**不含 descent**，见下）。
 ///
     /// 这条路和 `firstline` 互斥：打开时 `firstline` 不生效（它是旧口径的补丁）。
 ///
     /// ## 为什么块高不含 `descent`
-    /// 本场景（`3704273480` id=691，`pointsize 256`、`obj.scale 1.16768`）在 Windows 版上的
+    /// 本场景（`测试场景` id=691，`pointsize 256`、`obj.scale 1.16768`）在桌面版上的
     /// 实测：文字层原点（= 画布中心）到字形带中心的偏移 ≈ +41 屏幕px；若块高取
     /// `ascent − descent`（OS/2 `sTypoAscender − sTypoDescender` = 1000/1000 em），
     /// 同一字体的字形带中心只比画布中心低 ≈ 20 屏幕px。差的这一截正好是 `descent/2`
@@ -461,12 +461,12 @@ pub struct TextStyle<'a> {
 ///
     /// 落法：光栅化**全部结束之后**整块画布按 `round(dy_canvas)` 整数平移（`shift_canvas`，
     /// 不重采样 ⇒ 字形边缘逐像素原样搬走，不会因插值变糊），底板（若开）跟着一起走。
-    /// 用户口径：「文本位置应该向下约 5 个像素」—— 与 Windows 版屏上截图比，
+    /// 用户口径：「文本位置应该向下约 5 个像素」—— 与桌面版屏上截图比，
     /// 整块字偏高。`0.0` 时**连一次拷贝都不做** ⇒ 默认路径与旧版逐字节相同。
     pub dy_canvas: f32,
     /// **Grow the text canvas to the ink** (`WE_TEXT_CANVAS_GROW`, default off).
 ///
-    /// Official rule (measured against WE 2.8.42): `RT = max(typeset rect, ink) + 2*pad`.
+    /// 参考 rule (measured against 参考桌面版): `RT = max(typeset rect, ink) + 2*pad`.
     /// When the text overflows the typeset rect, the rect (and the RT) grow with it.
     /// We used to rasterize into a canvas fixed at `obj.size`, and `outline.draw` dropped
     /// every pixel with `px >= w` -- so long strings were literally cut (scene id=691 with
@@ -498,8 +498,8 @@ pub fn clamp_font_px(px: f32) -> f32 {
 }
 
 /// WE 的 `pointsize` → 字体像素的换算系数。
-/// 这条是**从参照实现抠出来的硬事实**，不是猜的：早期实现
-/// `Scene/Pkg/Parse/Scene/SceneTextObjectParser.cpp:36-43`
+/// 这条是**从实现整理出来的硬事实**，不是猜的：旧版实现
+/// 参考行为
 /// `text
 /// rstd::uint32_t TextPointSizeToPx(float point_size) {
 /// constexpr float kPointsizeToPx = 4.0f; // ← 就是 4
@@ -509,10 +509,10 @@ pub fn clamp_font_px(px: f32) -> f32 {
 /// }
 /// `
 /// 同一份 `pointsize` 我们以前**直接当像素**用 ⇒ 字比 WE 小 4 倍
-/// （实测 `3704273480` id=691：`pointsize=256`，我们墨迹 328x162 @ (932,658)，
+/// （实测 `测试场景` id=691：`pointsize=256`，我们墨迹 328x162 @ (932,658)，
 /// 参照约 4 倍大）。`WE_TEXT_LAYOUT=legacy` 时可回 `k=1`（做 A/B）。
 ///
-/// ⚠ 早期实现还有**上限 1024**：`pointsize=256` 正好撞上（256*4=1024）。
+/// ⚠ 旧版实现还有**上限 1024**：`pointsize=256` 正好撞上（256*4=1024）。
 /// 我们这里**不按 1024 截断**（那会让 `pointsize>256` 的场景继续偏小），
 /// 但仍保留一个远高于真实内容的 **4096 安全上限**：只可能来自损坏/恶意数据，
 /// 不能让它变成无界的字形位图分配。
@@ -567,12 +567,12 @@ fn block_top_px(
 
 /// 光栅化：把一行/多行文字画进 `w × h` 的 RGBA 画布（**第 0 行 = 画面顶**）。
 ///
-/// 摆放口径照早期实现
+/// 摆放口径照旧版实现
 /// `TextLayouter::SetText`（1177-1213 行）：
 ///
 /// * **文字块在画布里垂直居中**（`text_top = +text_h*0.5`，`text_h = ascender − descender
 /// + (行数−1)·line_height`；`baseline_y = text_top − ascender − i·line_height`），
-/// 然后按 `verticalalign` 整体平移（`apply_text_anchor`）：
+/// 然后按 `verticalalign` 整体平移（`文本锚点应用`）：
 /// · `center` ⇒ 块心 = 对象原点（= 画布中心）
 /// · `top` ⇒ 原点落在块的**上缘**（块向下展开）
 /// · `bottom` ⇒ 原点落在块的**下缘**
@@ -581,8 +581,8 @@ fn block_top_px(
 ///
 /// * 水平：`center` ⇒ 每行在自己的行宽里居中；`left` ⇒ 画布左缘；`right` ⇒ 画布右缘。
 ///
-/// * `padding` 按 早期实现只用于 bbox/背景块，**不动字形**。
-/// `style.plate = Some(pad)` 时改成“**底板对齐**”（Windows 版实测行为）：
+/// * `padding` 按旧版实现只用于 bbox/背景块，**不动字形**。
+/// `style.plate = Some(pad)` 时改成“**底板对齐**”（桌面版实测行为）：
 ///
 /// 1. 先把字形按上面的度量摆好（一行都不改），扫描出**墨迹像素包围盒**；
 ///
@@ -709,7 +709,7 @@ pub fn rasterize(
     let block_top = block_top_px(style, ascent, descent, line_h, nlines, h as f32, pad);
 
     for (li, line) in text.split('\n').enumerate() {
-        // 早期实现: baseline_y = text_top - ascender - li*line_height（y 向上）⇒ y 向下时相加
+        // 旧版实现: baseline_y = text_top - ascender - li*line_height（y 向上）⇒ y 向下时相加
         let baseline = block_top + ascent + li as f32 * line_h;
         // 行宽（用于对齐）
         let mut line_w = 0.0f32;
@@ -760,7 +760,7 @@ pub fn rasterize(
         }
     }
 
-    // ── 白色底板（Windows 版行为）：底板对齐 + 白底合成 ────────────────────────
+    // ── 白色底板（桌面版行为）：底板对齐 + 白底合成 ────────────────────────
     // 只有 `plate = Some(_)` 才会走到这里；`None` 时上面就是最终结果（逐字节不变）。
     if let Some(plate_pad) = style.plate {
         if let Some(ink) = ink_pixel_bbox(&canvas, w, h) {
@@ -840,7 +840,7 @@ pub fn ink_pixel_bbox(buf: &[u8], w: usize, h: usize) -> Option<(i32, i32, i32, 
     }
 }
 
-/// 文字层 RT 的官方几何（WE 2.8.42 的尺寸规则）。
+/// 文字层 RT 的参考几何（参考桌面版的尺寸规则）。
 ///
 /// 铁律①：文字层的**渲染尺寸** = 排版矩形 + 2×padding（padding 先 clamp 到 ≤512，
 /// 结果下限 4 px），**不是** `obj.size`。这一条同时决定 RT 分配、卡片尺寸与
@@ -848,7 +848,7 @@ pub fn ink_pixel_bbox(buf: &[u8], w: usize, h: usize) -> Option<(i32, i32, i32, 
 ///
 /// 这里的两组数都是**光栅画布像素**：`rect` = 裁下来的那块在整幅画布里的位置/尺寸，
 /// `canvas` = 整幅画布的尺寸。调用方用它把"图层四边形 = 整幅画布"换成
-/// "图层四边形 = 裁下来那块"，于是字形在屏上的落点一分不变，只是缓冲变得和官方一样紧。
+/// "图层四边形 = 裁下来那块"，于是字形在屏上的落点一分不变，只是缓冲变得和参考一样紧。
 #[derive(Clone, Copy, Debug)]
 pub struct InkCrop {
     /// 裁切矩形（画布像素，左上角原点）：`[x0, y0, w, h]`
@@ -867,9 +867,9 @@ pub struct InkCrop {
 /// * 文字**溢出**排版矩形时，排版矩形会跟着长大到墨迹的范围。
 /// ⇒ 这里取 `union(排版矩形, 墨迹 bbox)`，再各边外扩 `pad`。
 ///
-/// 本场景 `3704273480` id=691 就是一个可判定的例子：`padding=32`、
+/// 本场景 `测试场景` id=691 就是一个可判定的例子：`padding=32`、
 /// 排版矩形 = `obj.size` 内缩 32 ⇒ `+2×32` 正好回到 `obj.size`（1804×1344）。
-/// win `3-1.jpg` 实测的「字内人物 1.284 px/源px」只在 `T0_h = 1344`
+/// 参考 `3-1.jpg` 实测的「字内人物 1.284 px/源px」只在 `T0_h = 1344`
 /// （= `obj.size`，1 px = 1 场景单位）时成立 ⇒ 反证"排版矩形 ≠ 墨迹紧包围盒"。
 ///
 /// * `pad_px` = 已换算到画布像素的 padding（调用方负责先 clamp 到 ≤512 场景单位）；
@@ -905,7 +905,7 @@ pub fn crop_to_ink(
         return (canvas, w as u32, h as u32, full);
     };
     let pad = pad_px.max(0.0);
-    // 与官方一致：先按排版矩形外扩 2×pad，再夹到画布内。
+    // 与参考一致：先按排版矩形外扩 2×pad，再夹到画布内。
     let x0 = (r[0] - pad).floor().max(0.0);
     let y0 = (r[1] - pad).floor().max(0.0);
     let x1 = (r[2] + pad).ceil().min(w as f32);
@@ -1202,7 +1202,7 @@ export function update(value) {
 
     #[test]
     fn combo_without_value_defaults_to_first_option() {
-        // 实测 `3299815325` 的日期脚本就是这个形状：`addCombo` 不写 `value`
+        // 实测 `测试场景` 的日期脚本就是这个形状：`addCombo` 不写 `value`
         let script = r#"
 export var scriptProperties = createScriptProperties()
 	.addCombo({ name: 'monthFormat', label: 'Month Format',
@@ -1276,7 +1276,7 @@ export function update(value) {
     /// 用**新旧两条路互相比**来量（不依赖字体轮廓的具体数值，期望值由 `ascent/descent` 现场算）：
 ///
     /// * `center`：新口径的墨迹中心比旧口径（`ascent−descent` 块心）低 **`−descent/2`**
-    /// 本场景 Windows 版比旧口径低的那 ≈21 屏幕px 就是这一项；
+    /// 本场景桌面版比旧口径低的那 ≈21 屏幕px 就是这一项；
 ///
     /// * `top` + `padding`：新口径墨迹上沿比旧口径低 `padding − h/2`；
 ///
@@ -1336,7 +1336,7 @@ export function update(value) {
         );
     }
 
-    /// 判据（Windows 版观测）：`WE_TEXT_LAYOUT` 的**几何**必须由场景参数决定 ——
+    /// 判据（桌面版观测）：`WE_TEXT_LAYOUT` 的**几何**必须由场景参数决定 ——
     /// 同一层 `size`/`padding`/`pointsize`/`scale` 不同，落点/字号按比例变；
     /// 这里把「画布尺寸翻倍」这一条钉住：字号与墨迹都正好翻倍、相对位置不变。
     #[test]
@@ -1439,10 +1439,10 @@ export function update(value) {
         assert!(by0 < ty0, "bottom 的墨迹应当整体高于 top 的（{by0} < {ty0}）");
     }
 
-    /// 判据：`pointsize` → 字体像素的系数 = 早期实现的 `kPointsizeToPx = 4`。
+    /// 判据：`pointsize` → 字体像素的系数 = 旧版实现的 `kPointsizeToPx = 4`。
     /// 同一段文字，字号翻 4 倍 ⇒ 墨迹宽高各约 4 倍（字形等比）。
     #[test]
-    fn pointsize_is_quadrupled_like_owe() {
+    fn pointsize_is_quadrupled_like_reference() {
         // 默认系数（没设 WE_TEXT_PX_SCALE 时）
         assert_eq!(pointsize_to_px(100.0), 400.0);
         assert_eq!(pointsize_to_px(0.0), 1.0, "非正数应夹到 1");
@@ -1517,7 +1517,7 @@ export function update(value) {
         }
     }
 
-    /// 判据（Windows 版实测，）：白色底板 = 字形墨迹 bbox 各边 +`pad`，
+    /// 判据（桌面版实测）：白色底板 = 字形墨迹 bbox 各边 +`pad`，
     /// 且**底板**（不是字形）居中于画布 ⇒ 字落在底板里居中、四周各 `pad` 像素。
     #[test]
     fn plate_pads_the_ink_by_exactly_pad_and_centers_it_on_the_canvas() {

@@ -2,18 +2,18 @@
 //
 //! 内核服务（`wallpaper-native-kernel.service`）的生命周期 —— **绑在 app 上**。
 //!
-//! 规则（Windows 版的操作习惯）：
+//! 规则（桌面版的操作习惯）：
 //!
 //! 1. **启动 app ⇒ 确保内核在跑**：已有可连的 socket / 已有 `we-native` 进程就
-//!    **复用**，绝不重复开第二份；都没有才 `systemctl --user start`。
+//! **复用**，绝不重复开第二份；都没有才 `systemctl --user start`。
 //! 2. **关窗口（X）≠ 退出**：窗口真的关掉，但进程留在托盘，内核继续跑；
-//!    托盘「显示主窗口」再重建窗口。
+//! 托盘「显示主窗口」再重建窗口。
 //! 3. **真正退出（托盘「退出」/ SIGTERM / SIGINT）⇒ 停内核再退**：
-//!    先通过控制面发 `quit`（覆盖手动起的进程），再 `systemctl --user stop`。
-//! 4. 托盘退出只发一条 [`Message::Quit`]，收尾统一走 app 的 `quit()`，避免两份逻辑。
+//! 先通过控制面发 `quit`（覆盖手动起的进程），再 `systemctl --user stop`。
+//! 4. 托盘退出只发一条 [`Message::Quit`]，收尾统一走 app 的 `quit`，避免两份逻辑。
 //!
 //! 为什么不再区分"是不是我们启动的"：UI 现在就是内核的属主。内核在登录时被
-//! systemd 拉起、或用户手动起过，UI 退出时也一并收掉 —— 这正是 Windows 版
+//! systemd 拉起、或用户手动起过，UI 退出时也一并收掉 —— 这正是桌面版
 //! "关掉 Wallpaper Engine 就退出后台"的行为。单实例 socket 保证同一时刻只有一个 UI。
 
 use std::io::Write;
@@ -213,7 +213,7 @@ pub fn ensure_running() -> Result<BootOutcome, String> {
 ///
 /// 托盘「退出」、SIGTERM/SIGINT、`AppModel::drop` 全部调它。
 /// 即使内核是登录时 systemd 起的或用户手动起的，UI 退出也一并停掉 ——
-/// UI 是内核的属主（Windows 版语义）。
+/// UI 是内核的属主（桌面版语义）。
 pub fn shutdown() {
     if !should_stop(STOPPED.swap(true, Ordering::SeqCst)) {
         return;

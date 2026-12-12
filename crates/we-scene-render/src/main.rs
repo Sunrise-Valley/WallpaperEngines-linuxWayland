@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("  --frames N     连续渲 N 帧只留末帧（固定步长 1/30 秒 ⇒ 相位可复现）");
         eprintln!("  --t      秒    定格在该场景时刻（逐位可复现，粒子不推进）");
         eprintln!("  墙钟     离线默认钉在 2025-01-01T00:00:00Z + t（时间/日期文字静态）；");
-        eprintln!("          WE_NOW_EPOCH=<unix秒> 覆盖它（要对齐 win 参照帧的日期就设它）");
+        eprintln!("          WE_NOW_EPOCH=<unix秒> 覆盖它（要对齐 参考帧的日期就设它）");
         eprintln!("  --dt     秒    **固定步长覆盖**（诊断：模拟慢帧，如 --dt 0.25；默认 1/30）");
         eprintln!("  --size   WxH   固定输出尺寸（默认按场景比例推高）");
         eprintln!("  --bench N / --opbench N  微基准（每帧 CPU 毫秒 / 单次 GL 调用耗时）");
@@ -41,23 +41,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("          WE_TEXT_TINT=0.35   字色给字内人物染色的**强度**（1=旧的全染、0=完全不染，默认 0.35=轻）");
         eprintln!("          WE_TEXT_LAYOUT=0    文字回旧排版（块心/首行锚 + ascent−descent）；默认按场景排版框：");
         eprintln!("                              可用区=size−2·padding、块高=ascent+(n−1)·line_h（全部由场景参数推导）");
-        eprintln!("          WE_TEXT_EM_FIT=<f>  字号标定覆盖（默认 1.0297 = win/我方同一 pointsize 的实测比；A/B 用）");
+        eprintln!("          WE_TEXT_EM_FIT=<f>  字号标定覆盖（默认 1.0297 = 参考/我方同一 pointsize 的实测比；A/B 用）");
         eprintln!("          WE_TEXT_FIRSTLINE=0 仅旧排版有效：文字回到「块心居中」；默认按**首行**锚定");
         eprintln!("          WE_TEXT_DY=-5..+N   文字整层**屏幕像素**垂直微调（正数=向下，默认 0；位置已由场景排版框推导）");
         eprintln!("          WE_LINK_RT_FLIP=1   链接 RT 上下翻转（默认关＝屏上正立）");
         eprintln!("          WE_DOT_RAMP=0       点阵整段修正关闭（遮罩+半径，回旧；护栏用）");
         eprintln!("          WE_DOT_SHRINK=0     点阵半径不接遮罩渐变（**默认 0 = 作者口径**；\n                              0.6 = 旧默认，会点整体缩小 6.8%）");
-        eprintln!("          WE_DOT_MIRROR=1     点阵遮罩 U 镜像（第一轮那条，方向与 win 相反，A/B 用）");
+        eprintln!("          WE_DOT_MIRROR=1     点阵遮罩 U 镜像（第一轮那条，方向与参考相反，A/B 用）");
         eprintln!("          ── 点阵**时间驱动项** A/B（默认全关 = 现状，逐字节不变）──");
         eprintln!("          WE_DOT_MOVSIGN=-1   点阵平移方向反号（g_Time 项取负）");
         eprintln!("          WE_DOT_MOVRATE=0.5  点阵平移速率缩放（×0.5 / ×2 …）");
         eprintln!("          WE_DOT_NRATE=0      噪声场漂移速率缩放（0 = 相位冻在 0）");
         eprintln!("          WE_DOT_NPHASE=zero|norm  噪声相位冻结在 0 / 按 2s 周期归一化");
         eprintln!("          WE_DOT_RAMPSPACE=lattice 遮罩挂在点阵格子上（随点流），而不是屏固定");
-        eprintln!("          WE_BLEND_SPACE=0     effects/blend 的 uv 按**画布**空间用（旧行为；默认 layer = 图层矩形，官方口径）");
-        eprintln!("          WE_FX_TIME_SCALE=1   shader 的 g_Time 倍率（**偏好旋钮**，默认 1.0 = 官方；不碰网格/粒子时间）");
-        eprintln!("          WE_LINK_RT_CONTENT=1 链接 RT 内容缩放（**默认 1.0 = 官方**：blend.vert 里没有这一项）");
-        eprintln!("          WE_BLEND_YOFF=flip   blend 的 y 偏移项取反（A/B 实验；默认 official = 原文照抄）");
+        eprintln!("          WE_BLEND_SPACE=0     effects/blend 的 uv 按**画布**空间用（旧行为；默认 layer = 图层矩形，参考口径）");
+        eprintln!("          WE_FX_TIME_SCALE=1   shader 的 g_Time 倍率（**偏好旋钮**，默认 1.0 = 参考；不碰网格/粒子时间）");
+        eprintln!("          WE_LINK_RT_CONTENT=1 链接 RT 内容缩放（**默认 1.0 = 参考**：blend.vert 里没有这一项）");
+        eprintln!("          WE_BLEND_YOFF=flip   blend 的 y 偏移项取反（A/B 实验；默认 reference = 原样）");
         eprintln!("          ── 性能（逐 pass 剖析 / 省带宽；**全部默认关**，开了才有像素变化）──");
         eprintln!("          WE_PROFILE_PASSES=1  逐趟 GL_TIME_ELAPSED（异步，不夹流水）→ 按 ms/帧降序打表");
         eprintln!("                              配 WE_PROFILE_OUT=<tsv> 落盘；报表含每帧全屏趟数");
@@ -141,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // `--prop <名>=<值>`（可重复）：复现"用户在 WE 界面里改了壁纸参数"。
     // 场景里写成 `"visible": {"user":"<名>","value":<默认值>}` 的**对象/特效**随之显隐
-    // （默认值在没给 `--prop` 时生效）。例：A(2887537617) 的丝袜 ——
+    // （默认值在没给 `--prop` 时生效）。例：A(测试场景) 的丝袜 ——
     // `--prop newproperty=true` 开右腿丝袜、`--prop newproperty1=true` 开左腿丝袜。
     // 等价的环境变量形式是 `WE_PROP_<名>=<值>`（内核/别处用那个）。
     {
@@ -166,10 +166,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 离线渲染默认**钉死墙钟**（`WE_NOW_EPOCH` 显式设置时以它为准）。
     // 场景里的时间/日期文字（脚本里的 `new Date`）每帧重跑一次：墙钟每秒都在变 ⇒
-    // 同一个 `--t` / `--frames` 两次跑出的**文字画布宽度**不同（实测 2823687015 的
+    // 同一个 `--t` / `--frames` 两次跑出的**文字画布宽度**不同（实测测试场景的
     // 「Time and Date」层链 RT 在四次运行里是 1776 / 1835 / 1842 / 1855 宽，全帧
     // 370 px 有差、最大 32/255）⇒ 「逐字节闸门」对这些场景永远不成立。
-    // 钉在 `2025-01-01T00:00:00Z + t`：同参数 ⇒ 同像素；要让日期文字与 win 参照帧
+    // 钉在 `2025-01-01T00:00:00Z + t`：同参数 ⇒ 同像素；要让日期文字与 参考 参照帧
     // 一致就显式设 `WE_NOW_EPOCH`（覆盖这里）。内核（live）不走这条路，仍是墙钟。
     if std::env::var_os("WE_NOW_EPOCH").is_none() {
         we_scene_render::text::pin_clock(1735689600.0 + at_t.unwrap_or(0.0) as f64);

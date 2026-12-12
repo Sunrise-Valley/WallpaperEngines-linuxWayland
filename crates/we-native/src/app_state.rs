@@ -421,7 +421,7 @@ impl Src {
 /// 读一份存档。**任何失败都只是"这一类"结果，绝不 panic、绝不阻塞**（有大小上限）。
 pub fn read_src(p: &Path) -> Src {
     match std::fs::metadata(p) {
-        // 只在非 Windows 上 `is_file` 才可靠；这里用 metadata 顺手把"目录"挡掉
+        // 只在非桌面版上 `is_file` 才可靠；这里用 metadata 顺手把"目录"挡掉
         Ok(m) if m.is_file() && m.len() > MAX_ARCHIVE_BYTES => Src::Broken,
         Ok(m) if m.is_file() => match std::fs::read_to_string(p) {
             Ok(s) => Src::Text(s),
@@ -758,7 +758,7 @@ mod tests {
         assert_eq!(a.len(), 4);
         assert!(a.contains(&("xrayversion".to_string(), "true".to_string())));
         assert!(a.contains(&("xraysize".to_string(), "0.5".to_string())));
-        // 别的场景一条都不许进来（3704273480 的属性名就在文件里）
+        // 别的场景一条都不许进来（测试场景的属性名就在文件里）
         assert!(!a.iter().any(|(k, _)| k == "text5" || k == "newproperty"));
         // 文件里没有的场景 ⇒ 空表（不是错误）
         assert!(props_for_scene(PROPS_REAL, "999999").unwrap().is_empty());
@@ -901,7 +901,7 @@ mod tests {
             b.actions().iter().filter(|x| matches!(x, Action::SetProp(..))).count(),
             4
         );
-        // 场景 3704273480 的帧率表里没记 ⇒ 60（缺省），不许借用 2564205376 的 60 或 3571777169 的 30 当"表里值"
+        // 场景测试场景的帧率表里没记 ⇒ 60（缺省），不许借用测试场景的 60 或测试场景的 30 当"表里值"
         assert_eq!(b.fps, Some(60));
         assert_eq!(b.fps_src, FpsSrc::Default, "没记过的场景来源必须写'缺省'");
     }

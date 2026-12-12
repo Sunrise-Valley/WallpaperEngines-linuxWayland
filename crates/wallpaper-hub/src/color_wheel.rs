@@ -534,7 +534,7 @@ pub fn hue_wheel<'a>(
     .into()
 }
 
-// ── 单测：数学 / 几何 / 拖动→消息 全链路 ──────────────────────────────
+// ── 单测：数学 / 几何 / 拖动→消息全链路 ──────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -594,7 +594,7 @@ mod tests {
         assert_eq!(format_prop_color(0.5, 1.0, 0.0), "0.5 1 0");
         // 越界值夹到 0..1（色盘本身不会给越界值，这是防呆）
         assert_eq!(format_prop_color(1.4, -0.2, 0.25), "1 0 0.25");
-        // 三个分量、空格分隔、没有多余尾零 —— 和 project.json 里的写法同形
+        // 三个分量、空格分隔、没有多余尾零 —— 和 project.json 里的写法一致
         let s = format_prop_color(0.6, 0.2, 0.9);
         assert_eq!(s.split(' ').count(), 3);
         assert_eq!(s, "0.6 0.2 0.9");

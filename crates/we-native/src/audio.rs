@@ -1,12 +1,12 @@
 //! scene 的 `sound` 对象 → `pw-play` 子进程。
 //!
-//! WE 语义（照两个参考实现，）：
+//! WE 语义（照两个实现）：
 //! `sound` 是**播放列表**，一个文件播完切下一个；`playbackmode` = `loop`（顺序循环）/ `random`（随机挑）
 //! / `single`（放一个就停）；`volume` 0..1。
 //!
-//! **`mintime`/`maxtime` 不参与播放** —— 早期实现把这两个值读进 `Config` 却从没用过
+//! **`mintime`/`maxtime` 不参与播放** —— 旧版实现把这两个值读进 `Config` 却从没用过
 //! （waywallen 那边同样没有），本机 6 条带音频的壁纸全是 `mintime=1 / maxtime=5`，
-//! 真按它切成 1~5 秒碎片会把整首曲子剁烂。所以跟参考实现保持一致：只解析、不执行。
+//! 真按它切成 1~5 秒碎片会把整首曲子剁烂。所以跟实现保持一致：只解析、不执行。
 //!
 //! 为什么是子进程：本机已有 PipeWire（`/usr/bin/pw-play`，支持 `--volume`），
 //! 复用"起子进程 + 生命周期跟着壁纸走"这套（视频那条路已经这么干了），不引新依赖。
@@ -231,8 +231,8 @@ impl Track {
     /// **音量分工**（两层，互不重复乘）：
     /// * `--volume <scene 音量>` = 壁纸自己 `sound.volume`（WE 语义 0..1）⇒ PipeWire 的 **node** 音量；
     /// * 用户在界面拖的「场景音频」= `channelVolumes` ⇒ 由 `pactl set-sink-input-volume` 打在
-    ///   **这条 sink-input** 上（`audio_sinks::set_stream_volume`）。
-    /// 两层相乘就是最终电平 —— 与参考实现一致，而且滑杆只碰自己那条流。
+    /// **这条 sink-input** 上（`audio_sinks::set_stream_volume`）。
+    /// 两层相乘就是最终电平 —— 与实现一致，而且滑杆只碰自己那条流。
     fn spawn_now(&mut self, tag: String, vol_tx: Option<std::sync::mpsc::Sender<String>>) {
         if self.files.is_empty() {
             return;

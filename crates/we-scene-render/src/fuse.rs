@@ -1073,7 +1073,7 @@ fn shape_op(
     let (s_disp, e_disp) = stmt_bounds(t, prev3);
     let disp_expr = parse_sample_assign(&t[s_disp..e_disp], "weDisp")?;
     // rest 必须采在本趟的原 uv 上 (`v_TexCoord.xy` 改名成 s{st}_tc.xy),
-    // 否则不是 的 shape 形态, 不能按这个语义融合。
+    // 否则不是的 shape 形态, 不能按这个语义融合。
     if norm_stmt(&rest_expr) != format!("s{}_tc.xy", st) {
         return None;
     }
@@ -1105,7 +1105,7 @@ fn shape_group_ok(shapes: &[bool], splits: &[bool]) -> Result<(), String> {
 }
 
 /// shape 段的收尾: alpha 取原 uv 的 base alpha, rgb 取路径展开后的位移采样,
-/// 再套一次 的 mix(rest.rgb, disp.rgb, disp.a) + min(., rest.a) 复合。
+/// 再套一次的 mix(rest.rgb, disp.rgb, disp.a) + min(., rest.a) 复合。
 fn shape_tail_main(n: usize) -> String {
     let mut s = String::new();
     s.push_str("    vec4 weRest = texSample2D(g_Texture0, vc_uv.xy);\n");
@@ -1826,10 +1826,10 @@ mod tests {
     }
 
     /// Regression on a real 11-effect chain (waterwaves x4, shake, waterwaves x3, shake).
-    /// Needs a directory of dumped shader sources in `WE_FUSE_DUMP_DIR`; skipped when unset.
+    /// Needs an external shader corpus in `WE_SHADER_CORPUS_DIR`; skipped when unset.
     #[test]
     fn real_1016_chain() {
-        let Ok(dir) = std::env::var("WE_FUSE_DUMP_DIR") else {
+        let Ok(dir) = std::env::var("WE_SHADER_CORPUS_DIR") else {
             return;
         };
         let dir = dir.as_str();

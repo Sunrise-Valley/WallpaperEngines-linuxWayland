@@ -59,9 +59,10 @@ add a regression test for the limit or path you are changing.
   noise. A comment that says "clamp here because the effect chain can hand us a negative
   radius, and the driver then drops the draw silently" is the point.
 * **Cite your source when you had to infer behavior or a file format.** If a constant comes
-  from a reference implementation, name the file and line. If it came from measurement, say
-  what was measured. If it is a guess, write "assumption" and put it behind a named constant
-  or an env switch so it can be A/B tested.
+  from public format documentation or a measurement, say which document or what was
+  measured. If it came from a black-box experiment, describe the experiment. If it is a
+  guess, write "assumption" and put it behind a named constant or an env switch so it can be
+  A/B tested.
 * **Prefer a switch over a silent behaviour change** when you are aligning semantics with
   the original engine: default the new behaviour on only when you can show it fixes more
   than it breaks, and keep the old path reachable (the codebase uses `WE_*=0` for this).

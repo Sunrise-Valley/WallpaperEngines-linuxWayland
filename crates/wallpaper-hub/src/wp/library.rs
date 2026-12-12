@@ -8,18 +8,18 @@
 //! 扫描源分两类：
 //!
 //! 1. **用户自定义根目录**（正式概念，主来源）：每个根目录下的子目录各算一条壁纸
-//!    —— `<root>/<工坊 id>/`，或 `<root>/<任意名字>/`（显示名取 `project.json` 的
-//!    `title`）。根目录**本身**就直接是一个工程（根下就有 `project.json`）也支持。
-//!    默认根目录是 `~/Templates`。
+//! —— `<root>/<工坊 id>/`，或 `<root>/<任意名字>/`（显示名取 `project.json` 的
+//! `title`）。根目录**本身**就直接是一个工程（根下就有 `project.json`）也支持。
+//! 默认根目录是 `~/Templates`。
 //! 2. **Steam 工坊目录**（**可选**）：`…/steamapps/workshop/content/431960`。
-//!    存在就一并扫，不存在就是空表 —— **不报错、也不提示用户去装 Steam**。
+//! 存在就一并扫，不存在就是空表 —— **不报错、也不提示用户去装 Steam**。
 //!
 //! 用户自定义根目录的来源（优先级从高到低）：
 //!
 //! * 环境变量 [`ENV_DIRS`]（`WPHUB_LIBRARY_DIRS`，冒号分隔，支持 `~`）
 //! * 界面配置的 `library_dirs` 列表（cosmic-config）
 //! * 状态文件 [`state_file`]（一行一个；**界面写、内核读** ⇒ 界面里改了目录之后，
-//!   常驻内核不用重启也能按 id 找到新位置）
+//! 常驻内核不用重启也能按 id 找到新位置）
 //! * 都没有 ⇒ [`default_roots`] = `~/Templates`
 //!
 //! ⚠ 内核侧（`we-native` 的 `library.rs`）有一份**规则完全相同**的实现：内核不能依赖
@@ -67,7 +67,7 @@ fn dedupe(v: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
-/// `libraryfolders.vdf` 里的 `"path"  "…"` 行（额外的 Steam 库磁盘）。
+/// `libraryfolders.vdf` 里的 `"path" "…"` 行（额外的 Steam 库磁盘）。
 /// 只认这一种形状，解析不出来就当没有 —— 绝不猜。
 fn vdf_library_paths(vdf: &Path) -> Vec<PathBuf> {
     let Ok(s) = std::fs::read_to_string(vdf) else {

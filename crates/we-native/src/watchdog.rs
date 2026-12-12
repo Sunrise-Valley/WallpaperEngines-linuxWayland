@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn parse_task_stat_handles_spaces_parens_and_state() {
-        // comm 里有空格和括号（内核允许）⇒ 必须用"首 ( 配尾 )"，state 紧随其后
+        // comm 里有空格和括号（内核允许）⇒ 必须用"首 (配尾 )"，state 紧随其后
         let line = "1234 (we-native (worker)) S 1 2 3 4 5 6";
         assert_eq!(parse_task_stat(line), Some(("we-native (worker)".into(), 'S')));
         // 真实内核行（截断版）

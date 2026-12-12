@@ -6,9 +6,9 @@
 //! 为什么不能只用 iced：
 //!
 //! * winit 的 Wayland 后端把 `focus_window` / `set_minimized` / `set_visible` 都实现成
-//!   **空操作**（源码注释：`You can't unminimize the window on Wayland.`）；
+//! **空操作**（源码注释：`You can't unminimize the window on Wayland.`）；
 //! * 迷你模式要把主窗口真的最小化（只留右侧 layer-shell 属性条），托盘/单实例要把
-//!   窗口还原并聚焦，新重建的窗口要主动请求激活 —— 都得走合成器协议。
+//! 窗口还原并聚焦，新重建的窗口要主动请求激活 —— 都得走合成器协议。
 //!
 //! `activate(toplevel, seat)` 就是任务栏点一下时用的那条请求；COSMIC 会还原并聚焦。
 //! 它必须从**外部进程**发（合成器会忽略窗口属主自己激活自己），所以

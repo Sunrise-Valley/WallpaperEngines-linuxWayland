@@ -4,10 +4,10 @@
 //!
 //! 不依赖 Steam 客户端，也不使用 SteamCMD：
 //!
-//! 1. `LoginBuilder::with_qr()` 向 Steam 申请一个登录二维码；
+//! 1. `LoginBuilder::with_qr` 向 Steam 申请一个登录二维码；
 //! 2. 界面直接渲染 QR，用 Steam 手机 App（Steam Guard → 扫描二维码）确认；
 //! 3. 登录成功后只保存 **refresh token**（`~/.local/share/wallpaper-hub/steam_token.json`，
-//!    权限 0600），密码和 Steam Guard 从不经过本程序；
+//! 权限 0600），密码和 Steam Guard 从不经过本程序；
 //! 4. 之后的下载用 token 登录 Steam 客户端协议，直接从 Steam CDN 拉取工坊内容。
 //!
 //! 下载先落在隔离目录，通过结构校验后才移进壁纸库。`application` / `web` 类型、
@@ -394,7 +394,7 @@ fn login_blocking(tx: &UnboundedSender<Event>) -> Result<String, String> {
         let _ = tx.send(Event::LoginStatus {
             line: "已确认登录，正在保存凭据…".into(),
         });
-        // 不调用 ApprovedAuth::finish()：拿到 refresh token 就够了；真正下载时
+        // 不调用 ApprovedAuth::finish：拿到 refresh token 就够了；真正下载时
         // 用 TokenLogin 重新建立 CM 会话，避免把长连接状态跨线程带进 UI。
         Ok(account)
     })
@@ -743,8 +743,8 @@ fn decompress_manifest_limit(data: &[u8], max: u64) -> Result<Vec<u8>, String> {
 
 /// **下载前**的 manifest 路径闸门。
 ///
-/// `steamroom` 写盘时直接用 `install_dir.join(file.normalized_path())`，而
-/// `normalized_path()` 只把反斜杠换成斜杠：`..`、绝对路径都能穿出隔离目录；
+/// `steamroom` 写盘时直接用 `install_dir.join(file.normalized_path)`，而
+/// `normalized_path` 只把反斜杠换成斜杠：`..`、绝对路径都能穿出隔离目录；
 /// 它还会按 `link_target` 创建符号链接，后续条目的父目录 `create_dir_all`
 /// 会跟着链接走。两者都发生在 `validate_item` 之前，所以不能指望下载后的
 /// 类型/符号链接扫描来兜底 —— 必须在交给 `DepotJob` 前校验。
@@ -890,7 +890,7 @@ fn scan_tree(root: &Path, dir: &Path, files: &mut usize, bytes: &mut u64) -> Res
             return Err(format!("拒绝导入：{rel} 是脚本（#!）"));
         }
         if n >= 2 && &head[..2] == b"MZ" {
-            return Err(format!("拒绝导入：{rel} 是 Windows 可执行文件（MZ）"));
+            return Err(format!("拒绝导入：{rel} 是 MZ 可执行文件"));
         }
         if n >= 4 && head == [0x7f, b'E', b'L', b'F'] {
             return Err(format!("拒绝导入：{rel} 是 ELF 可执行文件"));
@@ -1225,7 +1225,7 @@ mod tests {
     /// 收到第一笔进度后取消，确认取消事件、任务表清空、隔离目录被删。
     ///
     /// 运行：`cargo test --release -p wallpaper-hub -- --ignored manual_download_can_be_cancelled`
-    /// 条目可用 `WPHUB_TEST_DOWNLOAD_ID` 覆盖（默认 3662790108，约 570 MB）。
+    /// 条目可用 `WPHUB_TEST_DOWNLOAD_ID` 覆盖（默认测试场景，约 570 MB）。
     #[test]
     #[ignore = "hits Steam with the saved account and downloads a few MB"]
     fn manual_download_can_be_cancelled() {

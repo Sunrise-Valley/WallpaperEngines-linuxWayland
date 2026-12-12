@@ -177,8 +177,8 @@ done
 ```
 
 `we-native`'s test target is mostly a compile check for the Wayland paths. Most tests are
-self-contained. One renderer test needs a directory of dumped effect shaders and is skipped
-unless `WE_FUSE_DUMP_DIR` is set. The live Steam tests in `wallpaper-hub` are `#[ignore]`d
+self-contained. One renderer test needs an external shader corpus directory and is skipped
+unless `WE_SHADER_CORPUS_DIR` is set. The live Steam tests in `wallpaper-hub` are `#[ignore]`d
 because they need a real account and network; the rest of the suite runs offline.
 
 ---

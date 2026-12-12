@@ -3,7 +3,7 @@ Description=Wallpaper Hub native wallpaper kernel (layer-shell)
 Documentation=https://github.com/Sunrise-Valley/wallpaper-hub
 # Lifecycle is owned by the UI: wallpaper-hub starts this unit on launch and stops
 # it on exit (tray → Quit). It is deliberately NOT enabled at login, so closing the
-# UI also ends the background renderer (Windows-style).
+# UI also ends the background renderer (desktop-style).
 PartOf=graphical-session.target
 After=graphical-session.target
 StartLimitIntervalSec=30

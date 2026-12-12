@@ -96,7 +96,7 @@ pub struct Config {
 
 /// 手写 `Default`（**不能**再 derive）：`show_promo` 的默认值要是 `true`
 /// （宣传图默认展示），而 derive 出来的 bool 默认是 `false`。
-/// `CosmicConfigEntry` 的 `get_entry` 内部就是 `Self::default()` 打底，
+/// `CosmicConfigEntry` 的 `get_entry` 内部就是 `Self::default` 打底，
 /// 所以磁盘上没有这个键时拿到的就是这里的值。
 impl Default for Config {
     fn default() -> Self {
@@ -349,7 +349,7 @@ mod tests {
     fn empty_config_means_balanced() {
         // 全新安装：什么都没设过 ⇒ 平衡档的**三项**（物理尺寸 / 全部特效 / 全屏睡眠）。
         // ⚠ 帧率不在这里：它逐场景算、默认 60（见下面 scene_fps 的用例）——
-        //    返回类型只有三项，这一点是编译期保证的。
+        // 返回类型只有三项，这一点是编译期保证的。
         let (scale, effects, sleep) = effective(&Config::default());
         assert_eq!((scale.as_str(), effects.as_str(), sleep.as_str()), ("physical", "all", "fullscreen"));
     }
@@ -455,7 +455,7 @@ mod tests {
     /// 2026-10-12 两条用户拍板的行为，用断言钉住：
     /// ① 宣传图**默认展示**（`show_promo = true`，但仍可关）；
     /// ② 画面色彩**按壁纸 id 分槽**：只有记过的那条受影响，别的条目不受牵连；
-    ///    旧的全局 `color` 字段当"没记录时的默认值"，老用户的设置不会丢。
+    /// 旧的全局 `color` 字段当"没记录时的默认值"，老用户的设置不会丢。
     #[test]
     fn promo_defaults_on_and_color_is_per_wallpaper() {
         let d = Config::default();

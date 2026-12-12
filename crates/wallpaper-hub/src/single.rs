@@ -10,16 +10,16 @@
 //!
 //! `text
 //! 客户端 → $XDG_RUNTIME_DIR/wallpaper-hub-ui.sock : "show\n"
-//! 服务端 → 客户端                                  : "ok\n"
+//! 服务端 → 客户端 : "ok\n"
 //! `
 //!
 //! 判定顺序（[`claim_at`]）：
 //!
 //! 1. `bind` 成功 ⇒ 本进程是**唯一实例**，起一个线程 `accept`；
 //! 2. `bind` 报 `AddrInUse` ⇒ 先 `connect` 问一句：
-//!    * 连上并收到 `ok` ⇒ 老实例已经把窗口叫回来了，本进程 **exit(0)**（不再开窗口）；
-//!    * 连上但没回话 ⇒ 老实例卡住了；仍然 exit(0)，绝不叠第二个窗口；
-//!    * 连不上（`ECONNREFUSED`）⇒ socket 是上次崩溃留下的**死文件**，删掉重新 `bind`。
+//! * 连上并收到 `ok` ⇒ 老实例已经把窗口叫回来了，本进程 **exit(0)**（不再开窗口）；
+//! * 连上但没回话 ⇒ 老实例卡住了；仍然 exit(0)，绝不叠第二个窗口；
+//! * 连不上（`ECONNREFUSED`）⇒ socket 是上次崩溃留下的**死文件**，删掉重新 `bind`。
 //!
 //! 唤醒本身复用 [`crate::app::Message::ShowWindow`]，也就是托盘「显示主窗口」那条路
 //! （`win_activate` 从子进程发 `zcosmic_toplevel_manager_v1.activate`）。

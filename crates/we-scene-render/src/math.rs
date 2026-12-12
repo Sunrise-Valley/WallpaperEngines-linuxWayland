@@ -94,7 +94,7 @@ impl Mat4 {
         Mat4 { m }
     }
 
-    /// 绕 Z 轴旋转（弧度）。**场景的 `angles` 就是弧度**，和早期实现的注释一致
+    /// 绕 Z 轴旋转（弧度）。**场景的 `angles` 就是弧度**，和旧版实现的注释一致
     /// （`GetLocalTrans`：静态 scene.json 的 angles 已是 rad，脚本 API 才用度）。
     pub fn rotate_z(a: f32) -> Self {
         let (s, c) = a.sin_cos();
@@ -170,10 +170,8 @@ impl Mat4 {
     /// 通用 4×4 求逆（伴随矩阵 / 余子式）。奇异（|det| < 1e-12）⇒ `None`。
     /// 为 `g_EffectTextureProjectionMatrixInverse` 的真实投影链加的：
     /// WE 的 `effects/xray`（以及 `cursorripple`/`fluidsimulation`/`depthparallax`）
-    /// 用这条矩阵把**屏幕 NDC 反投影回图层纹理空间**；早期实现走的是
-    /// 「每图层一条真实投影链」（`effect_model = layer_model · Scaling(size/2)`，
-    /// `SpecNames.cppm:73-79` + ），
-    /// LWE 那边是硬编码单位阵（`CPass.cpp:881-882`）。见 `docs/reference-implementation-notes.md` §4.3。
+    /// 用这条矩阵把**屏幕 NDC 反投影回图层纹理空间**；这里给每图层一条真实投影链
+    /// （`effect_model = layer_model · Scaling(size/2)`），而不是硬编码单位阵。
     pub fn invert(&self) -> Option<Mat4> {
         let m = &self.m;
         // 数学矩阵的第 r 行第 c 列（我们的 `m` 是列主序：`m[c*4+r]`）
@@ -268,7 +266,7 @@ mod tests {
 
     #[test]
     fn hierarchy_matches_parent_times_local() {
-        // world = parent · local（和 早期实现的 SceneNode 层级一致）
+        // world = parent · local（和旧版实现的 SceneNode 层级一致）
         let parent = Mat4::translate([10.0, 0.0, 0.0])
             .mul(&Mat4::scale(2.0, 2.0, 1.0));
         let local = Mat4::translate([5.0, 0.0, 0.0]);

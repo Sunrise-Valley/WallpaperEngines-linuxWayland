@@ -30,7 +30,7 @@ WebView.**
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.1 ·
+**Version:** 1.1.2 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -73,12 +73,12 @@ Pick the package for your distribution (**not interchangeable**), from
 
 | System | Package | Dependencies |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.1_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.1_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.1_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 | `wallpaper-hub_1.1.2_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
+| Kubuntu 24.04 | `wallpaper-hub_1.1.2_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
+| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.2_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.1_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.2_amd64_debian13.deb
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -123,7 +123,7 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 |---|---|---|
 | Runtime | Wine + D3D translation, or Electron/CEF | Native Rust, EGL/GLES, no embedded browser |
 | Surface | Normal window / X11 root | One `zwlr_layer_shell_v1` background layer per output |
-| Formats | Subset reimplementation or Windows runtime | Own PKGV/TEX/scene.json/MDLV parsers |
+| Formats | Subset reimplementation or proprietary runtime | Own PKGV/TEX/scene.json/MDLV parsers |
 | Verification | Visual inspection | Deterministic offline frames |
 
 ## Known limitations
@@ -134,6 +134,9 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 - Multi-monitor: image wallpapers are drawn on every output; scene/video currently
   render on the first output only. Multi-output sync, per-output wallpapers and
   per-output occlusion sleep are not implemented yet.
+- Some scenes reference built-in shaders/models. None are bundled and no installation
+  directory is read automatically; set `WE_ASSETS_DIR` to a directory you are allowed
+  to use if needed.
 - `effects/shimmer` is still skipped (implicit vec4/vec3 truncation in its shader).
 - Downloads perform structural validation only, not antivirus scanning; see
   [Security](docs/SECURITY.md) for the threat model.
@@ -143,7 +146,7 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 This repository contains no Steam/WE assets, shaders or code; Wallpaper Engine is a
 trademark of its owner and this project is not affiliated with Valve or Wallpaper
 Engine. Wallpapers are supplied by you; use only content you have the right to use.
-Format knowledge comes from data files and public reimplementations.
+Format knowledge comes from public data files and independent verification.
 
 Optional workshop downloads use your own Steam account and are subject to Valve's
 Steam Subscriber Agreement and Wallpaper Engine's terms. The project does not change

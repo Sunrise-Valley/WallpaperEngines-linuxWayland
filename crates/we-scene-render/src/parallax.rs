@@ -2,28 +2,24 @@
 //
 //! 相机视差：`general.cameraparallax*` + 对象 `parallaxDepth`。
 //! 本模块是这一条的**唯一落地点**（以前 `parallax_disp` 只是个没接线的桩）。
-//! 公式与规则**照 早期实现**（ +
-//! `SceneObj/SceneDocument.cppm:19-45`，逐行出处见 `docs/reference-implementation-notes.md` §5）：
 //!
 //! `text
-//! mouse = diag(1,-1)·(0.5 − pointer) ⊙ sceneOrtho · mouse_influence // 早期实现:380-381
-//! offset(scene) = (node_xy − camera_xy + mouse) ⊙ depth · amount // 早期实现:383-385
+//! mouse = diag(1,-1)·(0.5 − pointer) ⊙ sceneOrtho · mouse_influence
+//! offset(scene) = (node_xy − camera_xy + mouse) ⊙ depth · amount
 //! `
-//! 三条语义（早期实现独有、LWE 没有，我们取 早期实现 —— 文档 §5.3/§6.6 的结论）：
+//! 语义：
 //!
-//! * **缺省 + 正交场景 ⇒ depth = {1,1}**（`kImplicitOrthographicParallaxDepth`）；
+//! * **缺省 + 正交场景 ⇒ depth = {1,1}**；
+//! * **显式 {0,0} ⇒ 冻结该层/子树**；
+//! * **父链传播**：自己没有 `parallaxDepth` 时向上找最近的"作者化祖先"，
+//!   中间任何一层 `disablepropagation` 就停。透视场景 + 无作者深度 ⇒ 该层
+//!   **无视差**（我们用 `ortho_implicit=false` 表达）。
 //!
-//! * **显式 {0,0} ⇒ 冻结该层/子树**（`IsZeroParallaxDepth`）；
+//! `delay` 是**响应速率**，不是时间常数 —— 0 = 立刻吸附、1 ≈ 6.67/s、
+//! 2 ≈ 3.33/s、≥3 = 不跟随（冻结）。逐帧 `delay*dt` 插值会随帧率漂移，
+//! 因此这里用速率模型。
 //!
-//! * **父链传播**：自己没有 `parallaxDepth` 时向上找最近的\"作者化祖先\"，
-//! 中间任何一层 `disablepropagation` 就停（`LogicalParallaxState`）。
-//! 透视场景 + 无作者深度 ⇒ 该层**无视差**（我们用 `ortho_implicit=false` 表达）。
-//! `delay` 用 早期实现的**速率**模型（`Advance`，）：它不是时间常数
-//! 而是响应速率 —— 0 = 立刻吸附、1 ≈ 6.67/s、2 ≈ 3.33/s、≥3 = 不跟随（冻结）。
-//! LWE 的 `delay*dt` 逐帧插值会随帧率漂移，不用。
-//!
-//! 开关：`WE_PARALLAX=1`（**默认关** —— 它会影响所有声明了 `cameraparallax` 的场景，
-//! 而本机只有 4 条带参照、且都在别的子代理正在动的文件之外）。
+//! 开关：`WE_PARALLAX=1`（**默认关** —— 它会影响所有声明了 `cameraparallax` 的场景）。
 
 /// 场景声明的视差参数（`general.cameraparallax*`）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,7 +35,7 @@ pub struct Cfg {
 
 impl Default for Cfg {
     fn default() -> Self {
-        // 早期实现 `UniformCameraParallax` 的结构体默认值
+        // 旧版实现 `UniformCameraParallax` 的结构体默认值
         Cfg {
             enable: false,
             amount: 0.5,
@@ -55,7 +51,7 @@ pub struct State {
     pub cfg: Cfg,
     /// 平滑后的鼠标位（初始 = 中性 0.5,0.5）
     pub pointer: [f32; 2],
-    /// 上一帧的平滑鼠标位（早期实现的 `pointer_last`；给跟手速度类 shader）
+    /// 上一帧的平滑鼠标位（旧版实现的 `pointer_last`；给跟手速度类 shader）
     pub pointer_last: [f32; 2],
     /// 场景正交尺寸（= 画布宽高；`Ortho`）
     pub ortho: [f32; 2],
@@ -77,7 +73,7 @@ impl State {
         }
     }
 
-    /// 每帧推进 `pointer`（早期实现 `Advance` 的速率模型）。
+    /// 每帧推进 `pointer`（旧版实现 `Advance` 的速率模型）。
     pub fn advance(&mut self, target: [f32; 2], dt: f32) {
         self.pointer_last = self.pointer;
         self.pointer = advance(self.pointer, target, self.cfg.delay, dt);
@@ -113,7 +109,7 @@ impl State {
     }
 }
 
-/// `pointer` 的平滑推进（早期实现）。
+/// `pointer` 的平滑推进（旧版实现）。
 ///
 /// `delay ≤ 0` ⇒ 立刻吸附；`delay ≥ 3` ⇒ 完全不跟随（速率 0）；中间线性：
 /// `rate = 10·max(1 − delay/3, 0)`（1/s），`t = min(rate·dt, 1)`。
@@ -171,7 +167,7 @@ pub fn position_uniform(pointer: [f32; 2], enable: bool, influence: f32) -> [f32
     ]
 }
 
-/// 对象 `parallaxDepth` 的**有效值**（早期实现的规则集）。
+/// 对象 `parallaxDepth` 的**有效值**（旧版实现的规则集）。
 ///
 /// * `authored = Some(v)`：作者值；`{0,0}` ⇒ 冻结（原样返回 `{0,0}`）。
 ///
@@ -190,7 +186,7 @@ pub fn depth_effective(authored: Option<[f32; 2]>, ortho_implicit: bool) -> [f32
 }
 
 /// 父链传播：自己没有 `parallaxDepth` 时向上找最近的作者化祖先
-/// （早期实现 `LogicalParallaxState`：中间任一层 `disablepropagation` ⇒ 停）。
+/// （旧版实现 `视差状态`：中间任一层 `disablepropagation` ⇒ 停）。
 ///
 /// `chain` = 由内到外的 `(depth 字符串, disable_propagation)`；返回值同时告知
 /// 是否找到作者值（`None` = 整条链都没有 ⇒ 走 implicit 规则）。
@@ -223,11 +219,11 @@ mod tests {
         // 鼠标在左上角 ⇒ (0.5-0)=+0.5 的 x 项、y 取反后 = -0.5
         let m = mouse_term([0.0, 0.0], [4000.0, 2000.0], 1.0);
         assert!(close(m, [2000.0, -1000.0]), "{m:?}");
-        // influence=0 ⇒ 没有鼠标项（早期实现的 `m_mouse_parallax ? mouse_influence : 0`）
+        // influence=0 ⇒ 没有鼠标项（旧版实现的 `m_mouse_parallax ? mouse_influence : 0`）
         assert!(close(mouse_term([0.0, 0.0], [4000.0, 2000.0], 0.0), [0.0, 0.0]));
         // 中位 = 中性
         assert!(close(mouse_term([0.5, 0.5], [4000.0, 2000.0], 1.0), [0.0, 0.0]));
-        // 夏日影的声明值（influence = -0.62）⇒ 方向反过来：
+        // 测试场景的声明值（influence = -0.62）⇒ 方向反过来：
         // 指针 y=0.25 在中心之上 ⇒ 未取反的偏移 = -0.25·H，乘负 influence ⇒ **变正**
         let m2 = mouse_term([0.5, 0.25], [5476.0, 3080.0], -0.62);
         assert!(close(m2, [0.0, 0.25 * 3080.0 * 0.62]), "{m2:?}");
@@ -235,7 +231,7 @@ mod tests {
 
     #[test]
     fn offset_is_multiplicative_in_depth_and_amount() {
-        // depth = 0 ⇒ 位移 0（**乘法**语义；LWE 的 `depth + amount` 在 depth=0 时仍有位移）
+        // depth = 0 ⇒ 位移 0（**乘法**语义；独立实现的 `depth + amount` 在 depth=0 时仍有位移）
         let o = offset([100.0, 200.0], [50.0, 50.0], [10.0, -10.0], [0.0, 0.0], 0.5);
         assert!(close(o, [0.0, 0.0]), "{o:?}");
         // amount = 0 ⇒ 位移 0
@@ -247,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn depth_rules_follow_owe() {
+    fn depth_rules_follow_reference() {
         // 显式值原样（含 {0,0} = 冻结）
         assert_eq!(depth_effective(Some([0.0, 0.0]), true), [0.0, 0.0]);
         assert_eq!(depth_effective(Some([0.7, 0.7]), true), [0.7, 0.7]);
@@ -275,13 +271,13 @@ mod tests {
     }
 
     #[test]
-    fn advance_uses_owe_rate_model() {
+    fn advance_uses_reference_rate_model() {
         // delay = 0 ⇒ 立刻吸附
         assert_eq!(advance([0.0, 0.0], [1.0, 1.0], 0.0, 0.5), [1.0, 1.0]);
         // delay ≥ 3 ⇒ 不跟随（冻结）
         assert_eq!(advance([0.1, 0.2], [1.0, 1.0], 3.0, 5.0), [0.1, 0.2]);
         assert_eq!(advance([0.1, 0.2], [1.0, 1.0], 9.0, 5.0), [0.1, 0.2]);
-        // delay = 1.07（夏日影）⇒ rate = 10·(1−1.07/3) = 6.4333/s
+        // delay = 1.07（测试场景）⇒ rate = 10·(1−1.07/3) = 6.4333/s
         let dt = 1.0 / 30.0;
         let t = 10.0 * (1.0 - 1.07 / 3.0) * dt;
         let got = advance([0.0, 0.0], [1.0, 1.0], 1.07, dt);
@@ -292,13 +288,13 @@ mod tests {
     }
 
     #[test]
-    fn position_uniform_matches_owe() {
+    fn position_uniform_matches_reference() {
         // 关 ⇒ 中性
         assert_eq!(position_uniform([0.2, 0.8], false, 1.0), [0.5, 0.5]);
         // 开：0.5 + diag(1,-1)·(p-0.5)·influence
         let p = position_uniform([0.75, 0.25], true, 0.5);
         assert!(close(p, [0.5 + 0.25 * 0.5, 0.5 + 0.25 * 0.5]), "{p:?}");
-        // 负 influence（夏日影 -0.62）⇒ 反向
+        // 负 influence（测试场景 -0.62）⇒ 反向
         let p = position_uniform([1.0, 0.5], true, -0.62);
         assert!(close(p, [0.5 - 0.31, 0.5]), "{p:?}");
     }

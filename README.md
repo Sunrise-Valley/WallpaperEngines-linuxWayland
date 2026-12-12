@@ -26,7 +26,7 @@
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
 </p>
 
-**版本：** 1.1.1 ·
+**版本：** 1.1.2 ·
 [官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -68,12 +68,12 @@ GNOME 不实现 `wlr-layer-shell`；Ubuntu 26.04 还是 Wayland-only，已经没
 
 | 系统 | 包 | 依赖 |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.1_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.1_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.1.1_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 | `wallpaper-hub_1.1.2_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
+| Kubuntu 24.04 | `wallpaper-hub_1.1.2_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
+| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.1.2_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.1_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.2_amd64_debian13.deb
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -112,7 +112,7 @@ systemctl --user enable --now wallpaper-hub.service
 |---|---|---|
 | 运行时 | Wine + D3D 转译，或 Electron/CEF | 原生 Rust、EGL/GLES，无内置浏览器 |
 | 承载面 | 普通窗口 / X11 root | 每输出一个 `zwlr_layer_shell_v1` 背景层 |
-| 格式 | 只重实现子集或依赖 Windows 运行时 | 自研 PKGV/TEX/scene.json/MDLV 解析器 |
+| 格式 | 只重实现子集或依赖专有运行时 | 自研 PKGV/TEX/scene.json/MDLV 解析器 |
 | 验证 | 靠肉眼 | 确定性单帧离线渲染 |
 
 ## 已知限制
@@ -121,6 +121,8 @@ systemctl --user enable --now wallpaper-hub.service
 - 仅 Wayland；GNOME 只能使用 hub 界面，X11 不支持。
 - 多显示器：图片壁纸会铺到所有输出；scene / video 目前只在第一个输出渲染，
   多输出同步、逐输出壁纸和逐输出遮挡休眠尚未实现。
+- 部分场景会引用引擎内置 shader / model。项目不打包这些资产，也不会自动读取某个
+  安装目录；需要时用 `WE_ASSETS_DIR` 指向你有权使用的目录。
 - `effects/shimmer` 仍会被跳过（shader 的 vec4/vec3 隐式截断）。
 - 下载只做结构校验，不含杀毒引擎；详细威胁模型见 [安全](docs/SECURITY.md)。
 
@@ -128,7 +130,7 @@ systemctl --user enable --now wallpaper-hub.service
 
 本仓库不含 Steam/WE 的资产、shader 或代码；Wallpaper Engine 是其所有者商标，本项目与
 Valve / Wallpaper Engine 无关联。壁纸由你自行提供，请只使用你有权使用的内容；场景格式
-知识来自数据文件与公开重实现。
+知识来自公开数据文件与独立验证。
 
 可选的工坊下载使用你自己的 Steam 账号，需遵守 Valve 的 Steam 订阅协议和 Wallpaper
 Engine 的条款；本项目不修改订阅/账号状态，也不提供绕过 Steam 认证或 DRM 的功能。

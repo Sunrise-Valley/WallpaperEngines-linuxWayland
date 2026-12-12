@@ -6,7 +6,7 @@
 //!
 //! * 点图标（左键 Activate）也等于「显示主窗口」；
 //! * `退出` 只发一条 [`Message::Quit`]，真正的收尾（停内核 → 退事件循环）在 app 里
-//!   走**同一条** `quit()` 路径，托盘自己不碰 systemctl（否则退出逻辑就有两份）。
+//! 走**同一条** `quit` 路径，托盘自己不碰 systemctl（否则退出逻辑就有两份）。
 //!
 //! ksni 的 blocking API 在**自己的线程**里跑 D-Bus 服务，回调只做一次 `mpsc::send`
 //! （非阻塞），不会把菜单卡住。
@@ -73,7 +73,7 @@ impl ksni::Tray for HubTray {
                 label: "退出".into(),
                 icon_name: "application-exit-symbolic".into(),
                 activate: Box::new(|t: &mut Self| {
-                    // 只发命令：停内核 + 退事件循环在 app 的 quit() 里统一做
+                    // 只发命令：停内核 + 退事件循环在 app 的 quit 里统一做
                     let _ = t.tx.send(Cmd::Quit);
                 }),
                 ..Default::default()
@@ -105,8 +105,8 @@ pub fn spawn() {
 
 /// 退出时把图标摘掉（进程退出 D-Bus 也会掉，但主动摘不会在面板上留一个死图标）。
 ///
-/// ⚠ **不能 `.wait()`**：那是阻塞等待 D-Bus 服务收尾，托盘线程一旦卡住就会把
-/// `quit()`/`Drop` 拖住 —— 进程停在内核已停、事件循环还没退的状态（实测踩过）。
+/// ⚠ **不能 `.wait`**：那是阻塞等待 D-Bus 服务收尾，托盘线程一旦卡住就会把
+/// `quit`/`Drop` 拖住 —— 进程停在内核已停、事件循环还没退的状态（实测踩过）。
 /// 只把 shutdown 请求丢出去就返回，剩下的交给进程退出时关闭的 D-Bus 连接。
 pub fn shutdown() {
     if let Ok(mut slot) = HANDLE.lock()

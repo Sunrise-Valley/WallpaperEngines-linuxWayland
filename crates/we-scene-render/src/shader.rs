@@ -6,7 +6,7 @@
 //!
 //! 2. **解析 `#include`**：WE 的 shader 会 `#include "common_vertex.h"` 等，头文件在 assets `/shaders/`
 //!
-//! 3. **补前导块**：WE 自己在 `.h` 里**只使用不定义** `mul`/`saturate`/`texSample2D`/`CAST3` ——
+//! 3. **补前导块**：WE 自己在参考行为里**只使用不定义** `mul`/`saturate`/`texSample2D`/`CAST3` ——
 //! 引擎在编译前注入这段兼容代码（换后端就换它）。这里我们自己写。
 
 use std::io::Read;
@@ -32,7 +32,7 @@ pub struct EffectFile {
     pub passes: Vec<EffectPass>,
     pub dependencies: Vec<String>,
     /// 特效**自带**的数值常量（编辑器参数名 → 值）：模糊半径、采样数、边缘阈值这类。
-    /// ⚠ 之前完全没解析 ⇒ 这些 uniform 全空 ⇒ 表现是"特效在跑但量不对"（实测：Ice Princess
+    /// ⚠ 之前完全没解析 ⇒ 这些 uniform 全空 ⇒ 表现是"特效在跑但量不对"（实测：测试场景
     /// 的 blur/shine 雾与光晕偏强）。
     /// `WE_JSON_NULLMAP=1` 时容忍 `"constantshadervalues" : null`。
     #[serde(deserialize_with = "we_scene::json::de_map_or_empty")]
@@ -60,7 +60,7 @@ pub struct EffectPass {
     #[serde(deserialize_with = "we_scene::json::de_map_or_empty")]
     pub constantshadervalues: std::collections::HashMap<String, serde_json::Value>,
     /// -1：**这一趟自己声明的编译期 combo**（`effect.json` 的 `passes[].combos`）。
-    /// 官方写法示例见 `effects/blur/materials/effects/blur_gaussian_y.json` 的 `{"VERTICAL":1}`。
+    /// 参考写法示例见 `effects/blur/materials/effects/blur_gaussian_y.json` 的 `{"VERTICAL":1}`。
     /// 值用 `serde_json::Value` 而不是 `i64`：**编成 i64 会让一个 bool/字符串值把整个
     /// effect.json 反序列化搞失败**（连累这一趟被整体跳过）。取用时统一 `as_i64`/bool 折算。
     /// `WE_JSON_NULLMAP=1` 时容忍 `"combos" : null`。
@@ -95,14 +95,14 @@ pub struct MaterialPass {
     pub depthtest: Option<String>,
     pub depthwrite: Option<String>,
     /// -1：**材质自己声明的编译期 combo**（`materials/*.json` 的 `passes[].combos`）。
-    /// 官方出处：`assets/effects/blur/materials/effects/blur_gaussian_y.json:8-10`
+    /// 字段出处：`场景数据`
     /// `{"combos":{"VERTICAL":1}}`、`blur_precise_gaussian_y.json:8-11`
     /// `{"VERTICAL":1,"ENABLEMASK":1}`；层材质里 `VERSION=2` 命中本机 **10 条场景 / 66 个可见层**
-    /// （`assets/shaders/genericimage2.frag:7/68` 的 `#ifndef VERSION` 决定走不走"现代"分支，
+    /// （`场景数据` 的 `#ifndef VERSION` 决定走不走"现代"分支，
     /// 现代分支用 `g_Color4` 染色、旧分支用 `g_Brightness/g_UserAlpha`）——以前这一整条通道
     /// **没接** ⇒ 分支选错、丢掉对象色偏。
-    /// ⚠ 官方同一批材质里 `"VERSION"` 与 `"version"` **两种拼写都有**
-    /// （`materials/SteamLogoShattered.json` 小写、`materials/Ceremonial.json` 大写），
+    /// ⚠ 参考同一批材质里 `"VERSION"` 与 `"version"` **两种拼写都有**
+    /// （`materials/测试场景.json` 小写、`materials/Ceremonial.json` 大写），
     /// 而 shader 里写的是大写 ⇒ 合并时**必须大小写不敏感**（见 `shader::canonical_combo_name`）。
     /// `WE_JSON_NULLMAP=1` 时容忍 `"combos" : null`。
     #[serde(deserialize_with = "we_scene::json::de_map_or_empty")]
@@ -134,7 +134,7 @@ pub const PRELUDE: &str = r#"
 // · 源码里 `m[i][j] = x` 写出来的 GLSL 矩阵 = HLSL 矩阵的**转置**；
 // · GLSL 的 `a * b`（向量在左）= Mᵀ·v，和 HLSL 的 `mul(v, M)` 差一次转置。
 // 两条**合起来**才等价：`mul(a, b)` 在 GLSL 里必须写成 `(b) * (a)`。
-// 实测证据（3704273480 的 `光束 - 角`，lightshafts.vert 的
+// 实测证据（测试场景的 `光束 - 角`，lightshafts.vert 的
 // `mat3 xform = inverse(squareToQuad(point0..3)); v_TexCoordFx = mul(vec3(uv,1), xform);`）：
 // 用 `(a)*(b)` 时 GPU 算出的 `v_TexCoordFx = (0.00, 0, 2.29)`（探针 `WE_SHAPE_DEBUG=rawv`/`vz8` 读数），
 // `v_TexCoordFx.xy/z = (-0.005, -0.42)` **不在** 单位方块里 ⇒ 角向 smoothstep 归零 ⇒
@@ -211,7 +211,7 @@ mat3 inverse(mat3 m) {
 
 /// `#require <Name>` —— **WE 专有标记，不是 GLSL 预处理指令**。
 /// 原样交给 GL 会报 `preprocessor error: Illegal non-directive after #`（实测 4/17 条壁纸卡在这，
-/// 报错行就是那一行 `#require LightingV1`）。参考实现（早期实现）的做法：
+/// 报错行就是那一行 `#require LightingV1`）。实现（旧版实现）的做法：
 /// `LightingV1` 换成真正的片段，**其它名字整行注释掉**。这里对齐。
 const LIGHTING_V1: &str = r#"
 // ── #require LightingV1（WE 专有 include 标记）──
@@ -465,8 +465,8 @@ pub fn load_shader(
 /// #include "common_blur.h" // 里面的函数体就读 g_Texture0
 /// uniform sampler2D g_Texture0; // 声明却在 include 之后
 /// `
-/// 而 GLSL 是**先声明后使用** ⇒ 直接编译报  `g_Texture0' undeclared ，
-/// 整条特效链作废（症状：图层整个不见，比如 `3299815325` 的人物）。
+/// 而 GLSL 是**先声明后使用** ⇒ 直接编译报 `g_Texture0' undeclared，
+/// 整条特效链作废（症状：图层整个不见，比如 `测试场景` 的人物）。
 /// WE 自己的 shader 编译器就是把全局声明收集起来放在最前面 —— 这里照做。
 /// 只搬**单行完整声明**（`...;` 结尾）且不在 `{}` 里的行；`#if` 守卫**不跟着搬**
 /// （多个未使用的 sampler 声明是无害的，而留在原地反而会让守卫里的代码继续引用不到）。
@@ -648,13 +648,13 @@ pub struct UniformDecl {
     /// 注解里的 `"range":[lo,hi]` 的**下界**。`lo>0` 表示 **0 是作者合同外的值**
     /// （编辑器滑杆给不出 0）⇒ 场景不给时**不能用 0 兜底**：shader 里常写成
     /// `1.0/x`、`Res.z/Res.w * g_Ratio` 这类，0 ⇒ `Inf` ⇒ 再乘个 0 就是 `NaN`
-    /// ⇒ 采样坐标 NaN ⇒ **整屏平色**（实测 `2482408969` 的 `foliagesway`）。
+    /// ⇒ 采样坐标 NaN ⇒ **整屏平色**（实测 `测试场景` 的 `foliagesway`）。
     pub range_lo: Option<f32>,
     /// 注解里的 `"combo":"MASK"` —— **该槽位有贴图时，这个 combo 就该是 1**（WE 的规则）
     pub combo: String,
     /// 注解里的 `"mode":"flowmask"` —— WE 用它声明「这个槽是画在**画布空间**的位移场/
     /// 方向图」。这类槽不能当帧空间贴图直接采样：作者画的是画布空间的场，特效趟却拿
-    /// 帧空间 uv 去采 ⇒ 位移落到错的位置（ 实测：髋部被推）。缺省空串。
+    /// 帧空间 uv 去采 ⇒ 位移落到错的位置（实测：髋部被推）。缺省空串。
     pub mode: String,
     /// 注解里的 `"require":{"ENABLEMASK":1}` —— 该槽位有贴图时要顺带设上的 combo
     pub require: Vec<(String, i32)>,
@@ -669,12 +669,12 @@ pub fn sampler_slot(name: &str) -> Option<u32> {
 }
 
 /// K1：对象级 `colorBlendMode` 1..30 要落到哪个 sampler 槽 = **shader 自己声明的那张"画面"**。
-/// 判据（**数据驱动**，全部来自官方 shader 的注解，不看 id/名字）：
+/// 判据（**数据驱动**，全部来自 shader 的注解，不看 id/名字）：
 /// ① shader 文本里真的出现 `BLENDMODE`（否则我们塞的 `#define` 是死代码，绝不动 GL 混合）；
-/// ② 声明里有一个 `sampler` 槽被标成**引擎提供的"画面"**。官方两种写法都实测存在：
+/// ② 声明里有一个 `sampler` 槽被标成**引擎提供的"画面"**。参考两种写法都实测存在：
 /// · `// {"hidden":true,"default":"_rt_FullFrameBuffer"}`
 /// `genericimage2.frag:57`、`genericimage4.frag:79`（对象趟采样"到目前为止的场景"）；
-/// · `// {"material":"framebuffer","hidden":true}`（其它官方 shader 的同类槽）。
+/// · `// {"material":"framebuffer","hidden":true}`（其它 shader 的同类槽）。
 /// 返回该槽号（如 `g_Texture4` ⇒ 4）；找不到就返回 `None`（调用方**必须**保持旧行为）。
 pub fn blend_screen_slot(frag_src: &str) -> Option<u32> {
     if !frag_src.contains("BLENDMODE") {
@@ -699,8 +699,8 @@ pub fn blend_screen_slot(frag_src: &str) -> Option<u32> {
 }
 
 /// -1：把「材质/特效 JSON 里的 combo 键」对齐到 **shader 自己的拼写**。
-/// 为什么必须做：官方同一批材质里 `"VERSION"` 与 `"version"` 两种拼写都有
-/// （`materials/Ceremonial.json` 大写、`materials/SteamLogoShattered.json` 小写），
+/// 为什么必须做：参考同一批材质里 `"VERSION"` 与 `"version"` 两种拼写都有
+/// （`materials/Ceremonial.json` 大写、`materials/测试场景.json` 小写），
 /// 而 `genericimage2.frag:7/68` 里写的是大写 `#ifndef VERSION`。GLSL 的宏名**大小写敏感**
 /// ⇒ 直接把 `version` 塞进去会造出**另一个宏**，`#ifndef VERSION` 仍然成立、分支照旧选错。
 /// 判据（数据驱动，不猜）：扫 shader 文本里 `#if` / `#ifdef` / `#ifndef` / `#elif` 的**标识符**，
@@ -757,7 +757,7 @@ pub fn declared_sampler_slots(meta: &ShaderMeta) -> Vec<u32> {
 /// ⚠ [`parse_shader_meta`] 只收录**同一行带 `// {...}` 注解**的 uniform（= 编辑器里可见、
 /// 作者可调的那些）。引擎自己喂的（`g_PointerPosition` / `g_PointerPositionLast` /
 /// `g_EffectTextureProjectionMatrixInverse` / `g_Time` …）**没有注解** ⇒ 想知道"这一趟到底
-/// 用不用指针"必须看**原文**。实测（崩坏3 `2564205376` 的 `effects/xray`）：它的
+/// 用不用指针"必须看**原文**。实测（崩坏3 `测试场景` 的 `effects/xray`）：它的
 /// `xray.vert:6` 声明了 `uniform vec2 g_PointerPosition;`，而 meta 里查不到 ⇒ 用 meta 判会
 /// **永远判成"不用指针"** ⇒ 兜底位不会下发 ⇒ 透明层继续不显示。
 /// 判据只看 `uniform` 声明本身（**数据驱动**：不看对象 id、不看 item/effect 名字）。
@@ -780,7 +780,7 @@ pub fn declares_uniform(src: &str, name: &str) -> bool {
 /// WE 的语义（以 `effects/tint` 为例）：`uniform sampler2D g_Texture1; // {"combo":"MASK"}`
 /// 只有当**材质/场景真的给了这张遮罩**时才是 `MASK=1`；否则 `MASK=0`、shader 里
 /// `#if MASK` 那段不编译，`mask` 就剩 `g_BlendAlpha`(=1) ⇒ **整层被染黑**（实测：
-/// `3299815325` 的人物被 tint 特效"染成黑的"、中心区亮度 91→11）。
+/// `测试场景` 的人物被 tint 特效"染成黑的"、中心区亮度 91→11）。
 /// `"require":{...}` 同理（如 `blur_precise_gaussian` 的 `g_Texture2`）。
 pub fn combos_for_units(meta: &ShaderMeta, bound_units: &[u32]) -> Vec<(String, i32)> {
     let mut out: Vec<(String, i32)> = Vec::new();
@@ -881,7 +881,7 @@ pub fn parse_shader_meta(src: &str) -> ShaderMeta {
 
 /// 场景给的「常量键」→ shader 里的 uniform 声明。
 /// WE 的 `constantshadervalues` 键**不是** GLSL uniform 名，而是「编辑器参数键」。
-/// 早期实现用一张**别名表**翻译它（：
+/// 旧版实现用一张**别名表**翻译它（：
 /// 每个带 `"material"` 注解的 uniform 都往 `info.alias[material] = uniform名` 里塞一条），
 /// 翻译函数是 `ResolveShaderMaterialKey`：
 ///
@@ -889,19 +889,19 @@ pub fn parse_shader_meta(src: &str) -> ShaderMeta {
 /// ⇒ 命中；
 ///
 /// 2. 否则：uniform 名**去掉前两个字符**（`u_` / `g_`）后 == 键 ⇒ 命中
-/// （早期实现就是 `value->as_str.get(2, len)`；例：`u_brightness` ⇒ 键 `brightness`、
-/// `g_Length` ⇒ 键 `Length`）。**只考虑带注解的 uniform**（早期实现的别名表里只有它们）；
-/// 多个候选互相冲突 ⇒ **放弃**（早期实现：`if (resolved.is_some && *resolved != value) return {}`）。
+/// （旧版实现就是 `value->as_str.get(2, len)`；例：`u_brightness` ⇒ 键 `brightness`、
+/// `g_Length` ⇒ 键 `Length`）。**只考虑带注解的 uniform**（旧版实现的别名表里只有它们）；
+/// 多个候选互相冲突 ⇒ **放弃**（旧版实现：`if (resolved.is_some && *resolved != value) return {}`）。
 /// ⚠ 我们以前**只认第 1 条** ⇒ 用第 2 种写法写的趟常量被**静默丢掉**，那一趟"在跑但量不对"
 /// （uniform 停在注解默认值或 0）—— 是最难查的一类"特效没生效"。
-/// 第 1 条优先：两条都能命中时以标签为准（与 早期实现的别名表先查标签一致）。
+/// 第 1 条优先：两条都能命中时以标签为准（与旧版实现的别名表先查标签一致）。
 pub fn find_uniform_for_key<'a>(meta: &'a ShaderMeta, key: &str) -> Option<&'a UniformDecl> {
     if let Some(u) = meta.uniforms.iter().find(|u| u.prop == key) {
         return Some(u);
     }
     let mut hit: Option<&UniformDecl> = None;
     for u in &meta.uniforms {
-        // 只考虑带注解的 uniform（= 早期实现别名表里的那些）
+        // 只考虑带注解的 uniform（= 旧版实现别名表里的那些）
         if u.prop.is_empty() || u.name.len() <= 2 {
             continue;
         }
@@ -910,7 +910,7 @@ pub fn find_uniform_for_key<'a>(meta: &'a ShaderMeta, key: &str) -> Option<&'a U
             continue;
         }
         match hit {
-            // 歧义：两个不同的 uniform 都能命中同一个键 ⇒ 与 早期实现一致地放弃
+            // 歧义：两个不同的 uniform 都能命中同一个键 ⇒ 与旧版实现一致地放弃
             Some(prev) if prev.name != u.name => return None,
             Some(_) => {}
             None => hit = Some(u),
@@ -963,29 +963,29 @@ fn defined_in_bodies(bodies: &[&str]) -> Vec<String> {
     out
 }
 
-/// ── HLSL 宽容语义 → GLSL 严格语义 的适配层 ──────────────────────────────────
+/// ── HLSL 宽容语义 → GLSL 严格语义的适配层 ──────────────────────────────────
 /// WE 的 shader 是 **HLSL** 写的（引擎自己翻成 GLSL）。HLSL 的几条语义在 GLSL 里
 /// 要么是**链接错误**、要么是**编译错误**，而源码本身在 HLSL 下完全合法
-/// （作者的壁纸在 Windows 上跑得起来）。我们这里照 HLSL 的语义补回来。
+/// （作者的壁纸在桌面版上跑得起来）。我们这里照 HLSL 的语义补回来。
 /// 实测的三条：
 /// ① **两阶段 `varying` 类型不一致**：HLSL 按语义/寄存器（TEXCOORD0）链接，
 /// 顶点输出 `vec4 v_TexCoord` 与片元输入 `vec2 v_TexCoord` 可以并存；
 /// GLSL 要求两阶段声明**逐字相同**，否则
 /// `vertex shader output 'v_TexCoord' declared as type 'vec4', but fragment shader input
 /// declared as type 'vec2'` ⇒ 整趟链接失败被跳过。
-/// 例：`3704273480` 的 `workshop/2795521260/effects/color_grading`
+/// 例：`测试场景` 的 `workshop/测试场景/effects/color_grading`
 /// （vert 写 `varying vec4 v_TexCoord;`、frag 写 `varying vec2 v_TexCoord;`，
-/// 片元只用 `.xy`）、`2961776805` 的 `workshop/2844906964/effects/test_shader`。
+/// 片元只用 `.xy`）、`测试场景` 的 `workshop/测试场景/effects/test_shader`。
 /// **规则：取宽者统一**（片元声明窄 ⇒ 把它加宽；顶点窄 ⇒ 加宽顶点并把它写 varing 的
-/// 赋值补成宽构造，参照实现 `linux-wallpaperengine ShaderUnit.cpp:382-412`
-/// 的 `applyLinkedVaryingCompatibility` 就是这么做的）。
+/// 赋值补成宽构造，参考行为
+/// 的 `链接兼容处理` 就是这么做的）。
 /// ② **`vec2 x = <vec4 表达式>;`（隐式截断）**：HLSL 允许窄 = 宽（取低分量），
 /// GLSL 报 `value of type vec4 cannot be assigned to variable of type vec2`
-/// （例：`3504002340` 的 `effects/cloudmotion.vert` 第 114 行 `v_NoiseCoord = v_TexCoord;`；
-/// 官方 `_assets/generic.vert` 的 `v_TexCoord = a_TexCoordVec4;` 同形）。
+/// （例：`测试场景` 的 `effects/cloudmotion.vert` 第 114 行 `v_NoiseCoord = v_TexCoord;`；
+/// 参考 `场景数据` 的 `v_TexCoord = a_TexCoordVec4;` 一致）。
 /// ③ **`int i = <float 表达式>;`（隐式取整）** 与 **整数字面量进“向量参数”的调用**
 /// （`max(0, albedo.rgb)` —— HLSL 把 `0` 提升成 `0.0` 再广播）。
-/// 例：`2961776805` 的 `test_shader.frag`（`int i = u_MinFreqRange;` +
+/// 例：`测试场景` 的 `test_shader.frag`（`int i = u_MinFreqRange;` +
 /// `vec4(max(0, albedo.rgb), albedo.a)`）。
 /// ⚠ 只在**没有 pair 冲突**时才动文本：规则都是"类型已知且确实更窄"才改写，
 /// 且改写只碰整行/整实参，不做模糊替换。
@@ -1001,7 +1001,7 @@ pub fn hlsl_stage_compat(vert: &str, frag: &str) -> (String, String) {
     let v = promote_int_literals(&v);
     let f = promote_int_literals(&f);
     // ③c：标量实参广播成向量（`pow(vec4, float)` 这类）。**自带独立默认关开关**：
-    // 别的规则要么在官方 GLSL120→HLSL→SM3.0 管线里也成立、要么不成立，这条只在
+    // 别的规则要么在参考 GLSL120→HLSL→SM3.0 管线里也成立、要么不成立，这条只在
     // 我们"直编 GLSL"的替代管线上才需要 ⇒ 默认关，`WE_GLSL_SCALAR_PROMOTE=1` 才动。
     let (v, f) = if scalar_promote_on() {
         (promote_scalar_args(&v), promote_scalar_args(&f))
@@ -1017,9 +1017,9 @@ pub fn hlsl_stage_compat(vert: &str, frag: &str) -> (String, String) {
 /// 规则④：**片元给自己的 `varying` 赋值** ⇒ 物化成可写局部变量。
 /// HLSL 里片元的输入语义（`TEXCOORD0`）在编译后是**普通寄存器**，`v_TexCoord.y = …` 合法；
 /// GLSL 里片元的 `varying` 是**只读**（`error: assignment to read-only variable 'v_TexCoord'`）。
-/// 实测素材：`3704273480` 包内 `shaders/workshop/3082978660/effects/Simple_Audio_Bars.frag`
+/// 实测素材：`测试场景` 包内 `shaders/workshop/测试场景/effects/Simple_Audio_Bars.frag`
 /// 第 26 行声明 `varying vec2 v_TexCoord;`，然后在 `main` 里按 `SHAPE` 把它反复改写
-/// （第 218~253 行一大段）。这一层在 Windows 上是正常的音频条。
+/// （第 218~253 行一大段）。这一层在桌面版上是正常的音频条。
 /// 做法（只改片元，顶点不动）：
 /// · 把片元里该 varying 的**所有使用**改名成 `<名>__local`，并在**同一个函数体**开头
 /// 注入 `<类型> <名>__local = <名>;`；
@@ -1285,7 +1285,7 @@ fn rewrite_decl_line(src: &str, line_no: usize, ty: &str, name: &str) -> String 
 /// `v_TexCoord.xy = a_TexCoord;`，片元声明 `vec2` 且把它当 vec2 用（`vec2 fragPos = v_TexCoord;`）
 /// ⇒ 收窄顶点是**唯一**两边都不破的做法（加宽片元会把片元里的 vec2 算式全打烂）。
 /// **片元更宽** ⇒ **加宽顶点**，并把它写这个 varying 的赋值补成宽构造
-/// （与参照实现 `ShaderUnit.cpp:382-412` 的 `applyLinkedVaryingCompatibility` 同形）。
+/// （与参考行为的 `链接兼容处理` 一致）。
 /// 顶点写了超出片元宽度的分量（例如 `v_TexCoord.zw`）⇒ **两边都不动**（宁可链接失败出声，
 /// 也不把片元的算式改坏）。
 fn unify_varyings(vert: &str, frag: &str) -> (String, String) {
@@ -1348,7 +1348,7 @@ fn vertex_writes_fit(vert: &str, name: &str, w: u8) -> bool {
 
 /// 把 `X = expr;`（整行、顶部无 swizzle）补成宽类型构造：
 /// `vec4(expr, 0.0, 1.0)`（源 vec2）/ `vec4(expr, 1.0)`（源 vec3）/ `vec3(expr, 0.0)`。
-/// 与参照实现同形（`ShaderUnit.cpp:404-410`）。
+/// 与实现一致（参考行为）。
 fn widen_assignments(src: &str, name: &str, target: &str) -> String {
     let mut out = String::with_capacity(src.len() + 32);
     for l in src.lines() {
@@ -1755,7 +1755,7 @@ fn expr_width(types: &std::collections::HashMap<String, String>, a: &str) -> Opt
     }
     // swizzle：**宽度 = 分量个数**（`.y` ⇒ 1 个标量分量、`.xyz` ⇒ 3），且不超过基类型宽度。
     // ⚠ 以前这里错取"基类型宽度"（`.y` 当成 vec2 的 2）⇒ 把 `pow(float, vec.y)` 当成
-    // "一向量一标量"误改（实测 `1931934283` 的 `pow(offset, g_Friction.y)` 就踩了这条）。
+    // "一向量一标量"误改（实测 `测试场景` 的 `pow(offset, g_Friction.y)` 就踩了这条）。
     if let Some((base, sw)) = t.split_once('.') {
         let b = base.trim();
         let s: String = sw.chars().take_while(|c| "xyzwrgba".contains(*c)).collect();
@@ -1782,21 +1782,21 @@ fn expr_width(types: &std::collections::HashMap<String, String>, a: &str) -> Opt
 /// 规则③c：`pow` / `mod` / `atan` 的实参**一个向量、一个标量** ⇒ 把标量广播成同宽向量。
 /// **默认关**（`WE_GLSL_SCALAR_PROMOTE=1` 才生效）。为什么需要：
 ///
-/// * 官方管线的编译目标是 **HLSL**，不是 GLSL —— 逐字出处
-/// `早期实现/docs/shader.md:3`：
+/// * 参考管线的编译目标是 **HLSL**，不是 GLSL —— 逐字出处
+/// `格式文档/shader.md:3`：
 /// "Shaders are written in GLSL version 120 with a few minor exceptions. They are then
 /// translated into HLSL dynamically and compiled as shader model 3.0."
-/// ⇒ 官方的 shader 源码**从不进 GLSL 编译器**。
+/// ⇒ 参考的 shader 源码**从不进 GLSL 编译器**。
 ///
-/// * HLSL 的 `pow` 类型表（微软官方文档逐字，
-/// <https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-pow>
+/// * HLSL 的 `pow` 类型表（微软格式文档逐字，
+/// Public HLSL documentation for `pow` semantics.
 /// "Type Description"）：
 /// `x` = "scalar, vector, or matrix"、`y` = "float"、`ret` = "same dimension(s) as input x"
 /// ⇒ `pow(vec4 x, float y) → vec4` 在 HLSL 下**合法**（标量被广播到 x 的维度）。
 ///
 /// * GLSL ES 1.00 里 `pow`/`mod`/`atan` **没有** `(genType, float)` 这种重载
-/// ⇒ 我们**直编 GLSL** 的替代管线在这类写法上比官方更严。
-/// 实测素材：官方 `assets/effects/foliagesway/shaders/effects/foliagesway.vert:25-26`
+/// ⇒ 我们**直编 GLSL** 的替代管线在这类写法上比参考更严。
+/// 实测素材：参考 `场景数据`
 /// `sines = pow(abs(sines), g_Power) * sign(sines);`（`sines` 是 `vec4`、`g_Power` 是
 /// `uniform float`）⇒ 参考 GL 报
 /// `no matching function for call to 'pow(vec4, float)'`、该趟被跳过。
@@ -1925,12 +1925,12 @@ pub fn scalar_promote_on() -> bool {
 }
 
 /// ── 预处理指令容错：丢掉**没有配对 `#if` 的 `#endif` / `#else` / `#elif`** ──
-/// 作者源码里确实会出现多一个 `#endif`（实测：`3704273480` 包内
-/// `shaders/workshop/3082978660/effects/Simple_Audio_Bars.vert` 第 70 行 —— 前面
+/// 作者源码里确实会出现多一个 `#endif`（实测：`测试场景` 包内
+/// `shaders/workshop/测试场景/effects/Simple_Audio_Bars.vert` 第 70 行 —— 前面
 /// `DEFORMITY==3/1/2` 三段各自配平后还剩一个 `#endif`，全程深度变成 −1）。
 /// HLSL/WE 的编译器把它当噪声跳过；GL 的预处理器直接
 /// `preprocessor error: #endif without #if` ⇒ 整个顶点阶段编译失败。
-/// 参照实现也是这个口径（`linux-wallpaperengine ShaderUnit.cpp:284-286`：
+/// 实现也是这个口径（参考行为：
 /// "most likely a syntax error, but we'll ignore it for now..."）。
 /// **只丢确实没有开括号的那些**（按行跟踪嵌套），并把该行替换成注释 ⇒ 行号不变，
 /// 后面 GL 报的行号仍然对得上原文。
@@ -2208,7 +2208,7 @@ void main() { }
         );
     }
 
-    /// 常量键 → uniform 的两种写法都要认（对齐 早期实现 `ResolveShaderMaterialKey`）。
+    /// 常量键 → uniform 的两种写法都要认（对齐旧版实现 `ResolveShaderMaterialKey`）。
     #[test]
     fn find_uniform_for_key_accepts_label_and_u_stripped_spelling() {
         let src = r#"
@@ -2238,7 +2238,7 @@ void main() { }
             find_uniform_for_key(&m, "channelMultiplier").unwrap().name,
             "u_channelMultiplier"
         );
-        // 没有注解的 uniform 不参与写法 2（早期实现的别名表里只有带 material 的那些）
+        // 没有注解的 uniform 不参与写法 2（旧版实现的别名表里只有带 material 的那些）
         assert!(find_uniform_for_key(&m, "ModelViewProjectionMatrix").is_none());
         // 两边都认不出来 ⇒ None（场景里写错/引擎级键，如 blur_combine 的 compositecolor）
         assert!(find_uniform_for_key(&m, "compositecolor").is_none());
@@ -2249,7 +2249,7 @@ void main() { }
         );
     }
 
-    /// 写法 2 出现**歧义**（两个不同 uniform 都能命中）时，与 早期实现一致地**放弃**。
+    /// 写法 2 出现**歧义**（两个不同 uniform 都能命中）时，与旧版实现一致地**放弃**。
     #[test]
     fn find_uniform_for_key_gives_up_on_ambiguity() {
         let src = r#"
@@ -2630,8 +2630,8 @@ void main() { }
 
     /// varying 类型两阶段不一致（vert vec4 / frag vec2，且顶点只写 `.xy`）⇒ **收窄顶点**，
     /// 片元一个字不动（片元里 `vec2 fragPos = v_TexCoord;` 这类算式靠片元自己的宽度）。
-    /// 真实素材：`3704273480` 的 `workshop/2795521260/effects/color_grading`、
-    /// `2961776805` 的 `workshop/2844906964/effects/test_shader`。
+    /// 真实素材：`测试场景` 的 `workshop/测试场景/effects/color_grading`、
+    /// `测试场景` 的 `workshop/测试场景/effects/test_shader`。
     #[test]
     fn varying_type_is_unified_by_narrowing_the_vertex() {
         let v = "attribute vec2 a_TexCoord;\nvarying vec4 v_TexCoord;\nvoid main() {\n\tv_TexCoord.xy = a_TexCoord;\n}\n";
@@ -2654,7 +2654,7 @@ void main() { }
 
     /// 片元给 varying 赋值（HLSL 的片元输入可写 / GLSL 只读）⇒ 物化成局部副本，
     /// 原 `varying` 声明保留（链接仍要同名声明），顶点不动。
-    /// 真实素材：`3704273480` 的 `Simple_Audio_Bars.frag`（`v_TexCoord.y = 1.0 - v_TexCoord.y;`）
+    /// 真实素材：`测试场景` 的 `Simple_Audio_Bars.frag`（`v_TexCoord.y = 1.0 - v_TexCoord.y;`）
     #[test]
     fn fragment_written_varying_becomes_a_local_copy() {
         let v = "varying vec2 v_TexCoord;\nvoid main() { v_TexCoord = vec2(1.0); }\n";
@@ -2667,7 +2667,7 @@ void main() { }
     }
 
     /// 反方向（frag vec4 / vert vec2）：加宽顶点，并把顶点的赋值补成宽构造。
-    /// 与参照实现 `ShaderUnit.cpp:applyLinkedVaryingCompatibility` 同形。
+    /// 与参考行为一致。
     #[test]
     fn narrowing_vertex_is_widened_and_its_assignment_wrapped() {
         let v = "attribute vec2 a_TexCoord;\nvarying vec2 v_TexCoord;\nvoid main() {\n\tv_TexCoord = a_TexCoord;\n}\n";
@@ -2688,7 +2688,7 @@ void main() { }
     }
 
     /// HLSL 隐式截断 `vec2 = vec4` ⇒ 补 swizzle。
-    /// 真实素材：`3504002340` 的 `effects/cloudmotion.vert`（`v_NoiseCoord = v_TexCoord;`）
+    /// 真实素材：`测试场景` 的 `effects/cloudmotion.vert`（`v_NoiseCoord = v_TexCoord;`）
     #[test]
     fn implicit_truncating_assignment_gets_swizzle() {
         let v = "attribute vec2 a_TexCoord;\nvarying vec4 v_TexCoord;\nvarying vec2 v_NoiseCoord;\nvoid main() {\n\tv_NoiseCoord = v_TexCoord;\n\tv_TexCoord.xyzw = a_TexCoord.xyxy;\n}\n";
@@ -2701,7 +2701,7 @@ void main() { }
 
     /// HLSL 隐式取整 `int i = <float 表达式>` ⇒ `int(...)`；
     /// 已经是 `int(...)` 或纯字面量的不动。
-    /// 真实素材：`2961776805` 的 `test_shader.frag`（`for (int i = u_MinFreqRange; ...)`）
+    /// 真实素材：`测试场景` 的 `test_shader.frag`（`for (int i = u_MinFreqRange; ...)`）
     #[test]
     fn implicit_int_conversion_is_wrapped() {
         let f = "uniform float u_MinFreqRange;\nvoid main() {\n\tfor (int i = u_MinFreqRange; i < 8; i++) {}\n\tint a = int(3.0);\n\tint b = 4;\n}\n";
@@ -2712,7 +2712,7 @@ void main() { }
     }
 
     /// 整数字面量 + 向量实参的调用 ⇒ 字面量补 `.0`（HLSL 的隐式提升）。
-    /// 真实素材：`2961776805` 的 `test_shader.frag`（`vec4(max(0, albedo.rgb), albedo.a)`）
+    /// 真实素材：`测试场景` 的 `test_shader.frag`（`vec4(max(0, albedo.rgb), albedo.a)`）
     #[test]
     fn int_literals_are_promoted_next_to_vector_args() {
         let f = "void main() {\n\tvec3 c = max(0, vec3(0.1));\n\tgl_FragColor = vec4(max(0, c), 1.0);\n\tfloat d = max(0, 0.5);\n}\n";
@@ -2727,7 +2727,7 @@ void main() { }
     }
 
     /// 无配对的 `#endif` 要丢掉（作者源码多一个），而且**行号不变**。
-    /// 真实素材：`3704273480` 的 `Simple_Audio_Bars.vert` 第 70 行。
+    /// 真实素材：`测试场景` 的 `Simple_Audio_Bars.vert` 第 70 行。
     #[test]
     fn stray_endif_is_dropped_but_line_numbers_survive() {
         let src = "#if A\n1\n#endif\n#if B\n2\n#endif\n3\n#endif\n";
@@ -2761,7 +2761,7 @@ void main() { }
     }
 
     /// -1：材质 JSON 的 combo 键要对齐到 **shader 自己的拼写**
-    /// （官方 `materials/SteamLogoShattered.json` 写小写 `version`，而
+    /// （参考 `materials/测试场景.json` 写小写 `version`，而
     /// `genericimage2.frag` 里是大写 `#ifndef VERSION` ⇒ 不映射就造出另一个宏、分支照旧选错）。
     #[test]
     fn canonical_combo_name_maps_material_case_onto_shader_spelling() {
@@ -2804,10 +2804,10 @@ void main() { }
     }
 
     /// 规则③c：`pow(向量, 标量)` ⇒ 把标量广播成同宽向量。
-    /// 真实素材：官方 `assets/effects/foliagesway/shaders/effects/foliagesway.vert:25`
+    /// 真实素材：参考 `场景数据`
     /// （`pow(abs(sines), g_Power)`，`sines` 是 `vec4`、`g_Power` 是 `uniform float`）。
     /// 出处：HLSL `pow` 的类型表（x 可 vector、y 是 float、ret 同 x 维度）+
-    /// WE 官方管线是 GLSL120→HLSL→SM3.0（`早期实现/docs/shader.md:3`）。
+    /// WE 参考管线是 GLSL120→HLSL→SM3.0（`格式文档/shader.md:3`）。
     #[test]
     fn scalar_arg_is_broadcast_to_the_vector_width() {
         let src = "uniform float g_Power;\nvoid main() {\n\tvec4 sines = abs(vec4(1.0));\n\tsines = pow(abs(sines), g_Power) * sign(sines);\n}\n";
@@ -2849,11 +2849,11 @@ void main() { }
         );
     }
 
-    /// 官方 `effect.json` 的**真实那一行**（第 5 行 `//"preview" : "preview/project.json",`）：
+    /// 参考 `effect.json` 的**真实那一行**（第 5 行 `//"preview" : "preview/project.json",`）：
     /// 过 `we_scene::json::strip_comments` 后能反序列化成 [`EffectFile`]。
     /// 方言宽容层本身在 `we_scene::json` 的单测里（含开关关/开两条路）。
     #[test]
-    fn official_effect_json_comment_line_parses_after_stripping() {
+    fn reference_effect_json_comment_line_parses_after_stripping() {
         let src = "{\r\n\t\"name\" : \"Water Ripple\",\r\n\t\"description\" : \"x\",\r\n\t\"group\" : \"image\",\r\n\t//\"preview\" : \"preview/project.json\",\r\n\t\"passes\" :\r\n\t[\r\n\t\t{\r\n\t\t\t\"material\" : \"materials/effects/waterripple.json\"\r\n\t\t}\r\n\t],\r\n\t\"dependencies\" : [\"materials/effects/waterripple.json\"]\r\n}";
         assert!(
             serde_json::from_str::<EffectFile>(src).is_err(),
@@ -2875,7 +2875,7 @@ void main() { }
 
     /// swizzle 的宽度 = **分量个数**，不是"基类型的宽度"：
     /// `g_Friction.y` 是**标量**（1 个分量）⇒ `pow(float, vecN.y)` 两边都是标量、一个字符都不该动。
-    /// 真因：这条取错宽度会让规则在**本来能编译**的 shader 上乱改（实测 `1931934283` 的
+    /// 真因：这条取错宽度会让规则在**本来能编译**的 shader 上乱改（实测 `测试场景` 的
     /// `offset = mix(1.0 - pow(1.0 - offset, g_Friction.x), pow(offset, g_Friction.y), base);`
     /// 被误改成 `pow(vec2(offset), g_Friction.y)`）。
     #[test]

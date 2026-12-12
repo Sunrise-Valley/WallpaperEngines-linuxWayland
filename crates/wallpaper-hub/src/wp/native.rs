@@ -360,7 +360,7 @@ pub struct Status {
     pub audio: String,
     /// `status.audio_sink`：**当前分析跟的是哪一路**（`default` = 跟随系统默认）
     pub audio_sink: String,
-    // ── 指针（鼠标驱动特效）诊断字段（内核 起回报；老内核缺字段 ⇒ 空/0）────
+    // ── 指针（鼠标驱动特效）诊断字段（内核起回报；老内核缺字段 ⇒ 空/0）────
     /// `status.mouse`：内核当前的鼠标位（屏幕归一化 `x,y`，y 从顶往下）；空 = 还没有过任何输入
     pub mouse: String,
     /// `status.mouse_src`：**这个位置是谁写的**：`wl_pointer`（合成器给的）/`control`（控制面）/`none`
@@ -887,7 +887,7 @@ pub fn subscription() -> Subscription<Message> {
 mod tests {
     use super::*;
 
-    /// 真实内核回的 status（照抄实测输出）
+    /// 真实内核回的 status（沿用实测输出）
     const REAL: &str = r#"{"ok":true,"kind":"video","path":"/home/user/Wallpapers/test-clip.mp4","playing":true,"suppressed":false,"user_paused":false,"frames":195,"decode_w":1920,"decode_h":1080,"outputs":1,"cpu_s":1.17,"rss_mb":39.0}"#;
 
     #[test]
@@ -908,7 +908,7 @@ mod tests {
     /// 老内核没这个字段 ⇒ 0（界面据此不显示，不编假数）。
     #[test]
     fn parses_kernel_fps_from_status() {
-        // 照抄内核 status 的形状（s3 起 `"fps":{}` 就在里面）
+        // 沿用内核 status 的形状（s3 起 `"fps":{}` 就在里面）
         let j = r#"{"ok":true,"kind":"scene","path":"/w/2564205376","playing":true,"frames":61000,"fps":60,"scale":"physical","effects":"all","sleep":"maximized"}"#;
         let s = Status::parse(j).expect("应能解析");
         assert_eq!(s.fps, 60, "内核报的生效帧率要读出来");
@@ -917,7 +917,7 @@ mod tests {
         assert_eq!(Status::parse(REAL).expect("应能解析").fps, 0);
     }
 
-    /// ⭐ 内核新加的 `audio` / `audio_sink` 两个字段（照抄实测输出）：
+    /// ⭐ 内核新加的 `audio` / `audio_sink` 两个字段（沿用实测输出）：
     /// 界面要能一眼看出"分析跟的是哪一路"以及"analyzed 涨到多少了"。
     #[test]
     fn parses_audio_fields_from_real_status() {
@@ -1159,7 +1159,7 @@ mod tests {
 
     #[test]
     fn parses_set_reply_into_effective_settings() {
-        // 真实内核回执（照抄 003 的 Set 分支）
+        // 真实内核回执（沿用 003 的 Set 分支）
         let reply = r#"{"ok":true,"fps":15,"sleep":"maximized","scale":"logical","effects":"none"}"#;
         let (fps, scale, effects, sleep) = perf_from_reply(reply).expect("应能解析");
         assert_eq!((fps, scale.as_str(), effects.as_str(), sleep.as_str()), (15, "logical", "none", "maximized"));
@@ -1199,7 +1199,7 @@ mod tests {
         }
     }
 
-    /// ⭐ 内核新加的指针诊断字段（照抄实测 `we-ctl status`）：
+    /// ⭐ 内核新加的指针诊断字段（沿用实测 `we-ctl status`）：
     /// 界面要能把"来源/计数"如实显示出来 —— `mouse_events==0` 并不等于"合成器不发"，
     /// 只有 `pointer_events==0` 才是"一个原始事件都没来"。
     #[test]
@@ -1303,7 +1303,7 @@ mod throttle_tests {
 
     /// **节流实测**：模拟一次 3 秒拖动（每 10 ms 一个值 = 3 秒 300 条），
     /// 用 `pop_due` 的时间线数**真发出去**多少条 ⇒ 必须 ≤ 20 次/秒。
-    /// 这条钉的是用户 的验收线「两个滑杆节流 ≤20Hz」：内核每条 `set` 都会走
+    /// 这条钉的是用户的验收线「两个滑杆节流 ≤20Hz」：内核每条 `set` 都会走
     /// 控制面工人线程 + （音量）起一次 pactl，打满就是"拖动时 UI/内核一起卡"。
     #[test]
     fn drag_throttle_stays_at_or_below_20hz() {

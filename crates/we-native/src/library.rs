@@ -12,7 +12,7 @@
 //!
 //! 1. 环境变量 `WPHUB_LIBRARY_DIRS`（冒号分隔，支持 `~`）
 //! 2. 状态文件 `~/.local/share/wallpaper-hub/library_dirs`（**界面写、内核读**，
-//!    每次 apply 现读 ⇒ 界面里换目录之后内核不用重启）
+//! 每次 apply 现读 ⇒ 界面里换目录之后内核不用重启）
 //! 3. 都没有 ⇒ 默认 `~/Templates`
 //!
 //! 另外 Steam 工坊目录（`…/steamapps/workshop/content/431960`）也总会加入候选
@@ -60,7 +60,7 @@ fn dedupe(v: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
-/// `libraryfolders.vdf` 里的 `"path"  "…"` 行（额外的 Steam 库磁盘）。认不出来就当没有。
+/// `libraryfolders.vdf` 里的 `"path" "…"` 行（额外的 Steam 库磁盘）。认不出来就当没有。
 fn vdf_library_paths(vdf: &Path) -> Vec<PathBuf> {
     let Ok(s) = std::fs::read_to_string(vdf) else {
         return Vec::new();
@@ -180,7 +180,7 @@ pub fn resolve_id(id: &str) -> Option<PathBuf> {
 ///
 /// * 路径本身存在 ⇒ 原样返回（**不动**用户/界面给的绝对路径）；
 /// * 否则把它当**壁纸 id**（`<root>/<id>`）在各根目录里找 —— 壁纸从 Steam 工坊目录
-///   搬到了 `~/Templates`、界面还发着旧路径时，这条兜底就能救回来；
+/// 搬到了 `~/Templates`、界面还发着旧路径时，这条兜底就能救回来；
 /// * 都没有 ⇒ `None`（调用方照旧报"路径不存在"）。
 pub fn resolve_source(raw: &str) -> Option<PathBuf> {
     let s = raw.trim();
