@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! WE 的粒子系统（格式源自 Source 引擎那套：`emitter` / `initializer` / `operator` / `renderer`）。
-//! 覆盖的语义（全部**数据驱动**：只认字段名与 WE 的公式，不认场景/对象名）：
+//! 粒子系统（格式源自 Source 引擎那套：`emitter` / `initializer` / `operator` / `renderer`）。
+//! 覆盖的语义（全部**数据驱动**：只认字段名与数据文件里的语义，不认场景/对象名）：
 //!
 //! * emitter：`sphererandom`（方向锥 + 距离区间 + rate）
 //!
@@ -17,22 +17,21 @@
 //! * 预设级 `controlpoint` 数组（8 个槽位）—— `vortex` / `controlpointattract` /
 //! `mapsequencearoundcontrolpoint` 都按槽号取控制点位置（`origin + offset`）。
 //!
-//! * **音频响应**：emitter 的 `audioprocessing*`（旧版实现的发射率倍率）、`turbulence` 的
+//! * **音频响应**：emitter 的 `audioprocessing*`（发射率倍率）、`turbulence` 的
 //! `audioprocessing*`（速度）、`turbulentvelocityrandom` 的 `audioprocessing*`（初速）、
 //! `vortex` 的 `audioprocessingmode`（无音频 ⇒ 整条算子跳过）。频谱是 **16 段**
-//! （WE 的 `audio_average` 就是 `array<float,16>`），`audiofrequencystart/end` 是**段下标**
-//! 详见 [`crate::audio`]。**没有频谱时全部恒等**（本机默认：不开音频功能 ⇒ 全 0 ⇒
-//! 17 条场景逐字节不变）。
+//! （场景音频数组长度 16），`audiofrequencystart/end` 是**段下标**，详见
+//! [`crate::audio`]。**没有频谱时全部恒等**（不开音频 ⇒ 全 0 ⇒ 场景逐字节不变）。
 //! 开关：`WE_PARTICLE_LEGACY=1` 关掉**两轮**的全部新语义；
 //! `WE_PARTICLE_OPS_OFF=1` 只关掉**本次**这批（`oscillatesize`/`vortex`/`controlpointattract`/
 //! `boids`/`collisionquad`/`mapsequencearoundcontrolpoint`/音频响应），保留上次已确认的。
 //! 两者都未设 = 全开（默认）。
 //!
-//! * renderer：`sprite` / `spritetrail`（= WE 的 `TRAILRENDERER` 组合开关 + `g_RenderVar0`；
+//! * renderer：`sprite` / `spritetrail`（`TRAILRENDERER` 组合开关 + `g_RenderVar0`；
 //! quad 沿速度方向拉长、宽度方向取屏幕平面内的垂线）
 //!
 //! * 场景级 `instanceoverride`：alpha / rate / count / lifetime / size / speed / colorn
-//! **每个字段都可能是 `{"user":"<属性>","value":…}` 绑定对象**（WE 就是这么存的）
+//! **每个字段都可能是 `{"user":"<属性>","value":…}` 绑定对象**（数据文件就是这么存的）
 //!
 //! * 精灵表：`animationmode`（`randomframe` ⇒ 每颗粒子**固定**在一帧；其余 ⇒ 按寿命推进）与
 //! `sequencemultiplier`（推进倍率）；帧号由 WE 参考顶点 shader 用
@@ -98,7 +97,7 @@ fn alpha_default_on() -> bool {
 }
 
 /// `starttime` 口径（`WE_PARTICLE_STARTTIME`）：默认 **prewarm**（WE 语义：首帧前
-/// 预模拟，旧版实现 `预热` + 独立实现 `预模拟`）；`=delay` 回到
+/// 预模拟，实现 `预热` + 实现 `预模拟`）；`=delay` 回到
 /// 旧口径（到 starttime 秒才开始发射，A/B 用）。
 fn starttime_prewarm() -> bool {
     std::env::var("WE_PARTICLE_STARTTIME").ok().as_deref() != Some("delay")
@@ -117,7 +116,7 @@ fn starttime_prewarm() -> bool {
 /// Rz(2.42768) 后变成右上，同样与参考渲染的灰尘扇区一致。
 ///
 /// 所以默认 **world**：局部方向/重力在局部空间模拟，出顶点前整台粒子绕 `origin`
-/// 过 `R(angles)·diag(sign(scale))`（独立实现 `粒子实现::矩阵更新` 把粒子网格
+/// 过 `R(angles)·diag(sign(scale))`（实现 `粒子实现::矩阵更新` 把粒子网格
 /// 挂在 `T·R(-angles.z, angles.y, -angles.x)·S` 的模型矩阵下）。
 /// `local` 保留做 A/B（上一轮基于误读参考帧得出的默认）。
 ///
@@ -143,7 +142,7 @@ fn dir_space() -> DirSpace {
 /// `turbulentvelocityrandom` 的 `scale` 锥角口径（`WE_PARTICLE_TVR_CONE`）。
 ///
 /// 两种口径：
-/// * **pi（默认）**：独立参考行为 —— 偏差超过 `(scale/2)·π` 才
+/// * **pi（默认）**：独立行为 —— 偏差超过 `(scale/2)·π` 才
 /// 钳回，scale 0.2 ⇒ ±18°；
 /// * `linear`（A/B）：把偏差线性压到 `±scale/2 rad`，scale 0.2 ⇒ ±5.7°。
 ///
@@ -210,7 +209,7 @@ fn frame_speed() -> f32 {
 /// ② 粒子 preset 的 `color`/`tint`
 /// ③ 材质 `passes[].color`/`tint`/`constantshadervalues.g_Color*`
 /// 取**第一个写了**的层作为**乘性 tint**；三层都没写 ⇒ 不乘，保留 `colorrandom`。
-/// 依据：旧版实现 `颜色随机程序::Initialize` 与独立实现
+/// 依据：实现 `颜色随机程序::Initialize` 与实现
 /// `createColorRandomInitializer` 都把 `colorrandom` 直接写进粒子颜色
 /// （后者再乘 `colorn`）；genericparticle 的片元里只有 `v_Color`（= 每粒子色），
 /// 没有任何材质色 uniform ⇒ 丢掉 `colorrandom` 会把 Gaze 的橙/暖色粒子变纯白。
@@ -288,31 +287,31 @@ fn emitter_distmax_default_on() -> bool {
 }
 
 /// WE 发射器缺省 `rate`（粒子/秒）。**两参照分歧**：
-/// · 独立参考行为：`it.optional("rate", 10.0f)` ⇒ **10**
-/// · 旧版实现：`float rate { 5.0f }` ⇒ 5
-/// 取 **10**：独立实现是本项目的裁判，且任务给的 WE 值也是 10。
-/// 旧实现缺省 0 ⇒ 该字段缺省的发射器（本机 `测试场景` 的 `Ember small`、
+/// · 独立行为：`it.optional("rate", 10.0f)` ⇒ **10**
+/// · 实现：`float rate { 5.0f }` ⇒ 5
+/// 取 **10**：实现是本项目的裁判，且任务给的 WE 值也是 10。
+/// 旧版本缺省 0 ⇒ 该字段缺省的发射器（本机 `测试场景` 的 `Ember small`、
 /// 参考 `ember_small.json` / `dust_motes_0.json`）**一颗都不发射**。
 const EMITTER_RATE_DEFAULT: f32 = 10.0;
 /// WE 发射器缺省 `distancemax`（每轴）。**两参照分歧只在 z**：
-/// · 旧版实现：`{256, 256, 256}`
-/// · 独立参考行为：`(256, 256, 0)`
-/// 取 **三轴 256**（旧版实现 + WE 编辑器里 Distance max 是个单值 ⇒ 三轴同值）；z 的分歧被
+/// · 实现：`{256, 256, 256}`
+/// · 独立行为：`(256, 256, 0)`
+/// 取 **三轴 256**（实现 + WE 编辑器里 Distance max 是个单值 ⇒ 三轴同值）；z 的分歧被
 /// 缺省 `directions (1,1,0)` 的 z 掩膜吃掉（boxrandom 的盒是逐轴 `× directions`）。
-/// 旧实现缺省 0 ⇒ 该字段缺省的盒退化成**一个点**（本机 `测试场景` 的
+/// 旧版本缺省 0 ⇒ 该字段缺省的盒退化成**一个点**（本机 `测试场景` 的
 /// `new particle system*`、`测试场景` 的 `reactive Stars`）。
 const EMITTER_DISTANCEMAX_DEFAULT: [f32; 3] = [256.0, 256.0, 256.0];
 
 /// 对象级控制点覆盖的总开关。`WE_CP_OVERRIDE=0` 回旧行为（忽略 `instanceoverride.controlpointN`）。
 /// 默认**开**：`instanceoverride.controlpointN` 是 WE 编辑器能拖的对象级控制点坐标，
-/// 语义见 `ParticleSystem::new` 里那段（旧版实现）。
+/// 语义见 `ParticleSystem::new` 里那段（实现）。
 fn cp_override_on() -> bool {
     std::env::var("WE_CP_OVERRIDE").ok().as_deref() != Some("0")
 }
 
 /// `instanceoverride.count` 是否同时缩放发射率（默认 **是**：WE 的
-/// "count" 是粒子数量倍率；旧版实现 `LoadEmitter` 的 `newEm.rate *= modifiers.Count`、
-/// 独立实现 `newEm.rate *= count` 两条独立参照一致）。`WE_PARTICLE_COUNT_RATE=0`
+/// "count" 是粒子数量倍率；实现 `发射器加载` 的 `newEm.rate *= modifiers.Count`、
+/// 实现 `newEm.rate *= count` 两条独立参照一致）。`WE_PARTICLE_COUNT_RATE=0`
 /// 回到"只缩放 maxcount"的旧行为（A/B）。
 fn count_rate_on() -> bool {
     std::env::var("WE_PARTICLE_COUNT_RATE").ok().as_deref() != Some("0")
@@ -359,10 +358,10 @@ fn op_blend_on() -> bool {
 /// particle's lifetime. All values are provided in a range of 0.00 to 1.00 where 0.00
 /// represents the spawn time of particle while 1.00 represents the last frame of a particle.」
 /// 四个键 = `blendinstart`（开始淡入）/ `blendinend`（淡入结束、此后满强度）/
-/// `blendoutstart`（开始淡出）/ `blendoutend`（完全停止）。旧版实现的编辑器文案与之对应：
+/// `blendoutstart`（开始淡出）/ `blendoutend`（完全停止）。实现的编辑器文案与之对应：
 /// `docs/ui_en-us.json` = 'Blend-in end' / 'Blend-in start' / 'Blend-out end' /
 /// 'Blend-out start'。
-/// ⚠ **两份实现都没有实现它**：旧版实现与独立实现的源码里搜 `blendin`
+/// ⚠ **该行为没有公开说明**：现有实现里搜 `blendin`
 /// 只命中材质的 `blending`、着色器常量与 UI 文案，没有任何算子级实现
 /// （本机有 `blendinstart` 的参考预设 = `场景数据` 的 `turbulence`/
 /// `oscillateposition`/`remapvalue`、`场景数据` 的 `oscillatealpha`、
@@ -696,17 +695,17 @@ pub struct Emitter {
     pub origin: String,
     pub directions: String,
     /// 发射器级**距离区间**。⚠ WE 里这是 **vec3**（本机实测 `"512 256 0"` / `"128 64 0"`），
-    /// 不是标量：`boxrandom` 的盒子是**逐轴**的（旧版实现：
-    /// `position[c] = lerp(rand(-1,1), min[c], max[c]) × directions[c]`；独立实现
-    /// 参考行为同型）。旧代码声明成 `f32` + `de_f32_lenient`（取第 0 个分量）
+    /// 不是标量：`boxrandom` 的盒子是**逐轴**的（实现：
+    /// `position[c] = lerp(rand(-1,1), min[c], max[c]) × directions[c]`；实现
+    /// 行为同型）。旧代码声明成 `f32` + `de_f32_lenient`（取第 0 个分量）
     /// ⇒ 逐轴信息丢光、只剩一个标量距离；`Value` 存原样，取标量走 `num_of`（= 旧值，逐位同）。
-    /// 本次：**键缺失 ⇒ WE 缺省 256×3**（旧实现缺省 0 ⇒ 盒退化成点），见 [`emitter_distancemax`]。
+    /// 本次：**键缺失 ⇒ WE 缺省 256×3**（旧版本缺省 0 ⇒ 盒退化成点），见 [`emitter_distancemax`]。
     #[serde(default)]
     pub distancemin: serde_json::Value,
     #[serde(default)]
     pub distancemax: serde_json::Value,
     /// 发射器级**初速**（`velocity = normalize(局部偏移) × random(speedmin, speedmax)`，
-    /// 旧版实现、独立参考行为两份参照都这么做）。
+    /// 实现都采用这一约定）。
     /// 旧代码**根本没有这两个字段** ⇒ 只有发射器给速的预设（参考 `spritetrail` 预览场景
     /// `speedmin 400 / speedmax 500`，`magic_vortex_*` 的 `128`）粒子一动不动。
     /// `WE_PARTICLE_EMITTER_SPEED=0` 回旧行为。
@@ -717,9 +716,9 @@ pub struct Emitter {
     #[serde(default = "default_emitter_rate", deserialize_with = "de_f32_lenient")]
     pub rate: f32,
     /// `maxtoemitperperiod`（每周期最多发射数）。发射调度目前不按周期量化，
-    /// 但旧版实现把它的**第一个非零值**当作 `mapsequencebetweencontrolpoints` 的
+    /// 但实现把它的**第一个非零值**当作 `mapsequencebetweencontrolpoints` 的
     /// **隐式 count**（
-    /// `MapSequenceBetweenControlPoints::ReadFromJson` 的 `implicit_count`）。
+    /// `控制点序列映射::ReadFromJson` 的 `implicit_count`）。
     /// 参考 `lightning/previewthunderbolt` 就靠这一条：32 颗粒子一条闪电。
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub maxtoemitperperiod: f32,
@@ -739,8 +738,8 @@ pub struct Emitter {
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub flags: Option<f32>,
     pub sign: String,
-    /// 音频响应（旧版实现 `Particle音频响应`， + 用在
-    /// 参考行为）：`audioprocessingmode != 0` ⇒ 开；发射率 ×
+    /// 音频响应（实现 `Particle音频响应`， + 用在
+    /// 行为）：`audioprocessingmode != 0` ⇒ 开；发射率 ×
     /// `max(1 + level^exponent × amount, 0)`，`level` = 频段均值按 `audiobounds` 归一化后夹到 0..1。
     /// **没有音频频谱时该函数提前返回 1.0（恒等）** ⇒ 本机（CLI 与内核都没喂频谱）默认一个像素都不改；
     /// `WE_PARTICLE_AUDIO=<0..1>` 是给它喂一个常数频谱的探针（默认 0 = 无音频）。
@@ -757,7 +756,7 @@ pub struct Emitter {
 }
 
 /// 预设/对象级的**控制点**（`controlpoint` 数组）。WE 的控制点有 8 个槽位，`id` 是槽号；
-/// `offset` 是**相对粒子对象原点**的局部偏移（独立参考行为：非
+/// `offset` 是**相对粒子对象原点**的局部偏移（独立行为：非
 /// `linkMouse`/非 `worldSpace` 时 `position = cp.offset`；场景坐标 = 对象原点 + 该偏移）。
 /// 本渲染器不做骨骼/鼠标绑定（`flags` 位 1/2 解析但不用），因为本机 17 条里
 /// 用到控制点的都是 offset 全 0 的静态点。
@@ -788,15 +787,15 @@ pub struct Init {
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub scale: f32,
     /// `rotationrandom` / `angularvelocityrandom` / `velocityrandom` 用：
-    /// `random = rand^exponent` 再 lerp(min,max)（旧版实现 `GenRandom`）。
+    /// `random = rand^exponent` 再 lerp(min,max)（实现 `随机生成`）。
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub exponent: f32,
     // ── `mapsequencearoundcontrolpoint`（WE 编辑器文案：'Place each particle around a certain
-    // control point in sequence.'；字段名/默认值见旧版实现 +
-    // 独立参考行为）──
+    // control point in sequence.'；字段名/默认值见实现 +
+    // 独立行为）──
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub controlpoint: Option<f32>,
-    /// 环上均匀分布的槽位数（WE 里可以是小数，如 3.02 / 2.2；旧版实现用 `count` 当除数）。
+    /// 环上均匀分布的槽位数（WE 里可以是小数，如 3.02 / 2.2；实现用 `count` 当除数）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub count: Option<f32>,
     // ── `mapsequencebetweencontrolpoints`（把粒子按序号摆在 CP0→CP1 之间）──
@@ -832,7 +831,7 @@ pub struct Init {
     pub audioprocessingfrequencystart: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub audioprocessingfrequencyend: Option<f32>,
-    /// `turbulentvelocityrandom` 的 `offset`（噪声场相位偏移，旧版实现 `TurbulentRandom.offset`
+    /// `turbulentvelocityrandom` 的 `offset`（噪声场相位偏移，实现 `湍流配置.offset`
     /// 默认 0）。⚠ 本机实测这个键是**浮点**（`ember_small.json` 的 `-0.5`、
     /// `leaves5.json` 的 `3`）⇒ 必须宽容解析成数字，声明成字符串会让整份预设解析失败。
     #[serde(default, deserialize_with = "de_f32_lenient")]
@@ -880,19 +879,19 @@ pub struct Init {
     // ── `turbulentvelocityrandom` 的其余字段（此前**整组都没有** ⇒ 初速恒 0）
     // `turbulentvelocityrandom` 那一臂的长注释）──
     /// 方向基：`forward` = "噪声锥"的中心方向，默认 **`0 1 0`（向上）**
-    /// （旧版实现 `TurbulentRandom.forward {0,1,0}`；独立参考行为同）。
+    /// （实现 `湍流配置.forward {0,1,0}`；独立行为同）。
     #[serde(default, deserialize_with = "de_string_lenient")]
     pub forward: String,
-    /// 旋转轴。WE 的键名**两个**：`right`（旧版实现 `ReadFromJson` 把它写进 `normal`；
-    /// 独立实现用 `it.user("right", …)`）与 `normal`（旧版实现也认）。默认 **`0 0 1`**。
+    /// 旋转轴。WE 的键名**两个**：`right`（实现 `ReadFromJson` 把它写进 `normal`；
+    /// 实现用 `it.user("right", …)`）与 `normal`（实现也认）。默认 **`0 0 1`**。
     #[serde(default, deserialize_with = "de_string_lenient")]
     pub right: String,
     #[serde(default, deserialize_with = "de_string_lenient")]
     pub normal: String,
-    /// 噪声场的推进速度（旧版实现默认 1）：每 spawn 把采样点沿方向推 `0.005 × timescale`。
+    /// 噪声场的推进速度（实现默认 1）：每 spawn 把采样点沿方向推 `0.005 × timescale`。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub timescale: Option<f32>,
-    /// 每 spawn 抽的相位区间（旧版实现默认 `0 .. 0.1`）。
+    /// 每 spawn 抽的相位区间（实现默认 `0 .. 0.1`）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub phasemin: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
@@ -947,9 +946,9 @@ pub struct Operator {
     /// `angularmovement` 的角加速度（"x y z"，WE 默认 0）。
     pub force: String,
     /// `alphafade` 的两个**归一化寿命位置**阈值（0..1，不是秒）：`fadeintime` =
-    /// 淡入结束处、`fadeouttime` = 淡出开始处。三份参照的缺省都是 0.5（旧版实现
-    /// 、独立参考行为、
-    /// 独立实现「alphafade」一节）。用 `Option` 才能区分"键缺失"
+    /// 淡入结束处、`fadeouttime` = 淡出开始处。三份参照的缺省都是 0.5（实现
+    /// 、独立行为、
+    /// 实现「alphafade」一节）。用 `Option` 才能区分"键缺失"
     /// 与"写了 0"：缺席 ⇒ 0.5；显式 `fadeintime:0` = 不淡入；显式
     /// `fadeouttime:0` = 从出生就开始淡出；`fadeouttime:1` = 不淡出。
     /// `WE_PARTICLE_ALPHA_DEFAULTS=0` 回到旧口径（缺失 ⇒ 0）。
@@ -974,18 +973,18 @@ pub struct Operator {
     pub phasemin: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub phasemax: Option<f32>,
-    /// `turbulence` 的噪声尺度（旧版实现默认 0.01）。
+    /// `turbulence` 的噪声尺度（实现默认 0.01）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub scale: Option<f32>,
-    /// `turbulence` 的噪声场变化速度（旧版实现默认 20）。
+    /// `turbulence` 的噪声场变化速度（实现默认 20）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub timescale: Option<f32>,
-    /// `turbulence` 的湍流速度区间（旧版实现默认 500/1000）。
+    /// `turbulence` 的湍流速度区间（实现默认 500/1000）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub speedmin: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub speedmax: Option<f32>,
-    /// `capvelocity` 的速度上限（独立实现缺省 100）。
+    /// `capvelocity` 的速度上限（实现缺省 100）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub maxspeed: Option<f32>,
     /// `reducemovementnearcontrolpoint` 的减速强度（内/外半径处；WE 字段名）。
@@ -1010,7 +1009,7 @@ pub struct Operator {
     /// `flags` 位域，逐算子含义不同（见各实现注释）。**注意 `boids`/`vortex` 都用它**。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub flags: Option<f32>,
-    /// `controlpointattract` 的作用半径（WE 默认 512，独立实现默认 1000）。
+    /// `controlpointattract` 的作用半径（WE 默认 512，实现默认 1000）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub threshold: Option<f32>,
     /// `maintaindistancetocontrolpoint` 要保持的距离（缺省 100）。
@@ -1086,8 +1085,8 @@ pub struct Operator {
     pub restitution: Option<f32>,
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub stoprotationoncollision: Option<f32>,
-    // ── 音频响应（`turbulence` / `vortex` 的 `audioprocessing*`；独立实现
-    // 参考行为逐个给出默认值）──
+    // ── 音频响应（`turbulence` / `vortex` 的 `audioprocessing*`；实现
+    // 行为逐个给出默认值）──
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub audioprocessingmode: Option<f32>,
     #[serde(default, deserialize_with = "de_string_lenient")]
@@ -1119,15 +1118,15 @@ pub struct Renderer {
     pub length: f32,
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub maxlength: f32,
-    /// `spritetrail` 的拖尾最短长度（WE/独立实现默认 0）。
+    /// `spritetrail` 的拖尾最短长度（WE/实现默认 0）。
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub minlength: f32,
-    /// `rope` 的细分段数（只有 `rope` 读它；旧版实现
+    /// `rope` 的细分段数（只有 `rope` 读它；实现
     /// 缺省 **3**、`ropetrail` 强制 **1**）。保留 `Option` 是为了区分"没写"
     /// 与"显式写 0"（参考 lightning 预设就显式写 0 = 不细分）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub subdivision: Option<f32>,
-    /// `ropetrail` 的拖尾采样点数（旧版实现缺省 **4**，
+    /// `ropetrail` 的拖尾采样点数（实现缺省 **4**，
     /// 钳到 1..=256 —— 与 WE 的 `AssetLibrary` 同界）。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub segments: Option<f32>,
@@ -1151,7 +1150,7 @@ pub enum RopeKind {
 pub struct RopeCfg {
     pub kind: RopeKind,
     /// `rope` 的分组大小 = `mapsequencebetweencontrolpoints.count`
-    /// （旧版实现 `ParticleSpawnInstruction::SequenceCount`，参考行为：
+    /// （实现 `生成指令::SequenceCount`，行为：
     /// `group = spawn_sequence / count`）。`None` = 全部存活粒子一组。
     pub sequence_count: Option<u32>,
     /// `ropetrail` 的拖尾时长（秒，缺省 0.05）。
@@ -1176,7 +1175,7 @@ pub enum EventKind {
 }
 
 /// 一个父粒子的**事件快照**（`inheritinitialvaluefromevent` / `inheritvaluefromevent`
-/// 读取的字段；旧版实现 `ParticleInstance` 的 GetEventParentParticle 对应物）。
+/// 读取的字段；实现 `粒子实例` 的 GetEventParentParticle 对应物）。
 /// `alpha` 是本层 alpha 的近似（真实 alpha 由 alphafade 等渲染期算子决定）。
 #[derive(Debug, Clone, Copy)]
 pub struct EventSnap {
@@ -1228,7 +1227,7 @@ impl InheritCfg {
 /// 预设的 `children[]` 条目（WE 的**子粒子系统**）。
 ///
 /// `type` 缺省 = `static`：在**父对象原点**建一个子实例、按子预设自己的 `rate` 持续发射
-/// （旧版实现的 `type{"static"}` +
+/// （实现的 `type{"static"}` +
 /// 的 STATIC 分支只建 1 个实例）。`eventspawn` / `eventfollow` / `eventdeath`（每颗父粒子
 /// 生成一个子实例并跟随/死亡释放）**尚未实现** —— 见 `lib.rs` 里建子层处的注释。
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -1296,7 +1295,7 @@ pub struct ParticlePreset {
     #[serde(default, deserialize_with = "de_string_opt_lenient")]
     pub animationmode: Option<String>,
     /// 预设级 `flags`。**位 2（值 4）= 3D 粒子**：`flags & 4 == 0` 时粒子是 2D 的，
-    /// 实现会把方向投影到 XY 平面再归一化（独立参考行为）。
+    /// 实现会把方向投影到 XY 平面再归一化（独立行为）。
     /// 本机 17 条全部 `flags: 0`（= 2D），但这条语义影响初速方向，实现里按数据判断。
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub flags: f32,
@@ -1305,7 +1304,7 @@ pub struct ParticlePreset {
 impl ParticlePreset {
     /// WE 的 `spritetrail` 渲染器参数：`(length, maxlength, minlength)`；
     /// `None` = 不是拖尾渲染器（= 普通 `sprite` billboard）。
-    /// 默认值照独立实现 `ObjectParser::parseParticleRenderer`（length 0.05 / maxlength 10 / minlength 0）。
+    /// 默认值照实现 `字段解析::parseParticleRenderer`（length 0.05 / maxlength 10 / minlength 0）。
     pub fn trail(&self) -> Option<[f32; 3]> {
         let r = self.renderer.first()?;
         if r.name != "spritetrail" {
@@ -1320,12 +1319,12 @@ impl ParticlePreset {
 
     /// `rope` / `ropetrail` 渲染器参数（`None` = 不是绳索渲染器）。
     ///
-    /// 依据（桌面版/旧版实现）：
+    /// 依据（桌面版/实现）：
     /// * 材质 shader 在 `parseParticleRenderer` 里被**强制换成** `genericropeparticle`
-    /// （旧版实现）；
+    /// （实现）；
     /// * `rope` 只读 `subdivision`（缺省 3；`ropetrail` 强制 1）；
     /// * `ropetrail` 读 `length`（缺省 0.05 秒）与 `segments`（缺省 4，1..=256），
-    /// 采样间隔 = `length / segments`（旧版实现）。
+    /// 采样间隔 = `length / segments`（实现）。
     pub fn rope(&self) -> Option<RopeCfg> {
         let r = self.renderer.first()?;
         let kind = match r.name.as_str() {
@@ -1362,7 +1361,7 @@ impl ParticlePreset {
         })
     }
 
-    /// `animationmode == "randomframe"` ⇒ 每颗粒子固定在一帧（旧版实现 `ParticleAnimationMode::RANDOMONE`）。
+    /// `animationmode == "randomframe"` ⇒ 每颗粒子固定在一帧（实现 `随机单帧模式`）。
     pub fn random_frame(&self) -> bool {
         self.animationmode.as_deref() == Some("randomframe")
     }
@@ -1370,7 +1369,7 @@ impl ParticlePreset {
     /// 是不是 **SEQUENCE** 动画（`animationmode` 缺失 / `null` / `"sequence"` /
     /// 其它任何值都算；只有 `"randomframe"` 不是）。
     ///
-    /// 依据旧版实现
+    /// 依据实现
     /// `ToAnimMode`：只有 `"randomframe"` 映射到 `RANDOMONE`，`"sequence"` **和
     /// 其它所有值（含空串/缺失 ⇒ JSON `null`）**都映射到 `SEQUENCE`。
     /// ⚠ 以前这里只认 `"sequence"` ⇒ `animationmode:null` 的雾（fog1/bubbles2 等）
@@ -1380,7 +1379,7 @@ impl ParticlePreset {
     }
 
     /// `flags` 的 **bit 1（值 2）= `spritenoframeblending`**：关掉精灵表相邻帧混合。
-    /// 出处：旧版实现（`wordspace=0` / `spritenoframeblending=1`，
+    /// 出处：实现（`wordspace=0` / `spritenoframeblending=1`，
     /// 位值 `1<<1 = 2`）。`animationmode:"sequence"` 且该位为 0 时，WE 会给材质加
     /// `SPRITESHEETBLEND=1`，片元对相邻两帧
     /// 按 `v_TexCoordBlend` 插值 —— 否则 64 帧烟雾在 25 fps 下每次跳 1~2 帧，肉眼就是"一顿一顿"。
@@ -1399,9 +1398,9 @@ impl ParticlePreset {
 }
 
 /// 场景对这个粒子对象做的覆盖（`instanceoverride`）
-/// ⚠ **每个字段都可能是绑定对象** `{"user":"<属性>","value":…}`（旧版实现 `ParticleInstanceoverride`
+/// ⚠ **每个字段都可能是绑定对象** `{"user":"<属性>","value":…}`（实现 `实例覆盖`
 /// 对 alpha/count/lifetime/rate/speed/size/brightness/color/colorn **逐个**支持绑定，
-/// 见参考行为）。所以这里一律走宽容反序列化：类型不匹配不再是硬错
+/// 见行为）。所以这里一律走宽容反序列化：类型不匹配不再是硬错
 /// 否则「一个字段是对象」= 整个 override 丢光（`测试场景` 的雨就是这样：
 /// 它的 `count` 是 `{"user":"_6","value":0.95}`，于是作者给的 `size 0.68 / speed 0.78`
 /// 一条都没生效）。
@@ -1421,24 +1420,24 @@ pub struct InstanceOverride {
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub speed: Option<f32>,
     /// 颜色覆盖（归一化 0..1），形如 `"0.62 0.89 0.95"`（也可能是绑定对象 / 三元数组）。
-    /// **语义是替换**（不是乘子）：旧版实现 `ApplyColorOverride` 与
-    /// 独立实现都在初始化之后直接把粒子色设成该值；WE 编辑器里
+    /// **语义是替换**（不是乘子）：实现 `颜色覆盖` 与
+    /// 实现都在初始化之后直接把粒子色设成该值；WE 编辑器里
     /// 这个字段就是实例的“颜色”。Ice 的 `Light shafts 0` 预设 `colorrandom` 是暖黄
     /// （110~170, 92~110, 20~40），场景用 `colorn 0.753` 灰色把它盖成中性白 ——
-    /// 旧实现按乘子算 ⇒ 光束一直是黄的（用户报的"窗口光线成了黄色"）。
-    /// 与 [`Self::color`] 互斥，`color` 优先（旧版实现的 if/else 口径）。
+    /// 旧版本按乘子算 ⇒ 光束一直是黄的（用户报的"窗口光线成了黄色"）。
+    /// 与 [`Self::color`] 互斥，`color` 优先（实现的 if/else 口径）。
     #[serde(default, deserialize_with = "de_string_opt_lenient")]
     pub colorn: Option<String>,
     /// 颜色覆盖（0..255，WE 的 `color` 写法）。语义同样是**替换**，换算时 ÷255。
     #[serde(default, deserialize_with = "de_string_opt_lenient")]
     pub color: Option<String>,
-    /// 实例亮度（WE 的 `brightness`，缺省 1）。旧版实现在初始化后把颜色乘上它。
+    /// 实例亮度（WE 的 `brightness`，缺省 1）。实现在初始化后把颜色乘上它。
     #[serde(default, deserialize_with = "de_f32_opt_lenient")]
     pub brightness: Option<f32>,
     // ── 本次：对象级**控制点覆盖** `controlpoint0`..`controlpoint7` ─────────────────
     /// WE 编辑器里每个粒子对象实例都能单独拖 8 个控制点的坐标，写进
     /// `instanceoverride.controlpointN`（本机 `测试场景` 6 处、`测试场景` 2 处、
-    /// `测试场景` 4 处）。语义：见 [`ParticleSystem::new`]（旧版实现
+    /// `测试场景` 4 处）。语义：见 [`ParticleSystem::new`]（实现
     /// 的 `UpdateControlpoints`）。
     #[serde(default, rename = "controlpoint0", deserialize_with = "de_vec3_opt_lenient")]
     pub controlpoint0: Option<[f32; 3]>,
@@ -1479,9 +1478,9 @@ impl InstanceOverride {
     }
 
     /// 颜色覆盖（**替换**语义，0..1）：`color`（0..255）优先，其次 `colorn`（0..1）。
-    /// 依据：旧版实现的 if/else 参考行为
-    /// （`InitColor(...)` 直接写值）；独立实现同。独立实现把它当乘子，
-    /// 与另外两份参照和参考引擎参考表现（Ice 光束中性白）不符。
+    /// 依据：实现的 if/else 行为
+    /// （`颜色初始化(...)` 直接写值）；实现同。实现把它当乘子，
+    /// 与参考表现（Ice 光束中性白）不符。
     pub fn color_override(&self) -> Option<[f32; 3]> {
         if let Some(s) = self.color.as_deref() {
             let c = v3(s, [255.0, 255.0, 255.0]);
@@ -1643,30 +1642,27 @@ fn rot_about(v: [f32; 3], axis: [f32; 3], a: f32) -> [f32; 3] {
     ]
 }
 
-/// `turbulentvelocityrandom` 的速度区间**缺省**（两份参照**逐值一致**）：
-/// 独立参考行为 = `it.user("speedmin", …, 100.0f)` / `250.0f`；
-/// 旧版实现 = `TurbulentRandom{speedmin 100.0f, speedmax 250.0f}`。
-/// ⚠ 缺省的 100..250 与**显式写 `0`** 语义完全不同（后者是"没有初速"）——
+/// `turbulentvelocityrandom` 的默认速度区间（100..250）。
+/// ⚠ 缺省值与显式写 `0` 语义完全不同（后者是"没有初速"）——
 /// 这正是 `ember.json` / `ember_small.json` / `Stars_copy1.json` 等预设里那个键
 /// **整组不写**的原因，也是"Ember 一层一个像素都看不见"的真根因（见 `spawn` 那一臂）。
 const TVR_SPEEDMIN_DEFAULT: f32 = 100.0;
 const TVR_SPEEDMAX_DEFAULT: f32 = 250.0;
 
-/// `vortex` 的切向速度随半径的插值（独立参考行为；
-/// 旧版实现 `VortexSpeedAtDistance`逐项等价，只有 `+0.1` 的位置一样）。
+/// `vortex` 的切向速度随半径线性插值；超出外半径后保持外速度。
 #[inline]
 fn vortex_speed_cfg(v: &VortexCfg, distance: f32) -> f32 {
-    let mid = v.distance_outer - v.distance_inner + 0.1;
-    if mid < 0.0 || distance < v.distance_inner {
+    let span = v.distance_outer - v.distance_inner + 0.1;
+    if span < 0.0 || distance < v.distance_inner {
         v.speed_inner
     } else if distance > v.distance_outer {
         v.speed_outer
     } else {
-        lerpf((distance - v.distance_inner) / mid, v.speed_inner, v.speed_outer)
+        lerpf((distance - v.distance_inner) / span, v.speed_inner, v.speed_outer)
     }
 }
 
-/// 标准 Perlin 噪声（参考行为）。
+/// Standard Perlin improved noise.
 fn perlin_noise(x: f32, y: f32, z: f32) -> f32 {
     let fx = x.floor();
     let fy = y.floor();
@@ -1721,7 +1717,7 @@ fn perlin_noise(x: f32, y: f32, z: f32) -> f32 {
     )
 }
 
-/// 三个不同 offset 的各向异性采样（参考行为）。
+/// 三个不同 offset 的各向异性采样（行为）。
 fn perlin_noise_vec3(p: [f32; 3]) -> [f32; 3] {
     [
         perlin_noise(p[0], p[1], p[2]),
@@ -1730,7 +1726,7 @@ fn perlin_noise_vec3(p: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// curl noise（参考行为）：中心差分，返回**未归一化**的旋度（调用方按 WE 归一化再乘速度）。
+/// curl noise（行为）：中心差分，返回**未归一化**的旋度（调用方按 WE 归一化再乘速度）。
 fn curl_noise(p: [f32; 3]) -> [f32; 3] {
     let e = 1e-4f32;
     let off = |d: [f32; 3], s: f32| {
@@ -1775,9 +1771,9 @@ impl Rng {
 
 /// 单值随机初始化器的 WE 口径：`t = rand^exponent`，再 `lerp(t, min, max)`。
 ///
-/// 三份参照一致：旧版实现 `GenRandom`、
-/// 独立实现 `createSizeRandomInitializer`（`std::pow(t, exponent)`）与
-/// 独立实现 `SingleRandom::get`。旧实现整个忽略了 `exponent`
+/// 三份参照一致：实现 `随机生成`、
+/// 实现 `createSizeRandomInitializer`（`std::pow(t, exponent)`）与
+/// 实现。旧版本整个忽略了 `exponent`
 /// ⇒ Gaze 的 `emberglow_small`（alpharandom 0.1~0.2、exponent 2）平均 alpha
 /// 比 WE 高约 13%，多颗大光斑叠加更接近纯白。`exponent` 缺失（解析成 0）或
 /// 非正时按 1 处理（参照缺省），保证没有该字段的预设逐位不变。
@@ -1845,17 +1841,9 @@ struct VortexCfg {
 }
 
 /// `controlpointattract`：按到控制点的距离给一个恒定的向心/离心冲量。
-/// 依据：旧版实现 （`ControlPointAttractOperator`）——
-/// `difference = center - pos`；`distance >= threshold` 直接跳过；
-/// `impulse = scale × dt × (1 - distance/threshold)`；`flags & 2` ⇒ `impulse = min(distance, impulse)`
-/// （旧版实现原文注释：'WE limits the velocity increment near the control point by default'）；
-/// `vel += difference × (impulse/distance)`。`scale` 为负 ⇒ 排斥。
-/// 默认值：旧版实现 `ControlPointForce`= controlpoint 0、flags 2、
-/// scale 512、threshold 512、origin (0,0,0)；独立参考行为给的是
-/// scale 100、threshold 1000（**两派不一致，仅影响没写字段的预设**；本机 6 处用到它的预设
-/// 都显式写了 scale/threshold）。我们取旧版实现的一套（它有 `flags & 2` 的钳制语义）。
-/// 第二种实现（独立参考行为）用 `threshold/2` 且没有距离衰减 ——
-/// 两者在 `threshold=64` 时行为差别明显，这里选旧版实现并记录分歧。
+/// 距离 ≥ `threshold` 时跳过；否则 `impulse = scale · dt · (1 - distance/threshold)`；
+/// `flags & 2` 把速度增量钳到剩余距离；`scale < 0` 表示排斥。
+/// 默认：control point 0、origin (0,0,0)、scale 512、threshold 512、flags 2。
 #[derive(Debug, Clone, Copy)]
 struct AttractCfg {
     cp: usize,
@@ -1866,29 +1854,12 @@ struct AttractCfg {
 }
 
 /// `boids`：Reynolds 三条规则（对齐/聚集/分离）。
-/// 依据强度：**弱**。两份实现都**没有**实现它（旧版实现的
-/// operator 分派里没有 boids；独立参考行为同样没有），所以语义只能取
-/// ① WE 编辑器参考文案（`locale/ui_en-us.json`，**逐字**）：
-/// `ui_editor_particle_element_operator_boids` = "Boids"、
-/// `ui_editor_particle_element_operator_boids_description` =
-/// "Groups close particles and matches their velocity while still keeping a minimum distance
-/// between particles."；
-/// ② 字段名（编辑器标签逐字：`alignment_factor`="Alignment factor"、
-/// `cohesion_factor`="Cohesion factor"、`separation_factor`="Separation factor"、
-/// `neighbor_threshold`="Neighbor threshold"、`separation_threshold`="Separation threshold"；
-/// 数据里出现于本机 `dripping_water_single` 与参考预览场景）；
-/// ③ WE 的 JSON 键名（`separationthreshold` / `neighborthreshold` /
-/// `separationfactor` / `alignmentfactor` / `cohesionfactor`）——
-/// 注意紧邻的 `maxspeed` 属 **`capvelocity`**（参考
-/// `场景数据` 实测），**不是** boids 的字段。
-/// 采用标准写法：对半径内的邻居分别做
+/// 对半径内的邻居分别做：
 /// `v += (mean(neighbor.v) - v) × alignment × dt`（对齐）、
 /// `v += (mean(neighbor.pos) - pos) × cohesion × dt`（聚集）、
 /// `v -= (neighbor.pos - pos)/d × separation × dt`（分离，只算比 `separationthreshold` 近的）。
-/// 三处都是**加在速度上**（不直接改位置），位置由同一帧末尾的 `pos += v·dt` 积分 ⇒
-/// "matches their velocity" 字面成立、"keeping a minimum distance" 由分离项实现。
-/// 邻居用**上一帧快照**（同帧内互不影响，顺序无关）。
-/// 缺省：三个 factor 0、`neighborthreshold` 0 ⇒ **不生效**（保守：没有依据就不猜一个"好看的"力）。
+/// 三处都加在速度上，位置由同一帧末尾的 `pos += v·dt` 积分；邻居用上一帧快照。
+/// 默认三个 factor 0、`neighborthreshold` 0 ⇒ 不生效。
 #[derive(Debug, Clone, Copy)]
 struct BoidsCfg {
     alignment: f32,
@@ -1930,8 +1901,8 @@ pub struct BoidsStats {
 }
 
 /// `mapsequencebetweencontrolpoints`（初始化器）：按序号把粒子摆在 CP0→CP1 之间，
-/// 可选抛物弧、镜像往返和沿绳尺寸衰减。依据：独立实现
-/// 参考行为
+/// 可选抛物弧、镜像往返和沿绳尺寸衰减。依据：实现
+/// 行为
 /// （count 缺省 1、cp 0/1、`limitbehavior=="mirror"` 或 flags 位 2 为镜像、
 /// `arcamount` 以弦长×4t(1-t) 沿 `arcdirection`（缺省屏幕垂线）鼓起、
 /// `sizereductionamount` 让尾端缩到 1-amount；粒子的速度被清零）。
@@ -1947,7 +1918,7 @@ struct MapSeqBetweenCfg {
 }
 
 /// `remapinitialvalue`：出生时把 `distancetocontrolpoint` 经区间/曲线映射成
-/// 初始 size 或 color。依据：独立实现
+/// 初始 size 或 color。依据：实现
 /// （输入只支持到控制点的距离；输出 size/color；operation set/remap/add/subtract/
 /// multiply；缺省 inputrange 0..100、outputrange 0..1）。参考预览场景用它按到 CP1
 /// 的距离给粒子染蓝→红渐变；lightning 预设里没有 `output`（WE 原版行为未知，实现
@@ -2316,7 +2287,7 @@ fn remap_apply_vec(op: u8, cur: [f32; 3], mapped: [f32; 3], comp: u8, blend: f32
 }
 
 /// `maintaindistancetocontrolpoint`：把粒子约束在以控制点为球心、半径 `distance` 的球面上。
-/// 依据：独立实现 —— `variablestrength <= 0`
+/// 依据：实现 —— `variablestrength <= 0`
 /// 时直接把粒子沿径向放到球面（按 blend 权重插值）；`> 0` 时给一个大小
 /// `(distance - dist) × variablestrength × blend` 的径向加速度（WE 的 orbit 环用它）。
 #[derive(Debug, Clone, Copy)]
@@ -2328,7 +2299,7 @@ struct MaintainDistanceCfg {
 }
 
 /// `reducemovementnearcontrolpoint`：按到控制点的距离降低粒子速度。
-/// 依据：独立实现 —— 距离 ≤ inner 用
+/// 依据：实现 —— 距离 ≤ inner 用
 /// `reductioninner`，inner..outer 之间线性插值到 `reductionouter`（WE 字段；
 /// 实现按 0 处理），每子步 `v *= 1/(1 + reduction × dt)`。缺省 inner 0 / outer 100 /
 /// reductioninner 1 / reductionouter 0。lightning 预设用两处（inner 20 / outer 50 /
@@ -2343,7 +2314,7 @@ struct ReduceMovementCfg {
 }
 
 /// `collisionsphere`：粒子撞到以控制点为球心的球面时推出表面并处理速度。
-/// 依据：独立实现 （center = CP + origin、
+/// 依据：实现 （center = CP + origin、
 /// radius 缺省 100、从外侧碰撞）；`collisionbehavior` 与 `collisionquad` 同一套
 /// slide/bounce/stop/kill。`bouncefactor` 用于 bounce（缺省 1.0）。
 #[derive(Debug, Clone, Copy)]
@@ -2356,7 +2327,7 @@ struct CollideSphereCfg {
 }
 
 /// `collisionplane`：粒子越过 CP 处的无限平面时压回表面并反射速度。
-/// 依据：独立实现 （plane `a b c d`，
+/// 依据：实现 （plane `a b c d`，
 /// 缺省 `0 1 0 0`；平面偏移 `distance`）。没写 `collisionbehavior` 时按 bounce 处理，
 /// `bouncefactor` 缺省 1.0。
 #[derive(Debug, Clone, Copy)]
@@ -2383,7 +2354,7 @@ fn collision_behavior(s: Option<&str>, default: u8) -> u8 {
 }
 
 /// `collisionbox` / `collisionbounds`：以控制点为中心的轴对齐盒体碰撞（逐轴压回
-/// 表面并沿该轴反射）。依据：独立实现
+/// 表面并沿该轴反射）。依据：实现
 /// —— 半尺寸缺省 `1024 1024 256`、restitution 缺省 1.0；两个名字共用同一实现
 /// （bounds 是视口边界的近似）。
 #[derive(Debug, Clone, Copy)]
@@ -2394,7 +2365,7 @@ struct CollideBoxCfg {
 }
 
 /// `capvelocity`：把速度模钳到 `maxspeed`。
-/// 依据：独立实现 （`maxspeed` 缺省 100、
+/// 依据：实现 （`maxspeed` 缺省 100、
 /// 速度 ≤ 上限或 < 1e-9 时跳过、有 blend 时向恒等 1.0 插值）、WE 参考 lightning 预设
 /// （`maxspeed 50` + `blendinstart/end 0.2`）。缺省无 blend ⇒ 全寿命生效。
 #[derive(Debug, Clone, Copy)]
@@ -2404,7 +2375,7 @@ struct CapVelocityCfg {
 }
 
 /// `collisionquad`：一块**有限大小的矩形**、**只从一面**碰撞粒子。
-/// 依据强度：**弱**（同上，两份实现都没有 collisionquad）。
+/// 依据强度：**弱**（该算子没有公开实现可参考，按字段语义实现）。
 /// · WE 编辑器文案："Collision rectangle" —— "Collides particles against a rectangle of
 /// limited size and only from one side."；
 /// · 字段名（本机唯一一处，参考预览场景 `particleelementpreviews/collisionquad`）：
@@ -2423,14 +2394,14 @@ struct CollideCfg {
 }
 
 /// `mapsequencearoundcontrolpoint`（**初始化器**）：把每颗粒子沿控制点周围的环按序号摆位。
-/// 依据：旧版实现 （`MapSequenceAroundControlPoint` / `...Program.Initialize`）——
+/// 依据：实现 （`控制点序列映射` / `...Program.Initialize`）——
 /// `angle = TAU × (seq % count)/count`，再 `angle = angle×(bounds1-bounds0) + TAU×bounds0`；
 /// `pos = center + parallel + radius×(cos(angle)×basis + sin(angle)×tangent)`（`basis` 由轴推导、
 /// `tangent = basis × axis`）；速度 `+= AngleAxis(-angle, axis) × randVec(speedmin, speedmax)`。
-/// 默认值：旧版实现结构体 `controlpoint 0 / count 1 / bounds (0,1) / axis (0,0,1) / speed (0,0,0)`；
-/// 独立参考行为的 `speedmax` 默认是 `(0,0,100)`（不同）。
-/// 第二种实现（独立参考行为）把位置直接设成控制点中心（丢掉半径）⇒ 明显
-/// 不如旧版实现忠实，这里取旧版实现。
+/// 默认值：实现结构体 `controlpoint 0 / count 1 / bounds (0,1) / axis (0,0,1) / speed (0,0,0)`；
+/// 独立行为的 `speedmax` 默认是 `(0,0,100)`（不同）。
+/// 第二种实现（独立行为）把位置直接设成控制点中心（丢掉半径）⇒ 明显
+/// 不如实现忠实，这里取实现。
 #[derive(Debug, Clone, Copy)]
 struct MapSeqCfg {
     cp: usize,
@@ -2441,26 +2412,21 @@ struct MapSeqCfg {
     speed_max: [f32; 3],
 }
 
-/// 音频响应（旧版实现 `Particle音频响应`，见参考行为）。
-/// `scale` 在**没有频谱时返回 1.0（恒等）**—— 这是旧版实现的原行为，也是本机默认。
-/// 频谱来源见 [`crate::audio`]：`WE_AUDIO_SPECTRUM=1`（真频谱）或 `WE_AUDIO_BANDS=...`
-/// （静态探针）；都不设 ⇒ 全 0 ⇒ 与不开音频逐位相同。
+/// 音频响应。`scale` 在没有频谱时返回 1.0，因此没有音频的场景完全不变。
+/// 频谱来源见 [`crate::audio`]：`WE_AUDIO_SPECTRUM=1`（真实频谱）或
+/// `WE_AUDIO_BANDS=...`（静态探针）；都不设 ⇒ 全 0。
 #[derive(Debug, Clone, Copy, Default)]
 struct AudioCfg {
     enable: bool,
     amount: f32,
     exponent: f32,
-    /// 段区间（`audiofrequencystart/end`）——**是 16 段数组的下标**，不是 Hz！
-    /// 依据：旧版实现 `Particle音频响应` 默认 `frequency {0.0f, 15.0f}`
-    /// （数组长 16）＋ `音频响应缩放` 用
-    /// `round(value)` 当数组下标（参考行为）。
-    /// 本机用到它的 3 条预设（`测试场景` 的 ember/torch）只写 `audiofrequencyend: 15`。
+    /// 段区间（`audiofrequencystart/end`）——**是 16 段数组的下标**，不是 Hz。
     freq: [f32; 2],
     bounds: [f32; 2],
 }
 
 impl AudioCfg {
-    /// 旧版实现 `音频响应缩放`（参考行为）的实现；`spec` = 16 段频谱。
+    /// 把选定频段归一化到 0..1，应用指数，再按 `amount` 缩放。
     /// 没有音频（全 0）⇒ 1.0（恒等，绝不改变没有音频的场景）。
     fn scale(&self, spec: &crate::audio::Spectrum) -> f32 {
         if !self.enable || !spec.any() {
@@ -2478,10 +2444,9 @@ impl AudioCfg {
     }
 }
 
-/// `0` 当"字段没写"处理 —— 音频响应的 `amount`/`exponent` 在 WE 里缺省是 **1.0**
-/// （旧版实现），而 serde 的默认是 0.0；`0 × level` 会让整条
-/// 响应恒等于 1（实测 `测试场景` 的 emitter 正因此**曾经完全不动**）。
-/// 数值 0 在这里没有别的语义（真要关就用 `audioprocessingmode:0`）。
+/// 数值 0 当作“字段未写”：音频响应的 `amount`/`exponent` 缺省是 1.0，
+/// 而 serde 的默认是 0.0；`0 × level` 会让响应恒等于 1。要关请用
+/// `audioprocessingmode: 0`。
 fn none_if_zero(v: f32) -> Option<f32> {
     if v == 0.0 {
         None
@@ -2491,10 +2456,8 @@ fn none_if_zero(v: f32) -> Option<f32> {
 }
 
 /// 从字段名解析音频响应（emitter 与 `turbulence` 共用同一套键名）。
-/// `mode` 缺省 0 ⇒ 关；`freq` 缺省 (0,0)；`bounds` 缺省 (0,1)；`amount` 缺省 1；`exponent` 缺省 1。
-/// （旧版实现 `Particle音频响应` 的默认：enable false / amount 1 / exponent 1 / freq (0,15) /
-/// bounds (0,1)。独立参考行为的 `turbulence` 默认是
-/// mode 0 / bounds (0,1) / exponent 1 / freq 0..15，与之一致。）
+/// `mode` 缺省 0 ⇒ 关；`freq` 缺省 (0,15)；`bounds` 缺省 (0,1)；
+/// `amount`/`exponent` 缺省 1。
 fn audio_cfg(mode: Option<f32>, amount: Option<f32>, exponent: Option<f32>, bounds: &str, freq: (Option<f32>, Option<f32>)) -> AudioCfg {
     AudioCfg {
         enable: mode.unwrap_or(0.0) != 0.0,
@@ -2515,13 +2478,13 @@ fn v2s(s: &str, default: [f32; 2]) -> [f32; 2] {
     }
 }
 
-/// 控制点槽号（WE 只有 8 个槽；旧版实现就是 `controlpoint %= 8`）。
+/// 控制点槽号（WE 只有 8 个槽；实现就是 `controlpoint %= 8`）。
 fn cp_index(v: Option<f32>) -> usize {
     (v.unwrap_or(0.0).max(0.0) as i64 % 8) as usize
 }
 
 /// 频谱快照（真频谱或静态探针；见 [`crate::audio`]）。
-/// 没开功能时恒为全 0 ⇒ 所有音频响应恒等（独立实现的"没频谱就什么都不做"语义）。
+/// 没开功能时恒为全 0 ⇒ 所有音频响应恒等（实现的"没频谱就什么都不做"语义）。
 fn audio_now() -> crate::audio::Spectrum {
     crate::audio::spectrum()
 }
@@ -2550,17 +2513,17 @@ pub struct Particle {
     pub rot: [f32; 3],
     /// 角速度（`angularvelocityrandom` 初始化器 + `angularmovement` 算子积分它）。
     pub ang_vel: [f32; 3],
-    /// `oscillatealpha` 的每粒子频率/相位（照旧版实现 `GenFrequency` 在**出生时**抽一次）。
+    /// `oscillatealpha` 的每粒子频率/相位（照实现 `GenFrequency` 在**出生时**抽一次）。
     pub alpha_freq: f32,
     pub alpha_phase: f32,
     /// 每粒子的固定随机数 [0,1)——`animationmode:"randomframe"` 用它把每颗粒子**钉在一帧**上。
     pub rand: f32,
-    /// `oscillatesize` 的每粒子频率/相位（旧版实现 `FrequencyValue::GenFrequency`，出生时抽一次；
+    /// `oscillatesize` 的每粒子频率/相位（实现 `FrequencyValue::GenFrequency`，出生时抽一次；
     /// 与 `oscillatealpha` 同一套公式，只是乘在 size 上）。
     pub size_freq: f32,
     pub size_phase: f32,
     /// 全局唯一的出生序号（只增不减）。`rope` 渲染器按 `seq / sequence_count` 分组
-    /// （旧版实现）；`retain` 保持相对顺序 ⇒ 数组序即出生序。
+    /// （实现）；`retain` 保持相对顺序 ⇒ 数组序即出生序。
     pub seq: u64,
     /// 全局唯一 id（历史表键）。`retain` 会压缩数组，不能用下标当历史键。
     pub id: u64,
@@ -2569,7 +2532,7 @@ pub struct Particle {
     pub event_parent: u64,
 }
 
-/// 单颗 `ropetrail` 粒子的位置历史（旧版实现 `TrailHistoryAttribute`）。
+/// 单颗 `ropetrail` 粒子的位置历史（实现 `TrailHistoryAttribute`）。
 ///
 /// 环形缓冲 + `len`（**逻辑长度 = 容量**，初始化时一次性填满）、`sample_count`
 /// （真正 push 过的采样数，≥1，用来给 shader 的 `TRAILRENDERER` 分支判断
@@ -2603,7 +2566,7 @@ impl TrailHist {
         self.len = self.cap;
     }
 
-    /// `logical`：0 = 最老，`len-1` = 最新（旧版实现 `TrailHistoryAttribute::At` 的索引式）。
+    /// `logical`：0 = 最老，`len-1` = 最新（实现 `TrailHistoryAttribute::At` 的索引式）。
     fn at(&self, logical: usize) -> [f32; 3] {
         let l = logical.min(self.len.saturating_sub(1));
         let idx = (self.head + self.cap - (self.len - 1 - l)) % self.cap;
@@ -2622,7 +2585,7 @@ const SUBSTEP_EPS: f32 = 1e-4;
 /// Alpha 算子（`alphafade` / `alphachange`）。
 ///
 /// 两者都按 preset 里的声明顺序执行，并且**每个算子都把 alpha 从出生 alpha 重新算一次**
-/// （独立参考行为：`p.alpha = p.initial.alpha × multiplier`；WE 的
+/// （独立行为：`p.alpha = p.initial.alpha × multiplier`；WE 的
 /// alpha 算子同样写 `initial.alpha × fadeValue(...)`）⇒ 多个 alpha 算子时是"最后一个
 /// 生效"，不是逐个累乘。`starttime`/`endtime` 与 `fadeintime`/`fadeouttime` 都是
 /// **归一化寿命位置**（0..1）。
@@ -2646,7 +2609,7 @@ pub struct ParticleSystem {
     /// dt 乘 rate，粒子老化、运动、发射调度一起变慢/变快；关时只乘发射率。
     rate_time: bool,
     count_mul: f32,
-    /// `instanceoverride.count` 也乘到**发射率**上（桌面版参考引擎、旧版实现与独立实现三处口径相符：
+    /// `instanceoverride.count` 也乘到**发射率**上（桌面版参考引擎、实现与实现三处口径相符：
     /// 编辑器里的 count 是粒子数量倍率，既要缩 maxcount 也要缩 rate）。
     /// `WE_PARTICLE_COUNT_RATE=0` 回旧行为（只缩 maxcount），A/B 用。
     count_rate: bool,
@@ -2657,7 +2620,7 @@ pub struct ParticleSystem {
     color_mul: [f32; 3],
     /// 默认口径：`instanceoverride.color`/`colorn` = **最终替换**粒子颜色（0..1）。
     color_override: Option<[f32; 3]>,
-    /// `instanceoverride.brightness`（缺省 1）：乘在颜色上（旧版实现口径）。
+    /// `instanceoverride.brightness`（缺省 1）：乘在颜色上（实现口径）。
     brightness: f32,
     /// ★ 材质自己声明的颜色（`materials/*.json` 的 `color` / `tint` /
     /// `constantshadervalues.g_Color*`；缺省 **白 (1,1,1)**）。仅 `=1` 口径用。
@@ -2681,7 +2644,7 @@ pub struct ParticleSystem {
     /// ★ emitter **局部偏移**（`emitter.origin` + `distance*` 展布）要乘的缩放。
     ///
     /// 默认 `[1,1]` = **发射点局部偏移不乘对象的 sprite scale**（WE 语义：对象 `scale`
-    /// 只是精灵尺寸倍率；旧版实现把
+    /// 只是精灵尺寸倍率；实现把
     /// `ParticleChild::origin` 注释成 "a WE world-pixel offset"，子粒子还要**预除**父 scale
     /// 才能抵消节点缩放）。旧行为（乘 `self.scale`）用 `WE_PARTICLE_EMITTER_SCALE=0` 回退。
     ///
@@ -2736,24 +2699,24 @@ pub struct ParticleSystem {
     /// 作用在**alphafade 之后的 alpha** 上（实现把当帧 alpha 记成 base 再乘振荡系数）。
     osc_alpha: Option<[f32; 6]>,
     /// `turbulence`：`(scale, timescale, speed, phase, mask)`；phase/speed 是**每个算子抽一次**
-    /// （不是每颗粒子），出处旧版实现 `TurbulenceOperator` 的 `.phase = Random::get(...)`。
+    /// （不是每颗粒子），出处实现 `湍流算子` 的 `.phase = Random::get(...)`。
     turb: Option<(f32, f32, f32, f32, [f32; 3])>,
     /// `angularmovement`：`(drag, force)`；速度倍率走 `speed_mul`（与 WE 一致）。
     angmov: Option<(f32, [f32; 3])>,
     /// `animationmode == "randomframe"` ⇒ 每颗粒子固定一帧。
     random_frame: bool,
-    /// `sequencemultiplier`（<=0 时按 1 处理，对齐独立实现 `animSpeed`）。
+    /// `sequencemultiplier`（<=0 时按 1 处理，对齐实现 `animSpeed`）。
     seq_mult: f32,
     /// `sizerandom` 取值喂 shader 前是否 **÷2**（= 实现语义，默认 **是**）。
     /// 依据：
-    /// · `独立实现粒子实现::createSizeRandomInitializer`：
+    /// · `实现粒子实现::createSizeRandomInitializer`：
     /// `p.size = (min + t^e*(max-min)) * sizeOverride / 2.0f`；
-    /// · `旧版实现SizeRandomProgram`：`value.size`（= rand × sizeOverride，
+    /// · `实现SizeRandomProgram`：`value.size`（= rand × sizeOverride，
     /// 见）在写顶点时再 `* 0.5f`
-    /// （参考行为）。
-    /// 而 WE 参考顶点 shader `ComputeParticlePosition`（参考行为）把顶点里的
+    /// （行为）。
+    /// 而 WE 参考顶点 shader `ComputeParticlePosition`（行为）把顶点里的
     /// size 当作**全宽**（`position + size*right*(uv-0.5) - ...` ⇒ 半宽 = size/2）。
-    /// ⇒ 屏幕上的全宽 = `sizerandom × sizeOverride ÷ 2`。旧实现漏了那个 ÷2（块大一倍）。
+    /// ⇒ 屏幕上的全宽 = `sizerandom × sizeOverride ÷ 2`。旧版本漏了那个 ÷2（块大一倍）。
     half_size: bool,
     /// emitter 局部偏移要过的**对象世界变换的上 3×3**（含 angles 旋转 + scale，列主序 `M[r][c]`）。
     /// `None` = 旧行为（偏移只乘 scale，不旋转）。见 lib.rs 的 `WE_PARTICLE_EMITTER_XFORM`。
@@ -2763,11 +2726,11 @@ pub struct ParticleSystem {
     /// 顶点里的 size 写 0（顶点 shader 的 `ComputeParticlePosition` 不再撑开）。
     /// 依据（三方一致）：WE 参考 `genericparticle.vert` 把 size 与中心点放进**同一个**
     /// `g_ModelViewProjectionMatrix`（`position = ComputeParticlePosition(uv, ratio, vec4(a_Position, size), …)`
-    /// 之后才 `gl_Position = mul(vec4(position,1), MVP)`）；`独立实现`
+    /// 之后才 `gl_Position = mul(vec4(position,1), MVP)`）；`实现`
     /// `粒子实现::矩阵更新` 的模型矩阵 = `T(origin)·Rz(−z)·Ry(y)·Rx(−x)·S(scale)` 且
-    /// `mvp = VP·model`；`旧版实现SceneParticleObjectParser` 把粒子对象做成
+    /// `mvp = VP·model`；`实现SceneParticle字段解析` 把粒子对象做成
     /// `SceneNode(origin, scale, angles)`（`RenderPosition` 只返回 `instance.position + local`）。
-    /// ⇒ 精灵四边**与中心点过同一个变换**。旧实现只把 scale 乘在**发射点偏移**上、size 原样喂
+    /// ⇒ 精灵四边**与中心点过同一个变换**。旧版本只把 scale 乘在**发射点偏移**上、size 原样喂
     /// shader ⇒ 少乘了对象缩放：一条 `scale=4.062` 的光束覆盖面积只有它的 `1/(sx·sy)`（线性 `1/4.06`）。
     /// `None` = 旧行为（`WE_PARTICLE_SIZE_SCALE=0` 可回退）。
     quad_scale: Option<[f32; 2]>,
@@ -2775,7 +2738,7 @@ pub struct ParticleSystem {
     /// `Some(...)` ⇒ `build` 在 CPU 侧按逐字复刻的 `ComputeParticleTrailTangents` +
     /// `ComputeParticlePosition` 算出四角，并把**对象缩放**作用在整个偏移上
     /// （与 `quad_scale` 对 sprite 做的是同一件事、同一份依据：WE 把粒子顶点与中心点放进
-    /// **同一个** `g_ModelViewProjectionMatrix`）。旧实现把拖尾整条留在 GPU 侧 ⇒ 对象缩放
+    /// **同一个** `g_ModelViewProjectionMatrix`）。旧版本把拖尾整条留在 GPU 侧 ⇒ 对象缩放
     /// 一点没作用到拖尾的宽/长上（`0.23653` 的参考预览场景会大 4 倍）。
     /// `None` = 旧行为（`WE_PARTICLE_SIZE_SCALE=0` 回退）。
     trail_cfg: Option<[f32; 3]>,
@@ -2820,7 +2783,7 @@ pub struct ParticleSystem {
     /// `remapvalue` 算子（按 preset 声明顺序执行；渲染期输出 opacity/size/color，
     /// 模拟期输出 velocity/speed/rotation/angularspeed/position）。
     remap_ops: Vec<RemapValueCfg>,
-    /// `mapsequencearoundcontrolpoint` 的**跨粒子序号**（独立实现都是"每 spawn 一次 +1"）。
+    /// `mapsequencearoundcontrolpoint` 的**跨粒子序号**（实现都是"每 spawn 一次 +1"）。
     seq_index: i32,
     /// `rope` / `ropetrail` 渲染器配置（`None` = 普通 sprite/spritetrail）。
     rope: Option<RopeCfg>,
@@ -2828,7 +2791,7 @@ pub struct ParticleSystem {
     trail_hist: std::collections::HashMap<u64, TrailHist>,
     /// `ropetrail` 采样累加器（秒）。
     trail_acc: f32,
-    /// `g_RenderVar0.z`：距下一次采样点的比例（0..1，旧版实现）。
+    /// `g_RenderVar0.z`：距下一次采样点的比例（0..1，实现）。
     trail_time_offset: f32,
     /// 出生序号 / 唯一 id 的计数器（只增不减）。
     next_seq: u64,
@@ -2860,15 +2823,15 @@ pub struct ParticleSystem {
     layer_colors: Vec<[f32; 3]>,
     /// "Copy layer color"（flags 位 0x10000，layerimage 缺省开）。
     layer_copy_color: bool,
-    /// `turbulentvelocityrandom` 的**噪声场采样点**（旧版实现 `TurbulentVelocityRandomProgram::position`，
+    /// `turbulentvelocityrandom` 的**噪声场采样点**（实现 `TurbulentVelocityRandomProgram::position`，
     /// 是程序级成员、跨 spawn 累积）：每抽一次初速就沿噪声方向推 `0.005 × timescale`，
     /// 于是相邻粒子拿到**逐渐变化**的方向（形成连贯的上升气流），而不是逐粒子独立随机。
     tvr_pos: [f32; 3],
-    /// 发射器级音频响应（`emitter.audioprocessing*`）——按旧版实现用在**发射率**上。
+    /// 发射器级音频响应（`emitter.audioprocessing*`）——按实现用在**发射率**上。
     emit_audio: AudioCfg,
     /// `turbulentvelocityrandom` 的音频响应（本机 `测试场景` 的 ember/torch 用它）。
     init_audio: AudioCfg,
-    /// `turbulence` 的音频响应（独立实现的 `audioprocessing*` 字段）。
+    /// `turbulence` 的音频响应（实现的 `audioprocessing*` 字段）。
     turb_audio: AudioCfg,
     /// 当前频谱快照（每帧刷新；没开音频功能时恒全 0 ⇒ 全部音频响应恒等）。
     /// 来源：`WE_AUDIO_SPECTRUM=1` 的真频谱（内核采集/喂入）或 `WE_AUDIO_BANDS` 静态值。
@@ -2952,7 +2915,7 @@ impl ParticleSystem {
                     });
                 }
                 // `alphachange`：与 sizechange 同一套 `(starttime..endtime)` 寿命比例，
-                // 但作用在 alpha 上（`p.alpha = p.initial.alpha × multiplier`，独立实现
+                // 但作用在 alpha 上（`p.alpha = p.initial.alpha × multiplier`，实现
                 // `createAlphaChangeOperator`）。参考桌面版与 sizechange 共用同一套缺省
                 // ⇒ startvalue=1 / endvalue=0 / starttime=0 / endtime=1。
                 "alphachange" if !legacy() => {
@@ -2962,14 +2925,14 @@ impl ParticleSystem {
                     let ev = op.endvalue.as_ref().map(|v| num_of(v, 0.0)).unwrap_or(0.0);
                     alpha_ops.push(AlphaOp::Change { st, en, sv, ev });
                 }
-                // WE 的 sizechange：`p.size = p.initial.size × multiplier`（参照参考行为）
+                // WE 的 sizechange：`p.size = p.initial.size × multiplier`（参照行为）
                 "sizechange" => {
                     let st = op.starttime.unwrap_or(0.0);
                     let en = op.endtime.unwrap_or(1.0);
                     let sv = op.startvalue.as_ref().map(|v| num_of(v, 1.0)).unwrap_or(1.0);
-                    // ★ 缺省 `endvalue = 0`（两参照一致：独立参考行为
-                    // `it.user("endvalue", properties, 0.0f)`、旧版实现
-                    // `float endvalue { 0.0f }`）。旧实现缺省 1.0 ⇒ 只写 `starttime`
+                    // ★ 缺省 `endvalue = 0`（两参照一致：独立行为
+                    // `it.user("endvalue", properties, 0.0f)`、实现
+                    // `float endvalue { 0.0f }`）。旧版本缺省 1.0 ⇒ 只写 `starttime`
                     // 的 sizechange（`ember.json`）完全不缩小；`torch.json` 的
                     // `starttime 0.2 / startvalue 0.5` 也会从 0.5 涨回 1.0 而不是收到 0。
                     let ev = op.endvalue.as_ref().map(|v| num_of(v, 0.0)).unwrap_or(0.0);
@@ -2986,7 +2949,7 @@ impl ParticleSystem {
                         .unwrap_or([1.0, 1.0, 1.0]);
                     // ★ 缺省 `endvalue = "0 0 0"`：参考桌面版的 colorchange 缺 `endvalue`
                     // 时按 "0 0 0" 处理（startvalue 才是 "1 1 1"）。
-                    // 旧实现两边都用白 ⇒ 只写 startvalue 的 colorchange 不会把粒子压黑。
+                    // 旧版本两边都用白 ⇒ 只写 startvalue 的 colorchange 不会把粒子压黑。
                     let ev = op
                         .endvalue
                         .as_ref()
@@ -2995,7 +2958,7 @@ impl ParticleSystem {
                     color_ops.push((st, en, sv, ev));
                 }
                 // 位移振荡：我们的简化实现（幅度取 scalemin/scalemax 的中点、sin 驱动）。
-                // WE 默认 frequencymax=5、scale 0..1（旧版实现 `FrequencyValue::ReadFromJson`）。
+                // WE 默认 frequencymax=5、scale 0..1（实现 `FrequencyValue::ReadFromJson`）。
                 "oscillateposition" => {
                     let fmax = op.frequencymax.unwrap_or(5.0);
                     let fmax = if fmax == 0.0 {
@@ -3013,11 +2976,11 @@ impl ParticleSystem {
                     blend_osc = Blend::from_op(op);
                 }
                 // `oscillatealpha`：alpha 按余弦在 [scalemin, scalemax] 之间摆动
-                // （旧版实现 `OscillateScalarOperator` + 独立实现 `createOscillateAlphaOperator`）：
+                // （实现 `OscillateScalarOperator` + 实现 `createOscillateAlphaOperator`）：
                 // `multiplier = mix(scalemin, scalemax, (cos(w*age + phase)+1)/2)`，
                 // 乘在 **alphafade 之后的 alpha** 上（参照把它叫 base，每帧刷新）。
                 // 默认值：frequencymin 0 / frequencymax 10（=0 时退化成 frequencymin）、
-                // scale 0..1、phase = rand(phasemin, phasemax + 2π)（独立实现:1522）。
+                // scale 0..1、phase = rand(phasemin, phasemax + 2π)（实现:1522）。
                 "oscillatealpha" if !legacy() => {
                     let fmax = op.frequencymax.unwrap_or(10.0);
                     let fmax = if fmax == 0.0 {
@@ -3035,7 +2998,7 @@ impl ParticleSystem {
                     ]);
                     blend_osc_alpha = Blend::from_op(op);
                 }
-                // `turbulence`：Perlin curl noise 扰动速度（旧版实现 `TurbulenceOperator`：
+                // `turbulence`：Perlin curl noise 扰动速度（实现 `湍流算子`：
                 // 每粒子 `velocity += speed * speedOverride * normalize(curlNoise((pos + (phase + timescale*t)*x̂) * scale * 2)) * mask * dt`）。
                 // phase/speed **每个算子抽一次**（不是每颗粒子）。默认 scale 0.01 / timescale 20 / speed 500..1000 / mask (1,1,0)。
                 "turbulence" if !legacy() => {
@@ -3052,7 +3015,7 @@ impl ParticleSystem {
                     turb = Some((s, ts, speed, phase, v3(&op.mask, [1.0, 1.0, 0.0])));
                     blend_turb = Blend::from_op(op);
                 }
-                // `angularmovement`：角速度积分（独立实现 `createAngularMovementOperator`）：
+                // `angularmovement`：角速度积分（实现 `createAngularMovementOperator`）：
                 // `rotation += angularVelocity*dt*speed`；`angularVelocity += force*dt*speed`；
                 // `angularVelocity *= clamp(1 - drag*dt)`。初始 rotation/angularVelocity
                 // 由 `rotationrandom` / `angularvelocityrandom` 初始化器给。
@@ -3060,11 +3023,11 @@ impl ParticleSystem {
                     angmov = Some((op.drag.unwrap_or(0.0), v3(&op.force, [0.0, 0.0, 0.0])));
                 }
                 // `oscillatesize`：与 `oscillatealpha` 完全同构（同一套 `FrequencyValue` 字段），
-                // 只是乘在 **size** 上。依据：旧版实现 （同一个
+                // 只是乘在 **size** 上。依据：实现 （同一个
                 // `OscillateScalarOperator`，`Target::Size`）+ `FrequencyValue::ReadFromJson`
                 // （`oscillatesize` 的默认 `scalemin 0.8 / scalemax 1.2`，`frequencymax` 0 ⇒
-                // 退化成 `frequencymin`）；独立参考行为
-                // （`createOscillateSizeOperator`）参考行为（同样的默认值）。
+                // 退化成 `frequencymin`）；独立行为
+                // （`createOscillateSizeOperator`）行为（同样的默认值）。
                 "oscillatesize" if new_ops_on() => {
                     let fmax = op.frequencymax.unwrap_or(10.0);
                     let fmax = if fmax == 0.0 { op.frequencymin.unwrap_or(0.0) } else { fmax };
@@ -3078,7 +3041,7 @@ impl ParticleSystem {
                     ]);
                     blend_osc_size = Blend::from_op(op);
                 }
-                // `controlpointattract`：见 `AttractCfg`（取旧版实现的公式与默认值）。
+                // `controlpointattract`：见 `AttractCfg`（取实现的公式与默认值）。
                 "controlpointattract" if new_ops_on() => {
                     attract = Some(AttractCfg {
                         cp: cp_index(op.controlpoint),
@@ -3089,7 +3052,7 @@ impl ParticleSystem {
                     });
                     blend_attract = Blend::from_op(op);
                 }
-                // `vortex`（= WE 的 `vortex` 与 `vortex_v2`；两份实现的公式见 `VortexCfg`）。
+                // `vortex`（= WE 的 `vortex` 与 `vortex_v2`；公式见 `VortexCfg`）。
                 "vortex" | "vortex_v2" if new_ops_on() => {
                     vortex = Some(VortexCfg {
                         cp: cp_index(op.controlpoint),
@@ -3149,7 +3112,7 @@ impl ParticleSystem {
                     }
                 }
                 // `maintaindistancebetweencontrolpoints`：把沿 CP0→CP1 的投影夹在
-                // 线段内，垂直偏移保持不变（独立实现同款）。
+                // 线段内，垂直偏移保持不变（实现同款）。
                 "maintaindistancebetweencontrolpoints" if new_ops_on() => {
                     maintain_between = true;
                 }
@@ -3234,8 +3197,8 @@ impl ParticleSystem {
                 _ => {}
             }
         }
-        // `turbulence` 的音频响应（独立实现把 `audioprocessing*` 挂在湍流算子上；
-        // 参考行为给默认 mode 0 / bounds (0,1) / exponent 1 / freq 0..15）。
+        // `turbulence` 的音频响应（实现把 `audioprocessing*` 挂在湍流算子上；
+        // 行为给默认 mode 0 / bounds (0,1) / exponent 1 / freq 0..15）。
         for op in &preset.operator {
             if op.name == "turbulence" && new_ops_on() {
                 turb_audio = audio_cfg(
@@ -3251,9 +3214,9 @@ impl ParticleSystem {
             }
         }
         // `mapsequencebetweencontrolpoints`（初始化器）—— 取第一个出现的。
-        // 隐式 count：旧版实现取**第一个**
+        // 隐式 count：实现取**第一个**
         // `maxtoemitperperiod > 0` 的发射器的该值，否则 2；`count` 显式写了就赢，
-        // 但下限同样是 2（`MapSequenceBetweenControlPoints::ReadFromJson`）。
+        // 但下限同样是 2（`控制点序列映射::ReadFromJson`）。
         let implicit_seq = preset
             .emitter
             .iter()
@@ -3266,7 +3229,7 @@ impl ParticleSystem {
                 mapseq_between = Some(MapSeqBetweenCfg {
                     count,
                     cp_start: cp_index(ini.controlpointstart),
-                    // 旧版实现 `MapSequenceBetweenControlPoints` 的缺省 `controlpoint_end = 1`
+                    // 实现 `控制点序列映射` 的缺省 `controlpoint_end = 1`
                     //；`cp_index(None)` 会落到 0 ⇒ 线段退化成点
                     // （参考 thunderbolt 就靠这个缺省）。
                     cp_end: cp_index(Some(ini.controlpointend.unwrap_or(1.0))),
@@ -3297,7 +3260,7 @@ impl ParticleSystem {
             }
             // `turbulentvelocityrandom` 的音频响应（本机 `测试场景` 的 ember/torch）：
             // 依据强度**中**——字段名与 emitter 的 `audioprocessing*` 同族，公式借用
-            // 旧版实现 `音频响应缩放`（同样的 amount/exponent/bounds 语义），但**没有实现**
+            // 实现 `音频响应缩放`（同样的 amount/exponent/bounds 语义），但**没有实现**
             // 直接把它用在初始化器上，所以只调**初速**（最局部的一处），不动发射率。
             if ini.name == "turbulentvelocityrandom" && new_ops_on() {
                 init_audio = audio_cfg(
@@ -3312,9 +3275,9 @@ impl ParticleSystem {
                 );
             }
         }
-        // 发射器音频响应（旧版实现把它用在发射率上；没音频时 `scale` 恒为 1.0）。
+        // 发射器音频响应（实现把它用在发射率上；没音频时 `scale` 恒为 1.0）。
         // ⚠ `audioamount` / `audioexponent` 在 JSON 里**常常不写**，而 WE 的默认是
-        // **1.0 / 1.0**（旧版实现：`audioamount { 1.0f }`、
+        // **1.0 / 1.0**（实现：`audioamount { 1.0f }`、
         // `audioexponent { 1.0f }`； 原样透传）。
         // 我们的 serde 默认是 0.0 ⇒ 会把 `scale` 算成 `1 + level×0 = 1`，
         // 等于"这条音频响应永远不生效"（实测 `测试场景` 的 emitter 就是这样：
@@ -3337,18 +3300,18 @@ impl ParticleSystem {
         } else {
             AudioCfg::default()
         };
-        // 控制点：`origin + offset × scale`（独立实现的非 worldSpace 分支；`id` 当槽号）。
+        // 控制点：`origin + offset × scale`（实现的非 worldSpace 分支；`id` 当槽号）。
         // 本次补上**对象级覆盖** `instanceoverride.controlpointN`：WE 编辑器里每个粒子
         // 对象实例都能单独拖 8 个控制点的坐标（本机 3 条场景用到：`测试场景` 6 处、
-        // `测试场景` 2 处、`测试场景` 4 处）。语义取 **旧版实现**（唯一实现了它的参照；
-        // `独立实现` 的 `ParticleInstanceOverride` 根本没有控制点字段 ⇒ 两家分歧）：
+        // `测试场景` 2 处、`测试场景` 4 处）。语义取 **实现**（唯一实现了它的参照；
+        // `实现` 的 `粒子实例Override` 根本没有控制点字段 ⇒ 两家分歧）：
         // 的 `UpdateControlpoints`——
         // · `offset = base_offset`（预设里的 `controlpoint[].offset`，**相对粒子系统原点**）
         // · 有覆盖时：`worldspace`（预设 flags 位 1 = 2）⇒ `offset = local_from_world × 覆盖值`
-        // （覆盖值是**绝对世界/场景坐标**，与对象位置无关；旧版实现
+        // （覆盖值是**绝对世界/场景坐标**，与对象位置无关；实现
         // 注释：'the control point will always be at the same position in the world'）
         // 否则 ⇒ `offset += 覆盖值`（覆盖值是**相对对象原点**的局部偏移）
-        // ⇒ 我们没有旧版实现那套 4×4 世界矩阵，改用与别的路径一致的近似：局部量乘对象 scale
+        // ⇒ 我们没有实现那套 4×4 世界矩阵，改用与别的路径一致的近似：局部量乘对象 scale
         // 再加 `origin`；worldspace 时直接落在绝对坐标上（scale/origin 都不再作用）。
         // `WE_CP_OVERRIDE=0` 回旧行为（忽略覆盖）。
         let mut cp: Vec<[f32; 3]> = vec![[0.0, 0.0, 0.0]; 8];
@@ -3358,7 +3321,7 @@ impl ParticleSystem {
             let slot = (c.id.max(0.0) as i32 as usize).min(7);
             let off = v3(&c.offset, [0.0, 0.0, 0.0]);
             cp_base[slot] = off;
-            // 旧版实现 `ParticleControlpoint::FlagEnum::worldspace = 1`（位掩码 2）
+            // 实现 `ParticleControlpoint::FlagEnum::worldspace = 1`（位掩码 2）
             cp_ws[slot] = (c.flags as i64) & 2 != 0;
             cp[slot] = [
                 origin[0] + off[0] * scale[0],
@@ -3390,7 +3353,7 @@ impl ParticleSystem {
                 mapseq_between.map(|m| m.count)
             );
         }
-        // 默认：`color`/`colorn` 是**替换**（WE 编辑器语义，旧版实现 + 独立实现）。
+        // 默认：`color`/`colorn` 是**替换**（WE 编辑器语义，实现 + 实现）。
         // `WE_PARTICLE_COLOR_OVERRIDE=mult` 回到旧的“乘子”口径做 A/B。
         let color_replace =
             std::env::var("WE_PARTICLE_COLOR_OVERRIDE").ok().as_deref() != Some("mult");
@@ -3409,8 +3372,8 @@ impl ParticleSystem {
         } else {
             1.0
         };
-        // `rope` 的分组大小来自 `mapsequencebetweencontrolpoints.count`（旧版实现
-        // 参考行为）；没有该初始化器 ⇒ 全部存活粒子一组。
+        // `rope` 的分组大小来自 `mapsequencebetweencontrolpoints.count`（实现
+        // 行为）；没有该初始化器 ⇒ 全部存活粒子一组。
         // `WE_PARTICLE_LEGACY=1` 关掉新渲染器（逐字节回到旧画面，A/B 用）。
         let mut rope = if legacy() { None } else { preset.rope() };
         if let Some(rc) = rope.as_mut() {
@@ -3453,7 +3416,7 @@ impl ParticleSystem {
             base_color_explicit: false,
             spawn_acc: 0.0,
             // 模拟时钟从 0 起；`starttime` 在第一次 `update` 时做**预模拟**
-            // （见 `prewarm`）。旧实现把它当“延迟出场”，`Light shafts 0`
+            // （见 `prewarm`）。旧版本把它当“延迟出场”，`Light shafts 0`
             // （starttime 10）要到第 10 秒才亮 —— 与 WE 的首帧稳态不符。
             time: 0.0,
             start_time: if preset.starttime.is_finite() {
@@ -3549,17 +3512,17 @@ impl ParticleSystem {
     }
 
     /// 本帧写进 `a_TexCoordVec4C1.w` 的**精灵表寿命进度**（WE 参考顶点 shader 用它选帧：
-    /// `ComputeSpriteFrame(frac(lifetime))` → `frame = floor(frac(lifetime) * numFrames)`，见参考行为）。
+    /// `ComputeSpriteFrame(frac(lifetime))` → `frame = floor(frac(lifetime) * numFrames)`，见行为）。
 ///
     /// * `animationmode:"randomframe"` ⇒ **每颗粒子固定在一帧**：写它出生时抽的那个
-    /// `rand ∈ [0,1)`（旧版实现 `AnimationLifetime` 的 `RANDOMONE` 分支：
+    /// `rand ∈ [0,1)`（实现 `AnimationLifetime` 的 `RANDOMONE` 分支：
     /// `min(1-ε, max(0, value.random))`）⇒ 帧号 = `floor(rand × frames)`，一辈子不变。
 ///
     /// * 其余（`sequence` / 未声明）⇒ 按寿命推进：`frac(寿命比例 × sequencemultiplier)`。
-    /// 同一式子在两份实现里都有：旧版实现 `SEQUENCE` 分支 `(1 - lifetime/initial_lifetime) * sequence_multiplier`
-    /// （`lifetime` 是**剩余**寿命 ⇒ 这就是 `age/life × mult`）；独立参考行为
+    /// 该式子的常见写法是 `SEQUENCE` 分支 `(1 - lifetime/initial_lifetime) * sequence_multiplier`
+    /// （`lifetime` 是**剩余**寿命 ⇒ 这就是 `age/life × mult`）；独立行为
     /// `fmod(lifetimePos * frames * animSpeed, frames)` 再被 shader 除回帧数 ⇒ 等价。
-    /// `sequencemultiplier` 为 null/0 时按 1 处理（独立实现:279）。
+    /// `sequencemultiplier` 为 null/0 时按 1 处理（实现:279）。
     #[inline]
     fn frame_value(&self, p: &Particle) -> f32 {
         // 诊断档 `WE_PARTICLE_FRAME_FORCE=<0..1>`：把所有粒子钉在同一个精灵表位置。
@@ -3590,7 +3553,7 @@ impl ParticleSystem {
     /// 一圈的素材秒数：`.tex-json` 的 `duration`，**素材没写时按 `帧数 / 30`**
     /// （WE 的默认序列播放率，30 fps）。
     ///
-    /// 为什么需要这条兜底：不是每张精灵表都写 `duration`（旧实现没写就退回
+    /// 为什么需要这条兜底：不是每张精灵表都写 `duration`（旧版本没写就退回
     /// `age/life`，把整张表拉长到粒子寿命只播一遍 ⇒ 少帧的表看起来"卡/像被裁掉"）。
     /// 有 `duration` 的表（fog1 = 1 s / 64 帧）仍按作者值走，兜底不影响它们。
     #[inline]
@@ -3668,9 +3631,9 @@ impl ParticleSystem {
     /// 让 emitter 的局部偏移过一遍**对象的世界变换上 3×3**（含 angles 旋转 + scale）。
     /// ⚠ 与 `world_of` 同语义：`v = M3 · (base_origin + dir·dist)`，然后**只把 v 的 y 反号**
     /// 再叠到（未镜像的）`origin` 上 —— 与 lib.rs 里"origin 取消那次 y 镜像"是同一套约定。
-    /// 依据：`旧版实现` 把粒子对象做成 `SceneNode(T(origin)·R(angles)·S(scale))`，
+    /// 依据：`实现` 把粒子对象做成 `SceneNode(T(origin)·R(angles)·S(scale))`，
     /// 粒子局部坐标（含 emitter origin）整体过该节点 MVP（`RenderPosition` 返回局部坐标后由节点变换）；
-    /// `独立实现` 只翻 y、不旋转（旧实现的来源）。本开关默认走旧版实现语义。
+    /// `实现` 只翻 y、不旋转（旧版本的来源）。本开关默认走实现语义。
     pub fn set_emit_xform(&mut self, m3: [f32; 9]) {
         self.emit_xform = Some(m3);
     }
@@ -3945,7 +3908,7 @@ impl ParticleSystem {
     }
 
     /// 顶点批要预留的**粒子当量**：`ropetrail` 每颗粒子最多出 `segments` 个绳段
-    /// （旧版实现：`capacity = mesh_capacity × trail_length`）。
+    /// （实现：`capacity = mesh_capacity × trail_length`）。
     /// 其它渲染器 = [`Self::capacity`]。总量封顶 65536 个粒子当量（约 26 MB 顶点缓冲）。
     pub fn vertex_capacity(&self) -> usize {
         match self.rope {
@@ -4207,8 +4170,8 @@ impl ParticleSystem {
     }
 
     pub fn update(&mut self, dt: f32) {
-        // 首帧前按 WE 语义预模拟 `starttime` 秒（旧版实现 `ParticleSubSystem::预热`
-        // 与独立实现 `ParticleSystem::预模拟` 都是“首帧前先跑”）。
+        // 首帧前按 WE 语义预模拟 `starttime` 秒（实现 `ParticleSubSystem::预热`
+        // 与实现 `ParticleSystem::预模拟` 都是“首帧前先跑”）。
         // 惰性执行保证 `lib.rs` 的 quad/motion/emit 等 setter 已经生效。
         if !self.prewarmed {
             self.prewarmed = true;
@@ -4265,7 +4228,7 @@ impl ParticleSystem {
         self.audio = audio_now();
 
         // 发射：rate 是"每秒几个"，乘 override 的 rate
-        // 音频响应（旧版实现把它乘在发射率上；`音频响应缩放` 在**没有音频**时返回 1.0
+        // 音频响应（实现把它乘在发射率上；`音频响应缩放` 在**没有音频**时返回 1.0
         // ⇒ 本机默认一个粒子都不会多也不会少）。
         if let Some(em) = self.preset.emitter.first().cloned() {
             if self.event_kind.is_some() {
@@ -4291,8 +4254,8 @@ impl ParticleSystem {
 
         let life_mul = self.life_mul;
         let speed = self.speed_mul;
-        // ★ 实例 `speed` 倍率也乘在**重力加速度**上（独立实现
-        // 参考行为：`p.velocity += gravity * dt * speed`）。以前只乘
+        // ★ 实例 `speed` 倍率也乘在**重力加速度**上（实现
+        // 行为：`p.velocity += gravity * dt * speed`）。以前只乘
         // 初速/湍流力、漏了重力 ⇒ 有 speed override 的层（本场景 Ash speed=5、
         // Torch speed=2.99）轨迹完全不同：灰落得慢、火星下坠得浅。
         // `WE_PARTICLE_GRAVITY_SPEED=0` 回旧行为。
@@ -4308,7 +4271,7 @@ impl ParticleSystem {
         // ★ **运动缩放**：局部速度 → 世界位移的倍率（见 `motion_scale` 字段）。
         // 默认 [1,1]（乘 1.0 在 IEEE 下精确）⇒ 与改动前逐字节相同。
         let motion = self.motion_scale;
-        // 湍流噪声场：相位随**绝对时间**推进（旧版实现 `position.x += phase + timescale * frame->time`）。
+        // 湍流噪声场：相位随**绝对时间**推进（实现 `position.x += phase + timescale * frame->time`）。
         // 湍流速度区间再乘它的音频响应（同为恒等，除非喂了 `WE_PARTICLE_AUDIO`）。
         let turb = self.turb.map(|(sc, ts, sp, ph, mask)| {
             (
@@ -4336,7 +4299,7 @@ impl ParticleSystem {
         } else {
             (self.inherit_ops.clone(), self.event_snaps.clone())
         };
-        // `vortex` 的音频模式 >0 且**没有音频** ⇒ 整条算子跳过（独立参考行为）。
+        // `vortex` 的音频模式 >0 且**没有音频** ⇒ 整条算子跳过（独立行为）。
         let vortex = self
             .vortex
             .filter(|v| v.audio_mode == 0 || self.audio.any());
@@ -4426,7 +4389,7 @@ impl ParticleSystem {
                 if tl > 1e-3 {
                     tangent = [tangent[0] / tl, tangent[1] / tl, tangent[2] / tl];
                 } else {
-                    // 粒子正好在轴上 ⇒ 没有切向可言（独立实现也是 `continue`）
+                    // 粒子正好在轴上 ⇒ 没有切向可言（实现也是 `continue`）
                     tangent = [0.0, 0.0, 0.0];
                 }
                 let sp = vortex_speed_cfg(&v, distance);
@@ -4438,7 +4401,7 @@ impl ParticleSystem {
                     };
                 let ring = v.flags & 4 != 0 && v.ring_radius > 0.0 && v.ring_width > 0.0 && v.ring_pull_distance > 0.0;
                 if len3(tangent) > 0.0 && ring {
-                    // 环带模式（独立参考行为）：空心环 + 环外回拉
+                    // 环带模式（独立行为）：空心环 + 环外回拉
                     let ring_inner = v.ring_radius - v.ring_width * 0.5;
                     let ring_outer = v.ring_radius + v.ring_width * 0.5;
                     let mut ring_speed = 0.0;
@@ -4468,7 +4431,7 @@ impl ParticleSystem {
                     p.vel[2] += radial_force[2] * dtv * speed;
                 } else if len3(tangent) > 0.0 {
                     if v.flags & 2 != 0 {
-                        // maintain distance：只改切向分量，保持径/轴向速度（独立实现）
+                        // maintain distance：只改切向分量，保持径/轴向速度（实现）
                         let t_speed = dot3(p.vel, tangent) + sp * dtv * speed;
                         let ax_v = dot3(p.vel, axis);
                         p.vel = [
@@ -4489,7 +4452,7 @@ impl ParticleSystem {
                     }
                 }
             }
-            // `controlpointattract`：控制点向心/离心冲量（取旧版实现的公式与默认值，见 `AttractCfg`）。
+            // `controlpointattract`：控制点向心/离心冲量（取实现的公式与默认值，见 `AttractCfg`）。
             if let Some(a) = attract {
                 let center = [
                     self.cp[a.cp][0] + a.origin[0],
@@ -4505,7 +4468,7 @@ impl ParticleSystem {
                         impulse = blend_add(b.weight(p.age / p.life), impulse);
                     }
                     if a.flags & 2 != 0 {
-                        impulse = impulse.min(d); // `min(distance, impulse)`（早期实现原文注释）
+                        impulse = impulse.min(d); // `min(distance, impulse)`（该格式的行为）
                     }
                     let k = impulse / d;
                     p.vel[0] += diff[0] * k;
@@ -4563,7 +4526,7 @@ impl ParticleSystem {
                     }
                 }
             }
-            // angularmovement：rotation/角速度积分（独立实现 `createAngularMovementOperator`）
+            // angularmovement：rotation/角速度积分（实现 `createAngularMovementOperator`）
             if let Some((drag_a, force)) = angmov {
                 let dfac = (1.0 - drag_a * dt).clamp(0.0, 1.0);
                 for i in 0..3 {
@@ -4580,7 +4543,7 @@ impl ParticleSystem {
                 }
             }
             // `maintaindistancetocontrolpoint`：硬约束（variablestrength=0）直接贴到
-            // 球面；软约束给径向弹簧加速度（独立实现同款）。
+            // 球面；软约束给径向弹簧加速度（实现同款）。
             for m in &maintain_cp {
                 let cp = self.cp[m.cp];
                 let d = [
@@ -4614,7 +4577,7 @@ impl ParticleSystem {
                 }
             }
             // `reducemovementnearcontrolpoint`：越靠近控制点速度衰减越强；每个子步
-            // 乘 `1/(1 + reduction × dt)`（独立实现同款）。
+            // 乘 `1/(1 + reduction × dt)`（实现同款）。
             for r in &reduce_movement {
                 let cp = self.cp[r.cp];
                 let d = [
@@ -4697,7 +4660,7 @@ impl ParticleSystem {
                 }
             }
             // `maintaindistancebetweencontrolpoints`：把沿 CP0→CP1 的投影夹在
-            // [0,1]，垂直分量保留（独立实现同款）。
+            // [0,1]，垂直分量保留（实现同款）。
             if maintain_between && self.cp.len() >= 2 {
                 let cp0 = self.cp[0];
                 let cp1 = self.cp[1];
@@ -4823,14 +4786,14 @@ impl ParticleSystem {
             let _ = life_mul;
         }
         self.particles.retain(|p| p.age < p.life);
-        // `ropetrail` 的位置历史采样（旧版实现 `TrailUpdateProgram`）。
+        // `ropetrail` 的位置历史采样（实现 `TrailUpdateProgram`）。
         // 每步把 `dt` 累加进采样累加器，跨过整间隔就 push；`g_RenderVar0.z` =
         // 余量 / 间隔（0..1），给 shader 的 "first element is shorter" 分支用。
         if let Some(cfg) = self.rope.filter(|c| c.kind == RopeKind::RopeTrail) {
             let interval = cfg.interval.max(1e-6);
             self.trail_acc += dt;
             let total = (self.trail_acc / interval).floor();
-            // 旧版实现把一次更新里的采样步数夹到历史容量。
+            // 实现把一次更新里的采样步数夹到历史容量。
             let steps = (total as usize).min(cfg.segments as usize);
             if steps > 0 {
                 self.trail_acc -= total * interval;
@@ -4840,7 +4803,7 @@ impl ParticleSystem {
             for p in &mut self.particles {
                 use std::collections::hash_map::Entry;
                 match self.trail_hist.entry(p.id) {
-                    // 旧版实现：第一帧只做 Initialize（全部采样点 = 当前位置、sample_count = 1），
+                    // 实现：第一帧只做 Initialize（全部采样点 = 当前位置、sample_count = 1），
                     // 不 push。
                     Entry::Vacant(e) => {
                         e.insert(TrailHist::new(cap, p.pos));
@@ -4870,14 +4833,14 @@ impl ParticleSystem {
         let box_mode = em.name == "boxrandom"
             && std::env::var("WE_PARTICLE_BOX").ok().as_deref() != Some("legacy");
         // `sphererandom` 的**分布口径**（`WE_SPHERERANDOM_2D`）：
-        // * 默认 2D = `disk`：独立参考行为的均匀圆盘
+        // * 默认 2D = `disk`：独立行为的均匀圆盘
         // （angle 均匀、半径 sqrt 均匀）再逐轴乘 `directions`；
         // * `=gauss`：球面解析采样（活跃轴 Gaussian 方向 + 体积均匀半径 + 逐轴
         // `|directions|`），作为 3D/圆盘的 A/B 档；
-        // * `=legacy` / 默认 3D：旧实现（在 `[-dir,dir]` 盒里采样再归一化 × 标量半径）。
+        // * `=legacy` / 默认 3D：旧版本（在 `[-dir,dir]` 盒里采样再归一化 × 标量半径）。
         // 为什么 2D 默认圆盘：旧口径把 `directions` 归一化**抹平**了（方向在正方形上
         // 采样），`"1 0.1 0"` 这类扁方向完全失效（torchembers 的火星本应只在水平
-        // 窄带里出生）。圆盘 × `directions` 才是独立实现里"椭球 → 2D 投影"的写法。
+        // 窄带里出生）。圆盘 × `directions` 才是实现里"椭球 → 2D 投影"的写法。
         let is_2d = (self.preset.flags as i32) & 4 == 0;
         let sphere_legacy =
             std::env::var("WE_SPHERERANDOM_2D").ok().as_deref() == Some("legacy");
@@ -4894,7 +4857,7 @@ impl ParticleSystem {
         let mut d = [0.0f32; 3];
         if disk_mode {
             // 2D 圆盘：面积均匀（r = sqrt(U)），再逐轴乘 `directions`（见 offset）。
-            // z 也抽一个随机偏移（独立实现 2D 分支同款；2D 渲染用不到，但保持
+            // z 也抽一个随机偏移（实现 2D 分支同款；2D 渲染用不到，但保持
             // 随机数消耗数与旧路径一致，后面的初始化器相位不会整体漂移）。
             let ang = self.rng.range(0.0, std::f32::consts::TAU);
             let rmin = dmin[0].max(0.0);
@@ -4904,9 +4867,9 @@ impl ParticleSystem {
             d = [r * ang.cos(), r * ang.sin(), rz];
         } else if box_mode {
             // `boxrandom`（逐轴盒）：`d[c] = lerp(u∈[-1,1], min[c], max[c])`
-            // 照旧版实现逐行；独立实现
-            // 参考行为的"逐轴 random(min,max) + 随机翻符号"同型。
-            // ⚠ 旧实现是「随机向量**归一化** × 一个标量距离」⇒ 某一轴幅度小时（Ember 的
+            // 照实现逐行；实现
+            // 行为的"逐轴 random(min,max) + 随机翻符号"同型。
+            // ⚠ 旧版本是「随机向量**归一化** × 一个标量距离」⇒ 某一轴幅度小时（Ember 的
             // `directions "1 0.1 0"`）归一化会把**小轴放大到 ~1** ⇒ 盒子形状/半宽全错
             // （实测 `测试场景` 的 Ember y 展开 ±489，而配置推出只有 ±24）。
             for i in 0..3 {
@@ -4968,7 +4931,7 @@ impl ParticleSystem {
             [d[0] * dir[0], d[1] * dir[1], d[2] * dir[2]]
         } else if disk_mode {
             // 圆盘点已在 `distancemin..distancemax` 半径内；`directions` 做逐轴掩膜
-            // （独立实现的 `randomPos *= emitter.directions`）。
+            // （实现的 `randomPos *= emitter.directions`）。
             [d[0] * dir[0], d[1] * dir[1], d[2] * dir[2]]
         } else if sphere_gauss {
             // `d` 已含半径和 `|directions|`（解析球面采样）。
@@ -4977,7 +4940,7 @@ impl ParticleSystem {
             [d[0] / len * dist, d[1] / len * dist, d[2] / len * dist]
         };
         let base_origin = v3(&em.origin, [0.0, 0.0, 0.0]);
-        // 发射器初速：`normalize(局部偏移) × random(speedmin, speedmax)`（两份参照一致）。
+        // 发射器初速：`normalize(局部偏移) × random(speedmin, speedmax)`（字段语义一致）。
         // `WE_PARTICLE_EMITTER_SPEED=0` 回旧行为（= 发射器不给初速）。
         // ⚠ 只在**声明了**初速时才抽随机数：绝大多数预设没有这两个字段，
         // 不抽 ⇒ 随机数序列与旧路径完全一致（改动面只剩"有初速的那几条"）。
@@ -4998,7 +4961,7 @@ impl ParticleSystem {
         let mut color = [1.0, 1.0, 1.0];
         let mut alpha0 = 1.0;
         // `vel` 已由发射器初速初始化（见上）；带速度的初始化器**叠加**在它上面
-        // 旧版实现的 spawn pipeline 就是 `columns.velocities[slot] += value`
+        // 实现的 spawn pipeline 就是 `columns.velocities[slot] += value`
         // （的 `Target::Velocity` 分支）。
         let mut rot = [0.0, 0.0, 0.0];
         let mut ang_vel = [0.0, 0.0, 0.0];
@@ -5011,7 +4974,7 @@ impl ParticleSystem {
                 "alpharandom" => {
                     // Gaze `emberglow_small`：0.1~0.2 exponent 2 ⇒ 偏向 0.1 端。
                     // 缺省区间按参考桌面版：min 0.05、
-                    // max 1.0、exponent 1.0（旧实现缺省 1.0~1.0 ⇒ 漏写 min/max 时恒为 1）。
+                    // max 1.0、exponent 1.0（旧版本缺省 1.0~1.0 ⇒ 漏写 min/max 时恒为 1）。
                     alpha0 = rand_exp(
                         &mut self.rng,
                         v2f(&ini.min, [0.05, 0.05])[0],
@@ -5029,12 +4992,12 @@ impl ParticleSystem {
                     )
                 }
                 // 量纲（见 `half_size` 字段说明）：实现把 sizerandom 的取值 **÷2** 再喂 shader。
-                // 两份独立实现（独立实现 / 旧版实现）+ WE 参考顶点 shader
+                // 实现 + 参考顶点 shader
                 // 三方一致 ⇒ 屏幕全宽 = `sizerandom × sizeOverride ÷ 2`。
                 "sizerandom" => {
                     // 缺省区间按参考桌面版：2D 场景
                     // min 0.001 / max 1.0，3D 场景 5.0 / 50.0（exponent 1.0）。
-                    // 本渲染器目前只走 2D 场景 ⇒ 用 0.001..1.0（旧实现是 10..50）。
+                    // 本渲染器目前只走 2D 场景 ⇒ 用 0.001..1.0（旧版本是 10..50）。
                     let s = rand_exp(
                         &mut self.rng,
                         v2f(&ini.min, [0.001, 0.001])[0],
@@ -5046,7 +5009,7 @@ impl ParticleSystem {
                 "colorrandom" => {
                     // WE 的 colorrandom 是 0..255，得归一化。缺省区间按 WE
                     // 参考版本：min "0 0 0"、max "255 255 255"
-                    // （旧实现 min 也用白 ⇒ 漏写 min 时粒子恒为白色）。
+                    // （旧版本 min 也用白 ⇒ 漏写 min 时粒子恒为白色）。
                     let a = v3j(&ini.min, [0.0, 0.0, 0.0]);
                     let b = v3j(&ini.max, [255.0, 255.0, 255.0]);
                     color = [
@@ -5129,17 +5092,17 @@ impl ParticleSystem {
                     // `audioprocessingmode 3` / `bounds "0.8 1"` / `exponent 5`；没有频谱时
                     // `scale` 恒为 1.0（见 `AudioCfg`）。
                     // ══ 本次真根因：初速的**速度区间缺省** + `scale` 的语义 ══
-                    // 旧实现取 `random(声明的 speedmin, 声明的 speedmax) × scale`，
+                    // 旧版本取 `random(声明的 speedmin, 声明的 speedmax) × scale`，
                     // **键缺失 ⇒ 0** ⇒ `ember.json` / `ember_small.json` / `Stars_copy1.json`
                     // 这些只写 `offset`+`scale`、不写速度区间的预设拿到 `random(0,0)=0`
                     // ⇒ **初速恒 0**。后果（实测 `测试场景`）：粒子永远停在发射盒里
                     // （场景 y∈[-148.6,-99.7]，画布 y∈[0,1620]）⇒ 整层在画布外、0 像素。
-                    // 两份参照**逐值一致**：缺省 `speedmin=100 / speedmax=250`；`scale`
+                    // 缺省值一致：`speedmin=100 / speedmax=250`；`scale`
                     // **不是速度倍率**，而是"方向偏离 `forward` 的锥角系数"
                     // （最终角 = `angle*scale*0.5 + offset`，见 [`rot_about`]）：
-                    // 独立参考行为
-                    // 旧版实现 +
-                    // 第三方旁证：`独立实现` 渲同一条壁纸时粒子铺满整帧。
+                    // 独立行为
+                    // 实现 +
+                    // 第三方旁证：`实现` 渲同一条壁纸时粒子铺满整帧。
                     // `WE_PARTICLE_TVR=legacy` 回旧行为做 A/B。
                     if std::env::var("WE_PARTICLE_TVR").ok().as_deref() == Some("legacy") {
                         let sp = self.rng.range(num_of(&ini.speedmin, 0.0), num_of(&ini.speedmax, 0.0))
@@ -5157,7 +5120,7 @@ impl ParticleSystem {
                         let smax = opt_number(&ini.speedmax).unwrap_or(TVR_SPEEDMAX_DEFAULT);
                         let speed =
                             self.rng.range(smin, smax.max(smin)) * self.init_audio.scale(&self.audio);
-                        // 方向基：`forward`（缺省"向上"）与旋转轴 `normal`（`right` 优先；旧版实现两个键名都认）。
+                        // 方向基：`forward`（缺省"向上"）与旋转轴 `normal`（`right` 优先；实现两个键名都认）。
                         let f = unit3(v3(&ini.forward, [0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
                         let n_raw = if !ini.right.trim().is_empty() {
                             v3(&ini.right, [0.0, 0.0, 1.0])
@@ -5170,13 +5133,13 @@ impl ParticleSystem {
                             ini.phasemin.unwrap_or(0.0),
                             ini.phasemax.unwrap_or(0.1),
                         );
-                        // 采样点 = 累积场位置 + normal×phase（旧版实现）。
+                        // 采样点 = 累积场位置 + normal×phase（实现）。
                         let sp3 = [
                             self.tvr_pos[0] + n[0] * phase,
                             self.tvr_pos[1] + n[1] * phase,
                             self.tvr_pos[2] + n[2] * phase,
                         ];
-                        // 去掉法向分量再归一化（旧版实现）。
+                        // 去掉法向分量再归一化（实现）。
                         let mut c = curl_noise(sp3);
                         let dn = dot3(c, n);
                         for i in 0..3 {
@@ -5188,7 +5151,7 @@ impl ParticleSystem {
                         let angle = dot3(n, cross3(f, c)).atan2(cosine);
                         let s = (ini.scale * 0.5).max(0.0);
                         // 锥角口径（`WE_PARTICLE_TVR_CONE`）：
-                        // * `pi`（默认）：独立实现口径 —— 偏差超过 `(scale/2)·π` 才钳回，
+                        // * `pi`（默认）：实现口径 —— 偏差超过 `(scale/2)·π` 才钳回，
                         // 即 scale 0.2 ⇒ ±18°；参考引擎参考渲染的横向展布与此相符。
                         // * `linear`（A/B）：线性压到 ±scale/2 rad（⇒ ±5.7°）。
                         let dir = if tvr_cone_pi() {
@@ -5199,7 +5162,7 @@ impl ParticleSystem {
                             rot_about(f, n, angle * s + ini.offset)
                         };
                         let mut dir = dir;
-                        // 2D 粒子（`flags & 4 == 0`）把方向投到 XY 平面（独立参考行为）。
+                        // 2D 粒子（`flags & 4 == 0`）把方向投到 XY 平面（独立行为）。
                         if ((self.preset.flags as i32) & 4) == 0 {
                             dir[2] = 0.0;
                         }
@@ -5209,14 +5172,14 @@ impl ParticleSystem {
                             vel[1] + dir[1] * speed,
                             vel[2] + dir[2] * speed,
                         ];
-                        // 噪声场自身推进（旧版实现 `position += result * 0.005 * timescale`）。
+                        // 噪声场自身推进（实现 `position += result * 0.005 * timescale`）。
                         for i in 0..3 {
                             self.tvr_pos[i] += c[i] * 0.005 * ts;
                         }
                     }
                 }
                 // `rotationrandom`：每颗粒子一个随机朝向。WE 的默认是 min (0,0,0)、
-                // **max (0,0,2π)**（旧版实现）⇒ 不写字段时只有绕 z 的随机。
+                // **max (0,0,2π)**（实现）⇒ 不写字段时只有绕 z 的随机。
                 // 这就是"树叶/雾片/火星为什么在 WE 里是乱七八糟的角度、在我们这儿全正着"的原因。
                 "rotationrandom" if !legacy() => {
                     let a = v3j(&ini.min, [0.0, 0.0, 0.0]);
@@ -5227,7 +5190,7 @@ impl ParticleSystem {
                         self.rng.range(a[2], b[2]),
                     ];
                 }
-                // `angularvelocityrandom`：默认 min (0,0,-5) / max (0,0,5)（旧版实现）。
+                // `angularvelocityrandom`：默认 min (0,0,-5) / max (0,0,5)（实现）。
                 "angularvelocityrandom" if !legacy() => {
                     let a = v3j(&ini.min, [0.0, 0.0, -5.0]);
                     let b = v3j(&ini.max, [0.0, 0.0, 5.0]);
@@ -5238,7 +5201,7 @@ impl ParticleSystem {
                     ];
                 }
                 // `positionoffsetrandom`：给出生点加一个极小的随机抖动。
-                // 依据：独立实现 ——
+                // 依据：实现 ——
                 // `r = distance × 0.02 × cbrt(rand)`，方向取单位球面上的随机点；若场景声明了至少
                 // 两个控制点，把沿 CP0→CP1 的分量投影掉（只留垂直于连线的锯齿）。lightning 预设
                 // 用它给电弧加自然抖动（`distance 100` ⇒ 最大 ~2 单位）。
@@ -5281,7 +5244,7 @@ impl ParticleSystem {
             }
         }
         // 场景覆盖：life/size/speed 是倍率。`speed` 同时乘**角速度初值**
-        // （独立实现的 `createAngularVelocityRandomInitializer` 里
+        // （实现的 `createAngularVelocityRandomInitializer` 里
         // `* speedOverride->getFloat`）。
         life *= self.life_mul.max(0.0);
         size *= self.size_mul;
@@ -5392,8 +5355,8 @@ impl ParticleSystem {
             vel = [ang.cos() * spd, ang.sin() * spd, 0.0];
         }
         // `mapsequencearoundcontrolpoint`（初始化器）：把粒子沿控制点周围的环按序号摆位，
-        // 位置/速度都按旧版实现的公式（见 `MapSeqCfg`）。`seq_index` 是**跨粒子**计数器
-        // （旧版实现的 `SpawnSequence` / 独立实现的 `sequenceIndex` 都是"每 spawn 一次 +1"）。
+        // 位置/速度都按实现的公式（见 `MapSeqCfg`）。`seq_index` 是**跨粒子**计数器
+        // （实现的 `SpawnSequence` / 实现的 `sequenceIndex` 都是"每 spawn 一次 +1"）。
         if let Some(ms) = self.mapseq {
             let count = ms.count.max(1.0);
             let seq = self.seq_index;
@@ -5409,7 +5372,7 @@ impl ParticleSystem {
             } else {
                 [0.0, 0.0, 1.0]
             };
-            // 与轴正交的基底（旧版实现 `SequenceBasis`：轴偏 z 时取 y、否则取 x）
+            // 与轴正交的基底（实现 `SequenceBasis`：轴偏 z 时取 y、否则取 x）
             let mut basis = if axis[2].abs() > 0.5 {
                 [0.0, 1.0, 0.0]
             } else {
@@ -5441,7 +5404,7 @@ impl ParticleSystem {
                 center[1] + parallel[1] + radius * (ca * basis[1] + sa * tangent[1]),
                 center[2] + parallel[2] + radius * (ca * basis[2] + sa * tangent[2]),
             ];
-            // 速度：把随机的速度向量绕轴转 -angle（旧版实现的最后一步）
+            // 速度：把随机的速度向量绕轴转 -angle（实现的最后一步）
             if ms.speed_max != [0.0, 0.0, 0.0] || ms.speed_min != [0.0, 0.0, 0.0] {
                 let v0 = [
                     self.rng.range(ms.speed_min[0], ms.speed_max[0]),
@@ -5502,7 +5465,7 @@ impl ParticleSystem {
             if ms.size_reduction > 1e-6 {
                 size *= (1.0 - ms.size_reduction * t).max(0.0);
             }
-            // 与独立实现相同的三阶正弦叠加；幅度 = 弦长×15%，两端用 sin(πt) 收口。
+            // 与实现相同的三阶正弦叠加；幅度 = 弦长×15%，两端用 sin(πt) 收口。
             let mut perp = [-line[1], line[0], 0.0];
             if len3(perp) < 1e-6 {
                 perp = [0.0, 0.0, 1.0];
@@ -5577,7 +5540,7 @@ impl ParticleSystem {
             ),
             None => (0.0, 0.0),
         };
-        // `oscillatealpha`：每粒子频率/相位（旧版实现 `GenFrequency`：`phase = rand(phasemin, phasemax + 2π)`）
+        // `oscillatealpha`：每粒子频率/相位（实现 `GenFrequency`：`phase = rand(phasemin, phasemax + 2π)`）
         let (alpha_freq, alpha_phase) = match self.osc_alpha {
             Some([fmin, fmax, _, _, pmin, pmax]) => (
                 self.rng.range(fmin, fmax.max(fmin)),
@@ -5587,7 +5550,7 @@ impl ParticleSystem {
         };
         // 每颗粒子一个固定随机数：`animationmode:"randomframe"` 靠它把帧钉住
         let rand01 = self.rng.f();
-        // `oscillatesize`：每粒子频率/相位（旧版实现 `FrequencyValue::GenFrequency`：
+        // `oscillatesize`：每粒子频率/相位（实现 `FrequencyValue::GenFrequency`：
         // `frequency = rand(fmin, fmax)`、`phase = rand(phasemin, phasemax + 2π)`）。
         let (size_freq, size_phase) = match self.osc_size {
             Some([fmin, fmax, _, _, pmin, pmax]) => (
@@ -5772,7 +5735,7 @@ impl ParticleSystem {
     pub fn build(&self, out: &mut Vec<[f32; 17]>) {
         // `rope` / `ropetrail`：完全不同的几何（把粒子或位置历史连成带宽的四边形）。
         // 两者都走 WE 参考 `genericropeparticle` 的**无几何 shader**展开路径
-        // （旧版实现在 `geometry_shader_supported=false` 时同样走这条，CPU 展开 4 角）。
+        // （实现在 `geometry_shader_supported=false` 时同样走这条，CPU 展开 4 角）。
         if self.rope.is_some() {
             self.build_rope(out);
             return;
@@ -5782,10 +5745,10 @@ impl ParticleSystem {
             .and_then(|v| v.parse::<f32>().ok());
         // `alphafade` 的 `fadeintime`/`fadeouttime` 是**归一化寿命位置**（0..1 的
         // age01），不是秒 —— 三份参照一致：
-        // * 独立参考行为的 `createAlphaFadeOperator`：`life =
+        // * 独立行为的 `createAlphaFadeOperator`：`life =
         // p.getLifetimePos`（`age/lifetime`），再与 fadeInTime/fadeOutTime 比较；
-        // * 旧版实现的 `AlphaFadeOperator`：`LifetimePosition(...)`；
-        // * 独立实现 （alphafade 一节）：注释明写
+        // * 实现的 `AlphaFadeOperator`：`LifetimePosition(...)`；
+        // * 实现 （alphafade 一节）：注释明写
         // "FRACTION-OF-LIFETIME thresholds on normalised age"，缺省 0.5/0.5。
         // 旧代码把两者当**秒**用 ⇒ Gaze 的 emberglow（fadeintime 0.5、缺 fadeouttime）
         // 全寿命几乎不透明、多颗大光斑叠成一片死白；ember（fadeouttime 1）反被错误地
@@ -5799,7 +5762,7 @@ impl ParticleSystem {
         let mut frame_dbg_ages: Vec<(f32, f32)> = Vec::new();
         for p in &self.particles {
             let t = p.age / p.life;
-            // alpha 算子按声明顺序执行；每个算子都从出生 alpha 重算（WE / 独立实现：
+            // alpha 算子按声明顺序执行；每个算子都从出生 alpha 重算（WE / 实现：
             // `p.alpha = p.initial.alpha × multiplier`），不是逐个累乘 ⇒ 多个算子时
             // 最后一个生效。
             let mut a = p.alpha0;
@@ -5808,7 +5771,7 @@ impl ParticleSystem {
                     AlphaOp::Fade { fadein, fadeout } => {
                         if norm_fade {
                             let age01 = t.clamp(0.0, 1.0);
-                            // 实现是 **if / else if**（独立实现都是先判淡入、
+                            // 实现是 **if / else if**（实现都是先判淡入、
                             // 否则再判淡出）⇒ 两个窗口重叠时以淡入为准，不能两边乘。
                             if fadein > 0.0 && age01 <= fadein {
                                 (age01 / fadein).clamp(0.0, 1.0)
@@ -5863,7 +5826,7 @@ impl ParticleSystem {
                 continue;
             }
             // sizechange / colorchange：**与参照 `fadeValue` 完全一致** —— 端点钳制、无条件应用、
-            // 后一个算子覆盖前一个（参考行为：`p.size = p.initial.size × fadeValue(life,…)`）。
+            // 后一个算子覆盖前一个（行为：`p.size = p.initial.size × fadeValue(life,…)`）。
             // ⚠ 之前我写成"窗口外回落到初值" ⇒ 火把尺寸在 20% 寿命后弹回 1.0、颜色从红弹回白。
             let mut size = p.size;
             for (st, en, sv, ev) in &self.size_ops {
@@ -5878,7 +5841,7 @@ impl ParticleSystem {
             }
             // `oscillatesize`：乘在**上面算出的 size**（= sizechange 之后）上，
             // `multiplier = mix(scalemin, scalemax, (cos(freq×age + phase)+1)/2)` —— 与
-            // `oscillatealpha` 同一套公式（旧版实现 `OscillateScalarOperator` / 独立实现
+            // `oscillatealpha` 同一套公式（实现 `OscillateScalarOperator` / 实现
             // `createOscillateSizeOperator`：`p.size = base × multiplier`，base 是"每帧刷新的 size"）。
             if let Some([_, _, smin, smax, _, _]) = self.osc_size {
                 let cos01 = ((p.size_freq * p.age + p.size_phase).cos() + 1.0) * 0.5;
@@ -5927,7 +5890,7 @@ impl ParticleSystem {
             let mut vel = p.vel;
             // ★ 方向空间：整台粒子绕发射器原点做一次刚性旋转（+ scale 符号镜像）。
             // 模拟仍在对象局部空间（所有算子、控制点、碰撞都不动），只在出顶点前把
-            // **中心与速度**一起转到场景方向 ⇒ 发射点的局部偏移也一起转（旧版实现的
+            // **中心与速度**一起转到场景方向 ⇒ 发射点的局部偏移也一起转（实现的
             // `SceneNode(T·R·S)` 语义）。`None`（local/legacy）⇒ 一个字节都不碰。
             if let Some(m) = self.dir_m3 {
                 let o = self.origin;
@@ -5979,7 +5942,7 @@ impl ParticleSystem {
                 frame_dbg_ages.push((p.age, p.life));
             }
             // `spritetrail`：`right/up` 由「眼位 + 速度」算（WE 参考
-            // 参考行为的 `ComputeParticleTrailTangents` 逐行复刻），
+            // 行为的 `ComputeParticleTrailTangents` 逐行复刻），
             // 再把**对象缩放**作用到整个偏移上 —— 与下面 sprite 的 `quad_scale` 同一件事。
             if let Some([tlen, tmax, tmin]) = self.trail_cfg {
                 let eye = std::env::var("WE_TRAIL_EYE")
@@ -6144,7 +6107,7 @@ impl ParticleSystem {
 
     /// 绳索粒子的最终渲染属性 `(位置, 尺寸, 颜色+alpha)`。与 `build` 的 sprite 路径
     /// 同一套 alpha/size/color 算子；绳索路径**不跳过 alpha≈0 的粒子**（它们仍是
-    /// 绳子的中间节点，跳过会把带子断开 —— 旧版实现也保留全部存活粒子）。
+    /// 绳子的中间节点，跳过会把带子断开 —— 实现也保留全部存活粒子）。
     fn rope_appearance(
         &self,
         p: &Particle,
@@ -6312,7 +6275,7 @@ impl ParticleSystem {
         seg_max: f32,
         time_off: f32,
     ) {
-        // 非 thick：两端同色同宽（旧版实现 `GenRopeParticleData` 的 non-THICKFORMAT 分支）。
+        // 非 thick：两端同色同宽（实现 `GenRopeParticleData` 的 non-THICKFORMAT 分支）。
         let (size_end, color_end) = if is_trail {
             (size_end, color_end)
         } else {
@@ -6368,7 +6331,7 @@ impl ParticleSystem {
                 (1.0 - trail_pos / usable, -1.0 / usable)
             }
         };
-        // 四角顺序与旧版实现相同（三角 (0,1,3)(1,2,3)）。
+        // 四角顺序与实现相同（三角 (0,1,3)(1,2,3)）。
         const CORNERS: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
         const ORDER: [usize; 6] = [0, 1, 3, 1, 2, 3];
         for &ci in &ORDER {
@@ -6428,7 +6391,7 @@ impl ParticleSystem {
             .collect();
         match cfg.kind {
             RopeKind::Rope => {
-                // 按出生序分组：`seq / count`（旧版实现）。
+                // 按出生序分组：`seq / count`（实现）。
                 // 没有 `mapsequencebetweencontrolpoints` ⇒ 全部存活粒子一组。
                 let count = cfg.sequence_count.filter(|c| *c >= 2);
                 let mut begin = 0usize;
@@ -6450,7 +6413,7 @@ impl ParticleSystem {
                     }
                     let n = end - begin;
                     if n >= 2 {
-                        // `sequence_offset`：最新那颗在"发射周期"里的相位（旧版实现同段代码）。
+                        // `sequence_offset`：最新那颗在"发射周期"里的相位（实现同段代码）。
                         let newest_age = self.particles[end - 1].age;
                         let before_age = self.particles[end - 2].age;
                         let period = before_age - newest_age;
@@ -6580,7 +6543,7 @@ mod tests {
     }
 
     /// `instanceoverride.count` 是**粒子数量倍率**：既缩 maxcount，也乘发射率
-    /// （旧版实现 `LoadEmitter` 的 `newEm.rate *= modifiers.Count`、独立实现 `newEm.rate *= count`）。
+    /// （实现 `发射器加载` 的 `newEm.rate *= modifiers.Count`、实现 `newEm.rate *= count`）。
     /// 旧行为（只缩 maxcount）可用 `WE_PARTICLE_COUNT_RATE=0` 复现。
     #[test]
     fn instance_override_count_scales_emission_rate() {
@@ -6636,8 +6599,8 @@ mod tests {
     }
 
     /// `instanceoverride.colorn`/`color` 是**替换**，不是乘子：暖色 colorrandom 必须被
-    /// 场景覆盖色盖掉。依据旧版实现 `ApplyColorOverride`（`InitColor` 直接写值）与
-    /// 独立实现；Ice 的光束 colorrandom 是暖黄、场景 colorn 0.753 灰，
+    /// 场景覆盖色盖掉。依据实现 `颜色覆盖`（`颜色初始化` 直接写值）与
+    /// 实现；Ice 的光束 colorrandom 是暖黄、场景 colorn 0.753 灰，
     /// 桌面版里是中性白 —— 旧“乘子”口径会渲染成黄色（用户报的窗口黄光）。
     #[test]
     fn instance_override_color_replaces_colorrandom() {
@@ -6661,7 +6624,7 @@ mod tests {
         };
         let c = mk(r#"{"colorn":"0.753 0.753 0.753"}"#);
         assert!((c[0] - 0.753).abs() < 1e-3 && (c[1] - 0.753).abs() < 1e-3, "colorn 必须是替换值，实际 {c:?}");
-        // `color` 是 0..255 写法，且优先于 `colorn`（旧版实现 if/else）。
+        // `color` 是 0..255 写法，且优先于 `colorn`（实现 if/else）。
         let c255 = mk(r#"{"color":"64 128 255","colorn":"0.1 0.2 0.3"}"#);
         assert!((c255[0] - 64.0 / 255.0).abs() < 1e-3, "color 应 ÷255 且优先，实际 {c255:?}");
         assert!((c255[2] - 1.0).abs() < 1e-3, "color 蓝通道应为 1.0，实际 {c255:?}");
@@ -6886,9 +6849,9 @@ mod tests {
     }
 
     /// `instanceoverride` 里的**绑定对象**（`{"user":…,"value":…}`）不能把整条覆盖打掉。
-    /// 出处：旧版实现 `ParticleInstanceoverride` 对 alpha/count/lifetime/rate/speed/size/colorn
-    /// **逐个**支持 `{"user":…}` 绑定（参考行为）。
-    /// 实测背景：`测试场景` 的雨 `count` 写成 `{"user":"_6","value":0.95}`，旧实现因为这个
+    /// 出处：实现 `实例覆盖` 对 alpha/count/lifetime/rate/speed/size/colorn
+    /// **逐个**支持 `{"user":…}` 绑定（行为）。
+    /// 实测背景：`测试场景` 的雨 `count` 写成 `{"user":"_6","value":0.95}`，旧版本因为这个
     /// 字段类型不对 ⇒ **整条 override 丢光** ⇒ 作者给的 `size 0.68 / speed 0.78` 全部失效
     /// （屏幕上量到尺寸正好是"没乘 0.68"的 p50 600 / p90 760，速度正好是"没乘 0.78"的 ~4200 单位/秒）。
     #[test]
@@ -6938,9 +6901,9 @@ mod tests {
     }
 
     /// `instanceoverride.speed` 是**整台粒子的速度倍率**：初速（上一测试）、
-    /// **重力加速度**和**角速度初值**都要乘（独立参考行为
+    /// **重力加速度**和**角速度初值**都要乘（独立行为
     /// `p.velocity += gravity * dt * speed`；`createAngularVelocityRandomInitializer`
-    /// 同样乘 `speedOverride`）。旧实现只乘初速 ⇒ 有 speed override 的层
+    /// 同样乘 `speedOverride`）。旧版本只乘初速 ⇒ 有 speed override 的层
     /// （Ash=5、Torch=2.99）落灰/火星轨迹全错。
     #[test]
     fn instance_speed_scales_gravity_and_angular_velocity() {
@@ -6972,9 +6935,9 @@ mod tests {
         assert!((a2 - 2.0 * a1).abs() < 1e-4, "角速度应乘 speed 倍率：{a1} vs {a2}");
     }
 
-    /// `sphererandom` 的 2D 默认口径（独立参考行为）：
+    /// `sphererandom` 的 2D 默认口径（独立行为）：
     /// 均匀圆盘 × `directions` 逐轴掩膜。`"1 0.1 0"` ⇒ x 半径 64、y 半径 6.4 的椭圆。
-    /// 旧实现归一化后把 0.1 的 y 轴放大回 ~1 ⇒ 火星/叶片的出生带变成整圆。
+    /// 旧版本归一化后把 0.1 的 y 轴放大回 ~1 ⇒ 火星/叶片的出生带变成整圆。
     #[test]
     fn sphere_emitter_2d_honors_axis_directions() {
         let preset: ParticlePreset = serde_json::from_str(
@@ -7034,9 +6997,9 @@ mod tests {
 
     /// 精灵表选帧的两条语义（WE 参考顶点 shader `ComputeSpriteFrame` 用 `a_TexCoordVec4C1.w`）：
 ///
-    /// * `animationmode:"randomframe"` ⇒ 每颗粒子**钉在一帧**（旧版实现 `RANDOMONE` 分支写 `value.random`）；
+    /// * `animationmode:"randomframe"` ⇒ 每颗粒子**钉在一帧**（实现 `RANDOMONE` 分支写 `value.random`）；
 ///
-    /// * 其余 ⇒ `frac(寿命比例 × sequencemultiplier)`（旧版实现 `SEQUENCE` 分支 / 独立实现 `animSpeed`）。
+    /// * 其余 ⇒ `frac(寿命比例 × sequencemultiplier)`（实现 `SEQUENCE` 分支 / 实现 `animSpeed`）。
     #[test]
     fn sprite_frame_is_frozen_for_randomframe_and_scales_for_sequence() {
         let mk = |anim: &str, seq: &str| {
@@ -7268,7 +7231,7 @@ mod tests {
     }
 
     /// `turbulence`：Perlin curl noise 只沿 `mask` 推速度，且不能出 NaN/Inf。
-    /// 公式照旧版实现 `TurbulenceOperator`（`speed * speedOverride * normalize(curlNoise((pos+(phase+timescale*t))·scale·2)) · mask · dt`）。
+    /// 公式照实现 `湍流算子`（`speed * speedOverride * normalize(curlNoise((pos+(phase+timescale*t))·scale·2)) · mask · dt`）。
     #[test]
     fn turbulence_pushes_velocity_only_along_the_mask() {
         let preset: ParticlePreset = serde_json::from_str(
@@ -7376,7 +7339,7 @@ mod tests {
         assert!(checked > 5, "应当检查到足够多帧");
     }
 
-    /// `spritetrail` 的默认值照独立实现 `ObjectParser::parseParticleRenderer`
+    /// `spritetrail` 的默认值照实现 `字段解析::parseParticleRenderer`
     /// （length 0.05 / maxlength 10 / minlength 0）；`sprite` 不是拖尾 ⇒ None。
     #[test]
     fn spritetrail_defaults_match_the_reference() {
@@ -7404,9 +7367,9 @@ mod tests {
 
     /// 预设级 `starttime` = **首帧前预模拟**（WE 语义）：壁纸刚出现时粒子已经
     /// 是稳态分布，不是“等 starttime 秒后才开始发射”。
-    /// 依据：旧版实现 `ParticleSubSystem::预热`（先跑 `start_time/kFrameTime` 帧）、
-    /// 独立实现 `ParticleSystem::预模拟`（首帧前把整棵子系统
-    /// 推进 `MaxStartTime` 秒）。`Light shafts 0`（starttime 10）旧实现要等 10 秒
+    /// 依据：实现 `ParticleSubSystem::预热`（先跑 `start_time/kFrameTime` 帧）、
+    /// 实现 `ParticleSystem::预模拟`（首帧前把整棵子系统
+    /// 推进 `MaxStartTime` 秒）。`Light shafts 0`（starttime 10）旧版本要等 10 秒
     /// 才亮，与桌面版首帧就有白色光柱不符。
     #[test]
     fn starttime_pre_simulates_before_the_first_frame() {
@@ -7435,7 +7398,7 @@ mod tests {
     // ══════════════════════════════════════════════════════════════════════════════
 
     /// `oscillatesize`：`multiplier = mix(scalemin, scalemax, (cos(freq×age+phase)+1)/2)`
-    /// （旧版实现 `OscillateScalarOperator` Target::Size / 独立实现 `createOscillateSizeOperator`）。
+    /// （实现 `OscillateScalarOperator` Target::Size / 实现 `createOscillateSizeOperator`）。
     /// `scalemin == scalemax == 0.5` ⇒ 顶点 size 必须正好是出生 size 的一半（出生 size = 100÷2 = 50）。
     #[test]
     fn oscillatesize_multiplies_size_and_stays_in_scale_range() {
@@ -7478,7 +7441,7 @@ mod tests {
         assert!((first - 5.0).abs() < 1e-6);
     }
 
-    /// `vortex`：绕轴 `axis` 的**切向**力（独立实现 `粒子实现Viewer` 的 `tangent = cross(axis, radial)`）。
+    /// `vortex`：绕轴 `axis` 的**切向**力（实现 `粒子实现Viewer` 的 `tangent = cross(axis, radial)`）。
     /// 轴为 +z、粒子在 xy 平面半径 100 ⇒ 角动量 `cross(radial, vel)·z` 必须全为正且速度真的涨起来。
     #[test]
     fn vortex_pushes_tangentially_around_the_axis() {
@@ -7504,7 +7467,7 @@ mod tests {
         assert!(ps.particles.iter().any(|p| (p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]).sqrt() > 20.0), "切向速度应当真的涨起来");
     }
 
-    /// `controlpointattract`（旧版实现公式）：`scale > 0` 吸引、`scale < 0` 排斥；超出 `threshold` 不动。
+    /// `controlpointattract`（实现公式）：`scale > 0` 吸引、`scale < 0` 排斥；超出 `threshold` 不动。
     #[test]
     fn controlpointattract_pulls_inside_threshold_and_pushes_when_negative() {
         let mk = |scale: &str, threshold: &str| {
@@ -7758,8 +7721,8 @@ mod tests {
         assert!(back.particles.iter().any(|p| p.pos[1] < -50.0), "背面必须穿过（单面）");
     }
 
-    /// `mapsequencearoundcontrolpoint`（旧版实现 `MapSequenceAroundControlPointProgram`）：
-    /// 4 颗粒子按序号均匀分布在控制点周围**同一半径**的环上；半径保持不变（旧版实现保留 Δ 的径向分量）。
+    /// `mapsequencearoundcontrolpoint`（实现 `控制点序列映射`）：
+    /// 4 颗粒子按序号均匀分布在控制点周围**同一半径**的环上；半径保持不变（实现保留 Δ 的径向分量）。
     #[test]
     fn mapsequence_spreads_particles_evenly_around_the_control_point() {
         let preset: ParticlePreset = serde_json::from_str(
@@ -7790,7 +7753,7 @@ mod tests {
         assert!(min_d > 50.0, "4 个槽位应当分散在环上（最小间距 > 50），实际 {min_d}");
     }
 
-    /// 音频响应：**没有频谱时恒等**（旧版实现 `音频响应缩放` 在 `audio.is_empty` 时返回 1.0）。
+    /// 音频响应：**没有频谱时恒等**（实现 `音频响应缩放` 在 `audio.is_empty` 时返回 1.0）。
     /// `WE_AUDIO_BANDS` / `WE_PARTICLE_AUDIO` 只是离线探针；默认全 0 ⇒ 本机所有场景逐字节不变。
     #[test]
     fn audio_response_is_identity_without_a_spectrum() {
@@ -7842,7 +7805,7 @@ mod tests {
 
     /// 发射率音频响应：**真频谱喂进来时发射个数必须真的上去**，并且
     /// `audioamount`/`audioexponent` **没写在 JSON 里时按 WE 的默认 1.0** 处理
-    /// （旧版实现）。这条是"音频响应真正生效"的回归测试：
+    /// （实现）。这条是"音频响应真正生效"的回归测试：
     /// 修复前 `audioamount` 走 serde 的 0.0 ⇒ `1 + level×0 = 1` ⇒ 一个粒子都不多
     /// （实测就是 `测试场景` 的 emitter 曾经完全不动的根因）。
     #[test]
@@ -7924,7 +7887,7 @@ mod tests {
 
     /// `boxrandom` 的盒子是**逐轴**的：`directions "1 0.1 0"` + `distancemax "512 256 0"`
     /// ⇒ 场景区间 `x ∈ origin ± 512`、`y ∈ origin ± 25.6`。
-    /// 旧实现（"归一化随机向量 × 一个标量距离"）在某一轴幅度小时会把**小轴放大**，
+    /// 旧版本（"归一化随机向量 × 一个标量距离"）在某一轴幅度小时会把**小轴放大**，
     /// y 展开能到 ±490 —— 这就是 `测试场景` 的 Ember「整层在画布外」的第二个真因。
     #[test]
     fn box_random_stays_within_each_axis_range() {
@@ -8011,7 +7974,7 @@ mod tests {
     }
 
     /// 发射器自带初速：`velocity = normalize(局部偏移) × random(speedmin, speedmax)`
-    /// （旧版实现与独立参考行为）。
+    /// （实现与独立行为）。
     /// 参考 `spritetrail` 预览场景只有这一个速度来源 —— 少了它，粒子一动不动、
     /// 拖尾的 `up` 退化 ⇒ 一个像素都不画。
     #[test]
@@ -8155,7 +8118,7 @@ mod tests {
     // ══════════════════════════════════════════════════════════════════════════
     // 本次（遗留三件）新增单测 —— 判据统一为「对象实际位置/形状 == 配置推出的位置/形状」
     // ══════════════════════════════════════════════════════════════════════════
-    // ── 遗留 3-a：发射器缺省 `rate` = 10（WE；独立参考行为）────────
+    // ── 遗留 3-a：发射器缺省 `rate` = 10（WE；独立行为）────────
     #[test]
     fn emitter_rate_absent_defaults_to_we_ten_but_explicit_zero_stays_zero() {
         let p: ParticlePreset = serde_json::from_str(
@@ -8194,7 +8157,7 @@ mod tests {
         );
     }
 
-    // ── 遗留 3-b：发射器缺省 `distancemax` = 256（旧版实现）────────
+    // ── 遗留 3-b：发射器缺省 `distancemax` = 256（实现）────────
     #[test]
     fn emitter_distancemax_defaults_to_we_256() {
         let absent: Emitter = serde_json::from_str(r#"{"name":"boxrandom"}"#).unwrap();
@@ -8218,7 +8181,7 @@ mod tests {
         assert_eq!(emitter_distancemax(&absent), [256.0, 256.0, 256.0]);
     }
 
-    /// 缺省 `distancemax` 的**形状**：盒的 x 展开 ≈ 配置推出的 ±256（旧实现退化成一点）。
+    /// 缺省 `distancemax` 的**形状**：盒的 x 展开 ≈ 配置推出的 ±256（旧版本退化成一点）。
     #[test]
     fn box_emitter_without_distancemax_spans_the_we_default_box_not_a_point() {
         let mk = |extra: &str| {
@@ -8265,7 +8228,7 @@ mod tests {
         assert!(ov.has_cp_override());
     }
 
-    /// 语义（旧版实现的 `UpdateControlpoints`，唯一实现它的参照）：
+    /// 语义（实现的 `UpdateControlpoints`，唯一实现它的参照）：
     /// · 非 `worldspace`（预设 flags 位 1 = 0）：`offset = base_offset + 覆盖值`（局部，乘 scale 加 origin）
     /// · `worldspace`（flags 位 1 = 2）：覆盖值 = **绝对世界/场景坐标**（与对象位置无关）
     #[test]
@@ -8465,7 +8428,7 @@ mod tests {
         ps.particles[0].vel
     }
 
-    /// 缺省 `speedmin/speedmax` = **100 / 250**（两份参照逐值一致）。旧实现缺省 0 ⇒ 初速恒 0。
+    /// 缺省 `speedmin/speedmax` = **100 / 250**（默认值一致）。缺省 0 ⇒ 初速恒 0。
     #[test]
     fn turbulentvelocityrandom_defaults_to_100_250_speed() {
         let _g = tvr_lock();
@@ -8495,9 +8458,9 @@ mod tests {
         }
     }
 
-    /// ★ `alphafade` 的 `fadeouttime` 是**归一化寿命位置**（三份参照一致：旧版实现
-    /// `AlphaFadeOperator`、独立实现 `createAlphaFadeOperator`、
-    /// 独立实现 `alphafade` 一节），缺省 0.5 = 从半程开始淡出。
+    /// ★ `alphafade` 的 `fadeouttime` 是**归一化寿命位置**（三份参照一致：实现
+    /// `AlphaFadeOperator`、实现 `createAlphaFadeOperator`、
+    /// 实现 `alphafade` 一节），缺省 0.5 = 从半程开始淡出。
     /// 判据：寿命 3 s、age=2.75 ⇒ age01 = 11/12；缺省 fadeout 0.5 ⇒
     /// `(1−11/12)/(1−0.5) = 1/6`；显式 `fadeouttime:1` ⇒ **不淡出**（Gaze 的 ember
     /// 就是 1）；显式 `fadeouttime:0` ⇒ 从出生淡到死亡 ⇒ `1/12`。
@@ -8541,7 +8504,7 @@ mod tests {
 
     /// `alphachange`：参考桌面版与 sizechange 共用同一套缺省
     /// （startvalue=1 / endvalue=0 / starttime=0 / endtime=1），并在寿命比例上线性插值后
-    /// **替换**出生 alpha（独立实现 `createAlphaChangeOperator` 同：`p.initial.alpha × multiplier`）。
+    /// **替换**出生 alpha（实现 `createAlphaChangeOperator` 同：`p.initial.alpha × multiplier`）。
     #[test]
     fn alphachange_uses_start_end_values_and_defaults() {
         let preset = |extra: &str| -> ParticlePreset {
@@ -9029,7 +8992,7 @@ mod tests {
     }
 
     /// `exponent` 必须真正参与单值随机：`t = rand^exponent` 再 lerp。
-    /// 旧实现把该字段解析了却从不使用 ⇒ Gaze emberglow 的 exponent 2 失效。
+    /// 旧版本把该字段解析了却从不使用 ⇒ Gaze emberglow 的 exponent 2 失效。
     #[test]
     fn single_random_applies_exponent_before_lerp() {
         let mut a = Rng(12345);
@@ -9057,7 +9020,7 @@ mod tests {
         );
     }
 
-    /// `offset` 是绕 `right` 轴的偏转角（旧版实现 `AngleAxis(angle*scale*0.5 + offset, normal)`）。
+    /// `offset` 是绕 `right` 轴的偏转角（实现 `AngleAxis(angle*scale*0.5 + offset, normal)`）。
     #[test]
     fn turbulentvelocityrandom_offset_rotates_about_the_right_axis() {
         let _g = tvr_lock();
@@ -9328,7 +9291,7 @@ mod tests {
     }
 
     /// 渲染器解析：`rope` subdivision 缺省 3；`ropetrail` subdivision 强制 1、
-    /// segments 缺省 4、采样间隔 = length/segments（旧版实现）。
+    /// segments 缺省 4、采样间隔 = length/segments（实现）。
     #[test]
     fn rope_renderer_defaults_match_reference() {
         let p = rope_preset(r#"{"name":"rope"}"#);
@@ -9354,7 +9317,7 @@ mod tests {
     }
 
     /// `rope`：同一条序列的粒子按出生序连成 `n-1` 个绳段（每段 6 顶点）；
-    /// 有 `sequence_count` 时按 `seq / count` 分组，组间不连（旧版实现同款）。
+    /// 有 `sequence_count` 时按 `seq / count` 分组，组间不连（实现同款）。
     #[test]
     fn rope_builds_one_quad_per_segment_and_honors_sequence_groups() {
         let mut ps = ParticleSystem::new(
@@ -9387,7 +9350,7 @@ mod tests {
         assert!(out.is_empty(), "不足两颗粒子不产生绳段");
     }
 
-    /// `TrailHist` 的环形索引：0 = 最老、len-1 = 最新（旧版实现 `TrailHistoryAttribute::At`）。
+    /// `TrailHist` 的环形索引：0 = 最老、len-1 = 最新（实现 `TrailHistoryAttribute::At`）。
     #[test]
     fn trail_history_ring_orders_samples_old_to_new() {
         let mut h = TrailHist::new(3, [0.0, 0.0, 0.0]);
@@ -9401,7 +9364,7 @@ mod tests {
         assert_eq!(h.at(0), [2.0, 0.0, 0.0], "环形覆盖最老样本");
     }
 
-    /// `ropetrail`：每颗粒子的历史产生 `segments` 个绳段（旧版实现 `GenRopeTrailSegments`）。
+    /// `ropetrail`：每颗粒子的历史产生 `segments` 个绳段（实现 `GenRopeTrailSegments`）。
     #[test]
     fn ropetrail_builds_segments_from_history() {
         let mut ps = ParticleSystem::new(
@@ -9457,7 +9420,7 @@ mod tests {
     }
 
     /// `mapsequencebetweencontrolpoints` 的 count 缺省 = 发射器 `maxtoemitperperiod`
-    /// （旧版实现；参考 thunderbolt 就靠它成串）。
+    /// （实现；参考 thunderbolt 就靠它成串）。
     #[test]
     fn mapsequencebetween_uses_emitter_period_as_implicit_count() {        let preset: ParticlePreset = serde_json::from_str(
             r#"{
