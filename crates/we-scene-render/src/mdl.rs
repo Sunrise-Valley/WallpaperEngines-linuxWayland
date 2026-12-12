@@ -113,12 +113,12 @@ pub fn parse(data: &[u8]) -> Result<PuppetMesh, String> {
 
 /// 同 [`parse`]，但按 `animationlayers` 摆姿态（的"让 puppet 动起来"）：
 ///
-/// * `layers` 里 `additive == false` 的层**替换**参考姿态（OWE `PuppetLayer::genFrame`
+/// * `layers` 里 `additive == false` 的层**替换**参考姿态（早期实现 `PuppetLayer::genFrame`
 /// 的 `trans = trans*(1-blend) + frame*blend` 分支）；
 ///
 /// * `additive == true` 的层在参考姿态上**叠加**相对该动画第 0 帧的增量
 /// （`trans += blend*Δ`、`quat *= nlerp(ident, Δquat, blend)`、`scale += blend*Δ`）——
-/// 见下面 [`PuppetPose::final_mats`] 的注释（OWE 的 additive 语义与我们的取舍）。
+/// 见下面 [`PuppetPose::final_mats`] 的注释（早期实现的 additive 语义与我们的取舍）。
 ///
 /// * `t` = 动画时间（秒，与 `g_Time` 同一只钟）。**`t = 0` 时输出与改前逐位一致**：
 /// 非加法层精确落在第 0 帧（走欧拉角直出，不经过四元数），加法层的增量按定义为零。
@@ -127,7 +127,7 @@ pub fn parse(data: &[u8]) -> Result<PuppetMesh, String> {
 pub fn parse_with_layers(data: &[u8], layers: &[PoseLayer], t: f32) -> Result<PuppetMesh, String> {
     let mut mesh = parse_mesh(data)?;
     // 装配：MDLV 的 `bind` 姿态存的是**散件**（贴图布局），真正的"装配姿态"在
-    // MDLSv2 的 `animation_reference` 骨矩阵里（OWE Puppet.cpp 原话：the mesh bind pose may still
+    // MDLSv2 的 `animation_reference` 骨矩阵里（早期实现原话：the mesh bind pose may still
     // describe the unpacked pieces, not the assembled puppet）。不套这层蒙皮，网格就停在
     // 散件布局 ⇒ 头只有一块皮肤、眉眼散落在别处。默认装配；`WE_MESH_NO_ASSEMBLE=1` 可关。
     if std::env::var("WE_MESH_NO_ASSEMBLE").is_err() {
@@ -276,7 +276,7 @@ fn parse_mesh(data: &[u8]) -> Result<PuppetMesh, String> {
             (u, v)
         };
         mesh.uvs.push([u, v]);
-        // 顶点的 4 骨蒙皮属性（MDLV0017 实测布局，与 OWE `MdlParser::ParseMesh` 一致）：
+        // 顶点的 4 骨蒙皮属性（MDLV0017 实测布局，与 早期实现 `MdlParser::ParseMesh` 一致）：
         // @40 = 4×u32 骨骼索引；@56 = 4×f32 权重（和恒 ≈1）。以前只读了 @40 的第一个、
         // 且**完全没用** ⇒ 网格停在"散件"姿态 ⇒ 头只剩一块皮肤。
         let bi = [
@@ -413,7 +413,7 @@ impl Rig {
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 动画（MDLA）：按时间采样 + 装配姿态（"让网格人物动起来"）
-// 帧布局**照参照实现核过**（`open-wallpaper-engine/.../Puppet/MdlParser.cpp`
+// 帧布局**照参照实现核过**（
 // `ParseAnimation`）：每骨轨道 = `i32 unk` + `u32 字节数` + N 帧 × 36 字节
 // （`3×f32 位置 + 3×f32 欧拉角 + 3×f32 缩放`）。本机模型全部 **MDLA0004**：
 // 骨轨道之后还有 `trans_flag`、`bone curves`、`has_v4_events`、事件表、记录对齐 ——
@@ -422,7 +422,7 @@ impl Rig {
 // `tou` 的是 239（length=180）+ 204（length=360）。
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// 一帧的局部 TRS（欧拉角顺序同 OWE `ToQuaternion`：`Rz·Ry·Rx`）。
+/// 一帧的局部 TRS（欧拉角顺序同 早期实现 `ToQuaternion`：`Rz·Ry·Rx`）。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Trs {
     pub pos: [f32; 3],
@@ -474,7 +474,7 @@ pub struct Animation {
     pub tracks: Vec<AnimTrack>,
 }
 
-/// MDLA 动画的播放模式（OWE `Puppet::PlayMode`）。
+/// MDLA 动画的播放模式（早期实现 `Puppet::PlayMode`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlayMode {
     #[default]
@@ -486,7 +486,7 @@ pub enum PlayMode {
 }
 
 impl PlayMode {
-    /// 大小写不敏感；空/未知/非法 ⇒ `Loop`（OWE `ToPlayMode` 的默认分支）。
+    /// 大小写不敏感；空/未知/非法 ⇒ `Loop`（早期实现 `ToPlayMode` 的默认分支）。
     pub fn from_str(s: &str) -> PlayMode {
         let t = s.trim();
         if t.eq_ignore_ascii_case("mirror") {
@@ -508,7 +508,7 @@ impl PlayMode {
 
 impl Animation {
     /// **播放模式**：MDLA 动画头里的一个字符串（`"loop"` / `"mirror"` / `"single"`；
-    /// 空或未知 ⇒ `loop`）。依据 = OWE `MdlParser.cpp::ToPlayMode`
+    /// 空或未知 ⇒ `loop`）。依据 = 早期实现
     /// （`loop`/空 → Loop、`mirror` → Mirror、`single` → Single，其它报错后回落 Loop）。
 ///
     /// ⚠ 这条**不是** `scene.json` 的 `animationlayers[].*`（那里只有
@@ -538,7 +538,7 @@ impl Animation {
 
     /// 按**播放位置** `position`（秒，= `动画时间 × rate`）采样该骨。
 ///
-    /// 帧号映射**照参照实现**（OWE `Puppet.cpp::Animation::getInterpolationInfo`：
+    /// 帧号映射**照参照实现**（早期实现：
     /// `Loop` / `Single` / `Mirror` 三条分支）：
 ///
     /// * `Loop`（默认，空/未知模式也走它）：`cur = position % 时长`，
@@ -549,7 +549,7 @@ impl Animation {
 ///
     /// * `Single`：`cur` 夹到 `[0, 时长]`，播完**停在末帧**、不绕回。
 ///
-    /// 位置/缩放线性插值、旋转**最短路径 nlerp**（OWE `NlerpShortest`）。
+    /// 位置/缩放线性插值、旋转**最短路径 nlerp**（早期实现 `NlerpShortest`）。
     /// 正好落在某一帧上时**不做任何算术**（直接返回该帧的原始 f32）⇒ 逐位可复现。
     pub fn sample(&self, bone: usize, position: f32) -> Option<Sampled> {
         self.sample_mode(bone, position, None)
@@ -580,7 +580,7 @@ impl Animation {
             _ => dur,
         };
         // `position ≤ 0` 时恒为 0（`t = 0` 逐位不变是构造性保证）。
-        // ⚠ `single` **不取模**（OWE 的 `genSingleInterpolationInfo` 直接把 `cur` 夹到 [0, 时长]），
+        // ⚠ `single` **不取模**（早期实现的 `genSingleInterpolationInfo` 直接把 `cur` 夹到 [0, 时长]），
         // loop / mirror 才取模。
         let cur = match mode {
             PlayMode::Single => position.max(0.0),
@@ -597,7 +597,7 @@ impl Animation {
         let mut frac = rate - fi;
         let (a, b) = match mode {
             PlayMode::Mirror => {
-                // 三角波下标映射（OWE）：2·len 个区间，f ≤ len 走正向、否则镜像回来
+                // 三角波下标映射（早期实现）：2·len 个区间，f ≤ len 走正向、否则镜像回来
                 let half = len.max(1);
                 let ia = (fi as i64).rem_euclid(2 * half as i64) as usize;
                 let map = |f: usize| if f <= half { f } else { 2 * half - f };
@@ -656,7 +656,7 @@ impl Animation {
     }
 }
 
-// ── 四元数（`[x, y, z, w]`，与 OWE 的 Eigen 一致：`q = qz·qy·qx`）────────────
+// ── 四元数（`[x, y, z, w]`，与 早期实现的 Eigen 一致：`q = qz·qy·qx`）────────────
 
 fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
@@ -693,7 +693,7 @@ pub fn quat_angle_deg(q: [f32; 4]) -> f32 {
     2.0 * w.acos().to_degrees()
 }
 
-/// 最短路径 nlerp（同 OWE `NlerpShortest`）。
+/// 最短路径 nlerp（同 早期实现 `NlerpShortest`）。
 pub fn quat_nlerp_shortest(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
     let st = if dot < 0.0 { -t } else { t };
@@ -1099,15 +1099,15 @@ pub struct PoseLayer {
     pub blend: f32,
     /// **播放速率**（`animationlayers[].rate`，WE 的默认 1.0）：
     /// 播放位置 `position = t · rate`（秒），所以**周期 = 片长 / rate**。
-    /// 依据（OWE `Puppet.cpp::prepared`）：`SceneAnimationPlayback(clip, rate<=0)` + `SetRate(rate)`，
+    /// 依据（早期实现）：`SceneAnimationPlayback(clip, rate<=0)` + `SetRate(rate)`，
     /// `updateInterpolation` 拿的是 `playback->PositionSeconds`。以前我们**完全没读这个字段**
     /// （`rate` 只是 scene.json 里一个被忽略的键）⇒ 所有层都按 1.0 播。
     pub rate: f32,
     /// **起始帧**（`animationlayers[].visible` 脚本里的 `setFrame(...)`）。
-    /// WE/OWE 语义（一手依据）：`PuppetAnimationLayer.visible` 是**字段脚本**，`init` 里
+    /// WE 语义（一手依据）：`PuppetAnimationLayer.visible` 是**字段脚本**，`init` 里
     /// `ani.setFrame(ani.frameCount * scriptProperties.percentage)`（本场景 842 = 0.80、
     /// 869 = 0.70）⇒ 该层**从片长的 80% / 70% 处开始播**，不是从第 0 帧。
-    /// OWE `SceneAnimationPlayback::SetFrame(f)`：`position_seconds = clamp(f, 0, End) / fps`
+    /// 早期实现 `SceneAnimationPlayback::SetFrame(f)`：`position_seconds = clamp(f, 0, End) / fps`
     /// （`End` = MDLA 的 `length`，与 `frameCount` 同值）；之后 `play` 从那里继续。
     /// 这里存的是**帧表达式** `(coef, constant)`（单位：帧）：
     /// `start_frame = coef · End + constant` ⇒ `start_pos = clamp(start_frame,0,End)/fps`。
@@ -1373,7 +1373,7 @@ impl PuppetPose {
             }
             match anims.iter().find(|a| a.id == l.id) {
                 Some(a) => {
-                    // 起始帧 → 起始播放位置（OWE `SceneAnimationPlayback::SetFrame`）：
+                    // 起始帧 → 起始播放位置（早期实现 `SceneAnimationPlayback::SetFrame`）：
                     // `frame = clamp(coef·End + const, 0, End)`，`pos = frame / fps`。
                     let end = a.length.max(0) as f32;
                     let fps = if a.fps > 0.0 { a.fps } else { 30.0 };
@@ -1382,7 +1382,7 @@ impl PuppetPose {
                         anim: a.clone(),
                         additive: l.additive,
                         blend: l.blend,
-                        // `rate <= 0` 时 OWE 会走"暂停"语义（`SceneAnimationPlayback(clip, true)`）；
+                        // `rate <= 0` 时 早期实现会走"暂停"语义（`SceneAnimationPlayback(clip, true)`）；
                         // 这里退化成 1.0，避免把作者写坏的 0/负数变成"冻在 position=0"。
                         rate: if l.rate > 0.0 { l.rate } else { 1.0 },
                         start_pos: if f0 > 0.0 { f0 / fps } else { 0.0 },
@@ -1397,7 +1397,7 @@ impl PuppetPose {
         }
         // `WE_ANIM_MODE=legacy` = **不读 mode、也不读 rate**（= 之前的行为），A/B 用。
         // 默认 = 按 MDLA 里的 mode 播 + 按 `animationlayers[].rate` 推进
-        // （依据：OWE `Puppet::Animation::getInterpolationInfo` / `PuppetLayer::prepared`）。
+        // （依据：早期实现 `Puppet::Animation::getInterpolationInfo` / `PuppetLayer::prepared`）。
         let legacy_loop = std::env::var("WE_ANIM_MODE").ok().as_deref() == Some("legacy");
         if legacy_loop {
             for l in ls.iter_mut() {
@@ -1434,7 +1434,7 @@ impl PuppetPose {
 
     /// 逐骨的局部姿态（`t` 秒，与 `g_Time` 同一只钟）。
 ///
-    /// 语义（照 OWE `PuppetLayer::genFrame`）：
+    /// 语义（照 早期实现 `PuppetLayer::genFrame`）：
 ///
     /// * **播放位置** `position = t · rate`（`rate` = 该层的 `animationlayers[].rate`）；
     /// 再按该动画自己的 `mode`（MDLA 头）取样 —— `loop` 取模、`mirror` 三角波往返、
@@ -1444,12 +1444,12 @@ impl PuppetPose {
     /// 旋转按最短路径 nlerp；`blend == 1` 且正好落在帧上时**走欧拉直出**（与改前的静态装配逐位一致）。
 ///
     /// * `additive == true`：**增量** —— `Δ = frame(t) − <参考姿态>`，按 `blend` 叠加到参考姿态。
-    /// 参考姿态照 OWE `PuppetLayer::genFrame` 的 **`use_reference_pose`** 分支取
+    /// 参考姿态照 早期实现 `PuppetLayer::genFrame` 的 **`use_reference_pose`** 分支取
     /// **骨自己的 rest**（`animation_reference`，无该块时即 `local_bind`）⇒
     /// `pose(t) = rest + blend·(frame(t) − rest)`（= 把这条动画"绝对"叠在 rest 上）。
-    /// ⚠ 改口径（修"人物/月亮在 t ≳ 0.5s 整块消失"）：我们原来用的是 OWE 里
+    /// ⚠ 改口径（修"人物/月亮在 t ≳ 0.5s 整块消失"）：我们原来用的是 早期实现里
     /// 另一条 `additive_uses_first_frame`（= `has_world_binds == 0`）的基准 —— **动画自己的
-    /// 第 0 帧**。OWE 源码自己在那一行注明它只是 "legacy first-frame compatibility path …
+    /// 第 0 帧**。早期实现源码自己在那一行注明它只是 "legacy first-frame compatibility path …
     /// **is not the Android reference rule**"（一条没定论的兼容分支），不是真规则。
     /// 那条基准假设"动画从 rest 起步"，遇到"第 0 帧 ≠ rest"的动画就崩：
     /// 本场景 `девка розбив`(id 27) 的 `Анимация 9`(MDLA id 1300, mode=single) 第 0 帧把
@@ -1645,19 +1645,19 @@ impl PuppetPose {
     }
 
     /// 该骨的**姿态矩阵**（puppet 空间）= [`Self::final_mats`] 的第 `i` 个 ——
-    /// 也就是 OWE `PuppetLayer::genFrame(time)` 返回的那张表（它在返回前已经乘过
+    /// 也就是 早期实现 `PuppetLayer::genFrame(time)` 返回的那张表（它在返回前已经乘过
     /// `inv_bind`，所以 rest 时是**单位阵**）。
     pub fn pose_matrix(&self, i: usize, t: f32) -> Option<[f32; 16]> {
         self.final_mats(t).get(i).copied()
     }
 
     /// 挂接在 `t` 时刻的世界变换：`genFrame(t)[a.bone_index] · bind_xform`
-    /// （OWE `Puppet.cpp:496-506` `PuppetLayer::attachmentTransform`）。
+    /// （早期实现  `PuppetLayer::attachmentTransform`）。
     /// ⚠ `genFrame` 返回的是**已经乘过 `inv_bind` 的表**（见 [`Self::pose_matrix`]）——
     /// 不要再乘一次 `Wb`（初版就踩了这个坑：rest 时给出 `Wb·bind_xform` 而不是 `bind_xform`，
     /// 实测 `цепь право` 的平移从 (462.98, 88.97) 被推成 (872.04, 225.81)）。
     /// 子对象的最终 local frame = 这个矩阵 · 它自己的原始 local frame
-    /// （OWE `SceneFinalize.cpp:358-390`）。
+    /// （早期实现）。
     pub fn attachment_transform(&self, a: &Attachment, t: f32) -> Option<[f32; 16]> {
         let b = a.bone_index as usize;
         let pm = self.pose_matrix(b, t)?;
@@ -1665,7 +1665,7 @@ impl PuppetPose {
         Some(mat4_mul_col(&pm, &bx))
     }
 
-    /// 按名字找挂接（OWE `Puppet::attachmentIndex`，线性查表、不做大小写折叠）。
+    /// 按名字找挂接（早期实现 `Puppet::attachmentIndex`，线性查表、不做大小写折叠）。
     pub fn attachment_index<'a>(atts: &'a [Attachment], name: &str) -> Option<&'a Attachment> {
         atts.iter().find(|a| a.name == name)
     }
@@ -1783,7 +1783,7 @@ fn cstr_at(data: &[u8], off: usize) -> Option<(String, usize)> {
 }
 
 /// 由 WE 动画帧的 `(位置, 欧拉角, 缩放)` 组成**列主序**局部 4×4。
-/// 旋转顺序与 OWE `Puppet::ToQuaternion` 一致：`Rz·Ry·Rx`（列向量约定，先 x 后 y 后 z）。
+/// 旋转顺序与 早期实现 `Puppet::ToQuaternion` 一致：`Rz·Ry·Rx`（列向量约定，先 x 后 y 后 z）。
 fn trs_col(pos: [f32; 3], euler: [f32; 3], scale: [f32; 3]) -> [f32; 16] {
     let (sx, cx) = euler[0].sin_cos();
     let (sy, cy) = euler[1].sin_cos();
@@ -1836,7 +1836,7 @@ pub fn parse_animation_pose(
     Ok(pose)
 }
 
-/// 解析装配骨架（OWE `MdlParser::ParseMDLS` 的布局）：
+/// 解析装配骨架（早期实现 `MdlParser::ParseMDLS` 的布局）：
 /// `MDLS<ver>\0` + `end u32` + `bones_num u16` + `pad u16` + 逐骨
 /// `{name\0, sim_type i32, parent u32, size u32(=64), local_bind 16×f32, sim_json\0}`
 /// 之后（MDLSv2）`extras u16` + `has_world_binds u8`(+ 逐骨 16×f32 reference) + `pad[8]`。
@@ -1905,7 +1905,7 @@ pub fn parse_rig_data(data: &[u8]) -> Result<RigData, String> {
 
 /// MDAT 块里的一条**挂接**（场景里的 `attachment` 就用它的 `name` 查表）。
 ///
-/// 布局依据 OWE `Scene/Pkg/Parse/Puppet/MdlParser.cpp::ParseMDAT`（612-631）：
+/// 布局依据 早期实现 （612-631）：
 /// `end_offset:u32` + `num:u16`，逐条 `bone_index:u16` + `name:cstr` +
 /// **64 字节列主序 4×4 仿射**（linear 在 col 0-2、translation 在 col 3），
 /// 注释原文是「64-byte payload = column-major 4x4 affine in the anchored bone's
@@ -1920,13 +1920,13 @@ pub struct Attachment {
 
 /// 解析 MDAT 块。没有 MDAT（例如 `цепь рука_puppet.mdl` 就没有）⇒ 返回空表。
 ///
-/// 解析完**必须正好落在 `end_offset`**，否则报错 —— 与 OWE 的 end_offset 检查同法，
+/// 解析完**必须正好落在 `end_offset`**，否则报错 —— 与 早期实现的 end_offset 检查同法，
 /// 避免错位后静默产出垃圾。`end_offset == 0`（作者没写）时不检查。
 pub fn parse_attachments(data: &[u8]) -> Result<Vec<Attachment>, String> {
     let Some(at) = data.windows(4).position(|w| w == b"MDAT") else {
         return Ok(Vec::new());
     };
-    let mut o = at + 9; // 9 字节 tag（"MDAT0001\0"，与 OWE `consume_tag` 一致）
+    let mut o = at + 9; // 9 字节 tag（"MDAT0001\0"，与 早期实现 `consume_tag` 一致）
     let end = u32_at(data, o).ok_or("MDAT 头截断")? as usize;
     o += 4;
     let num = u32_at(data, o).ok_or("MDAT 头截断")? as usize & 0xffff;
@@ -1959,7 +1959,7 @@ pub fn parse_attachments(data: &[u8]) -> Result<Vec<Attachment>, String> {
 }
 
 /// 挂接的**绑定变换**：`bind_xform = Π local_bind(父链：根 → 该骨) · local_xform`
-/// 与 OWE `Puppet.cpp:119-136`（`prepared`）逐行一致（它先用 `file_parent` 收集
+/// 与 早期实现 （`prepared`）逐行一致（它先用 `file_parent` 收集
 /// 根→骨的链，再从链尾往链首乘 `local_bind`）。
 pub fn attachment_bind_xform(
     a: &Attachment,
@@ -2008,7 +2008,7 @@ pub fn parse_rig_with(data: &[u8], anim_id: Option<i64>) -> Result<Rig, String> 
     // 这一步顺带修掉"没有参考矩阵"的模型（`has_world_binds=0`：`头发1`/`B沙发`）：
     // 它们以前拿**未链过**的 local 当 Rw ⇒ `final = local_i·Wb_i⁻¹`，把顶点整体平移
     // ~867 单位（马尾/刘海因此飞到肩上、沙发镜像）。链过之后这类模型退化成
-    // `final = Wb·Wb⁻¹ = I`（= 保持作者摆好的图集布局），与 OWE 一致。
+    // `final = Wb·Wb⁻¹ = I`（= 保持作者摆好的图集布局），与 早期实现一致。
     if let Some(id) = anim_id {
         match parse_animation_pose(data, id, bones_num) {
             Ok(p) => {
@@ -2451,7 +2451,7 @@ mod anim_tests {
 
     // ══════════════════════════════════════════════════════════════════════════════
     // 播放模式（MDLA 的 mode 字符串）+ rate ——
-    // 依据：OWE `Puppet.cpp::Animation::getInterpolationInfo`（loop / single / mirror
+    // 依据：早期实现 （loop / single / mirror
     // 三条分支）与 `PuppetLayer::prepared`（rate 驱动 playback）。
     // ══════════════════════════════════════════════════════════════════════════════
 
@@ -2460,7 +2460,7 @@ mod anim_tests {
         assert_eq!(PlayMode::from_str("loop"), PlayMode::Loop);
         assert_eq!(PlayMode::from_str("mirror"), PlayMode::Mirror);
         assert_eq!(PlayMode::from_str("single"), PlayMode::Single);
-        assert_eq!(PlayMode::from_str(""), PlayMode::Loop, "空 ⇒ loop（OWE 默认分支）");
+        assert_eq!(PlayMode::from_str(""), PlayMode::Loop, "空 ⇒ loop（早期实现默认分支）");
         assert_eq!(PlayMode::from_str("Mirror"), PlayMode::Mirror, "大小写不敏感");
         assert_eq!(PlayMode::from_str("weird"), PlayMode::Loop, "未知 ⇒ loop");
     }

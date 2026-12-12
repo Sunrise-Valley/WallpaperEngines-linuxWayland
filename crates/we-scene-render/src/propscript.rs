@@ -19,32 +19,32 @@
 //!
 //! ## 本机真实用法（侦察结果，逐条来自 `scene.json`）
 //!
-//! * `2481886649` `/objects[1]` **Ember** → `/instanceoverride/rate/script`
+//! * `2481886649/objects[1]` **Ember** → `/instanceoverride/rate/script`
 //! （WE 内置"音频响应"模板，`__workshopId=2419741250`：`registerAudioBuffers(16)`、
 //! `sourceFrequency=0`、`min/max=0.1/1.0`，返回 `initialValue*(smooth*0.9+0.1)`）
 //!
-//! * `2997301801` `/objects[2]` **Ember** → `/instanceoverride/rate/script`（同一模板，
+//! * `2997301801/objects[2]` **Ember** → `/instanceoverride/rate/script`（同一模板，
 //! 静态 `rate.value=0.58`）
 //!
-//! * `3299815325` `/objects[1]` `visible`（`NUM_BARS=64`）、`/objects[2]` 与 `/objects[22]`
+//! * `3299815325/objects[1]visible`（`NUM_BARS=64`）、`/objects[2]` 与 `/objects[22]`
 //! 的 `rate`
 //!
 //! * `3571777169` 14 处：`animationlayers[7]/blend`、6 个特效 `constantshadervalues/strength`、
 //! 5 个 `instanceoverride/rate`（Petals×3、Туман 2×2）
 //!
-//! * `3704273480` `/objects[22]` `scale`
+//! * `3704273480/objects[22]scale`
 //! ⇒ 全部只读 `audioBuffer.average[...]`（`grep` 无 `.left` / `.right` / `.buffer`）。
 //! 本次（「场景 JS 通道」）在原来只接通 `instanceoverride.rate` 的基础上补齐：
 //!
 //! * **完整 `engine` getter 面**：`runtime` / `timeOfDay` / `canvasSize` / `screenResolution`
-//! / `isRunningInEditor` / `isScreensaver` / `userProperties`（OWE `EngineGetter*`）。
+//! / `isRunningInEditor` / `isScreensaver` / `userProperties`（早期实现 `EngineGetter*`）。
 //! `engine.runtime` 由渲染器每帧按**场景时间**下发（实测 `3704273480` obj[9] 的 angles
 //! 脚本就读它）。
 //!
-//! * **`Vec2`/`Vec3`/`Vec4` 三个类**（逐字取 OWE bootstrap）：本机 `3299815325` obj[1]
+//! * **`Vec2`/`Vec3`/`Vec4` 三个类**（逐字取 早期实现 bootstrap）：本机 `3299815325` obj[1]
 //! 的音频条脚本 `new Vec3(...)` / `copy`、`3704273480` obj[9] 的 `value.z` 都要它。
 //!
-//! * **`console`**（no-op，OWE 同）：本机 2 条脚本会调 `console.error/log`。
+//! * **`console`**（no-op，早期实现同）：本机 2 条脚本会调 `console.error/log`。
 //!
 //! * **绑定级 `scriptproperties` 覆盖**（**数据驱动**：读 `instanceoverride.<字段>.scriptproperties`）：
 //! WE 里编辑器写在绑定里的值**优先**于脚本 `.addSlider({value:…})` 的默认值。实测
@@ -73,13 +73,13 @@
 //! * **`thisObject` / `thisLayer` / `thisScene` / `Vec2/Vec3` 的"活"节点包装**：`3704273480`
 //! obj[15]/obj[33] 的动画脚本用 `thisObject`；`3299815325` obj[1] 的音频条脚本用
 //! `thisLayer` + `thisScene.createLayer/sortLayer/getLayerIndex`（**动态建 64 个子图层**）。
-//! OWE 有整套实现（`Script.cpp` 的 `JsRuntime::LayerFactory` / `SceneNode` 包装），
+//! 早期实现有整套实现（ 的 `JsRuntime::LayerFactory` / `SceneNode` 包装），
 //! 我们完全没有 ⇒ 属**独立一轮**，不在本次范围。
 //!
 //! * **`children`（子粒子/子对象）**：见仓库 说明 的调研。
 //!
-//! ## 语义依据（OWE 对照，linux-WE 无此实现）
-//! 权威实现在 `open-wallpaper-engine/src/Scene/Script/Script.cpp`：
+//! ## 语义依据（早期实现对照，linux-WE 无此实现）
+//! 权威实现在 ：
 //!
 //! * `EngineRegisterAudioBuffers`（:828）→ `NormalizeAudioResolution`（:581）：
 //! `<=16 ⇒ 16`、`<=32 ⇒ 32`、否则 `64`；返回**同一个** slot 对象（:837-840），
@@ -101,21 +101,21 @@
 //!
 //! * `linux-wallpaperengine` **没有** JS 脚本引擎（只 vendored 了 quickjs 源码，
 //! `src/WallpaperEngine` 里没有任何 `registerAudioBuffers`）⇒ **不存在两派分歧**，
-//! 按 OWE 一家实现。
+//! 按 早期实现一家实现。
 //!
-//! ### 我们与 OWE 的**已知差异**（都写在这里，不藏）
+//! ### 我们与 早期实现的**已知差异**（都写在这里，不藏）
 //!
-//! 1. **分辨率**：OWE 同时维护 16/32/64 三档（各自由同一份 64 段响应池化而来）。
+//! 1. **分辨率**：早期实现同时维护 16/32/64 三档（各自由同一份 64 段响应池化而来）。
 //! 我们进程里只有 **16 段**（`crate::audio::BANDS`），所以 16 档是精确值；
 //! 32/64 档用**最近邻上采样**（`i>>1` / `i>>2`）近似 —— 依据强度**弱**，但本机
 //! 没有任何脚本请求 32/64（全是 `registerAudioBuffers(16)` / `AUDIO_RESOLUTION_16`），
 //! 所以这条对本机 17 条**零影响**。
 //!
-//! 2. **left/right**：OWE 是分声道数组；我们的 16 段就是**左右平均后的**
+//! 2. **left/right**：早期实现是分声道数组；我们的 16 段就是**左右平均后的**
 //! 能量（`audio.rs` 的 DSP 第 3 步），没有单声道的分量。这里令
 //! `left = right = average`（脚本只读 `average`，所以观察不到差异）。
 //!
-//! 3. **`size` 之类静态度**：OWE 每次 tick 会把脚本返回写回属性；我们只在
+//! 3. **`size` 之类静态度**：早期实现每次 tick 会把脚本返回写回属性；我们只在
 //! `rate` 上做（见 §边界）。
 //!
 //! ## 开关（**默认关，关时逐字节恒等**）
@@ -136,7 +136,7 @@ pub fn enabled() -> bool {
 
 /// WE `engine` 垫片 + 音频缓冲槽。这段是**固定**的（不随帧变），只 eval 一次。
 ///
-/// 与 OWE 的对应：`registerAudioBuffers` 返回**同一个**对象（注册一次、之后原地刷新）；
+/// 与 早期实现的对应：`registerAudioBuffers` 返回**同一个**对象（注册一次、之后原地刷新）；
 /// `__we_fill` 就是 `RefreshAudioBuffer` 的等价物（把 16 段铺进 average/buffer/left/right）。
 const PRELUDE: &str = r#"
 var engine = {
@@ -144,7 +144,7 @@ var engine = {
     AUDIO_RESOLUTION_32: 32,
     AUDIO_RESOLUTION_64: 64,
     frametime: 0,
-    // 本次补齐的 engine 只读量（OWE Script.cpp 的 `EngineGetter*`，见 §语义依据）：
+    // 本次补齐的 engine 只读量（早期实现的 `EngineGetter*`，见 §语义依据）：
     // `runtime` = 场景开始以来的秒数；`timeOfDay`/`canvasSize`/`screenResolution` 同为
     // 每帧刷新的快照（本机脚本只用到 `runtime`，其余一起补上以免再出现"垫片缺符号"）。
     runtime: 0,
@@ -152,12 +152,12 @@ var engine = {
     canvasSize: null,
     screenResolution: null,
     userProperties: {},
-    // WE 把它们当**零参查询函数**（部分脚本直接当布尔读）——都返回 false（OWE 同）。
+    // WE 把它们当**零参查询函数**（部分脚本直接当布尔读）——都返回 false（早期实现同）。
     isRunningInEditor: function () { return false; },
     isScreensaver: function () { return false; }
 };
 var __we_audio = {};
-// OWE NormalizeAudioResolution（Script.cpp:581）：<=16 ⇒ 16，<=32 ⇒ 32，否则 64
+// 早期实现 NormalizeAudioResolution：<=16 ⇒ 16，<=32 ⇒ 32，否则 64
 function __we_norm(res) {
     res = Number(res);
     if (!(res > 16)) return 16;
@@ -188,7 +188,7 @@ function __we_fill(res, bands) {
         slot.right[i] = v;
     }
 }
-// ── Vec2 / Vec3 / Vec4（逐字取 OWE bootstrap 的纯 JS 实现，Script.cpp:1449+）────────
+// ── Vec2 / Vec3 / Vec4（逐字取 早期实现 bootstrap 的纯 JS 实现）────────
 // 本机用到：`3704273480` obj[33]/obj[9] 的脚本 `value.x`；`3299815325` obj[1] 的
 // 音频条脚本 `new Vec3(...)` / `baseOrigin.copy` / `new Vec2(0,0)`。
 class Vec2 {
@@ -251,7 +251,7 @@ class Vec4 {
   clone()     { return new Vec4(this.x, this.y, this.z, this.w); }
   toString()  { return this.x + ' ' + this.y + ' ' + this.z + ' ' + this.w; }
 }
-// ── console（OWE 的 `__noop` 版；本机 `3299815325`/`3704273480` 里脚本会调 console.error/log）
+// ── console（早期实现的 `__noop` 版；本机 `3299815325`/`3704273480` 里脚本会调 console.error/log）
 var console = {
     log: function () {}, warn: function () {}, error: function () {}, info: function () {},
     debug: function () {}, trace: function () {}, table: function () {},
@@ -275,7 +275,7 @@ pub struct NumScript {
 }
 
 impl NumScript {
-    /// 装载：eval 垫片 + 脚本正文，然后调一次 `init(value)`（OWE `RunFieldScriptInit`）。
+    /// 装载：eval 垫片 + 脚本正文，然后调一次 `init(value)`（早期实现 `RunFieldScriptInit`）。
 ///
     /// `scriptproperties` = 绑定对象里的 `scriptproperties`（编辑器写进去的值）——
     /// **数据驱动地**覆盖脚本里 `.addSlider({value:…})` 的默认值（WE 语义）。给 `None`
@@ -357,7 +357,7 @@ impl NumScript {
     }
 
     /// 推进一帧：写 `engine.frametime`/`engine.runtime` + 刷新音频缓冲，调 `update`，返回数值。
-    /// `runtime` = 场景开始以来的秒数（OWE `EngineGetterRuntime` ⇒ `inputs.runtime`）。
+    /// `runtime` = 场景开始以来的秒数（早期实现 `EngineGetterRuntime` ⇒ `inputs.runtime`）。
     /// 出错时返回上一次的值（不 panic、不中断渲染；脚本挂了只影响这一个属性）。
     pub fn update(&mut self, dt: f32, runtime: f32, spec: &Spectrum) -> f32 {
         if !self.ok {
@@ -529,7 +529,7 @@ export function init(value) {
 
     #[test]
     fn register_audio_buffers_normalizes_resolution_like_owe() {
-        // OWE NormalizeAudioResolution：<=16 ⇒ 16；<=32 ⇒ 32；否则 64
+        // 早期实现 NormalizeAudioResolution：<=16 ⇒ 16；<=32 ⇒ 32；否则 64
         let script = r#"
 var a = engine.registerAudioBuffers(8);
 var b = engine.registerAudioBuffers(16);
@@ -541,7 +541,7 @@ export function update() { return a.average.length * 1000 + b.average.length * 1
         let mut s = NumScript::new(script, 0.0, None).unwrap();
         let v = s.update(1.0 / 30.0, 0.0, &spec(0.5)) as i64;
         // a=16, b=16, c=32, d=64 ⇒ 16000 + 1600 + 320 + 64 = 17984
-        assert_eq!(v, 17984, "分辨率归一化应当照 OWE：8→16, 16→16, 20→32, 64→64");
+        assert_eq!(v, 17984, "分辨率归一化应当照 早期实现：8→16, 16→16, 20→32, 64→64");
     }
 
     #[test]
@@ -610,7 +610,7 @@ export function update() { return globalThis.__init0 + buf.average[scriptPropert
 
     // ── 本次新增：engine.runtime + 绑定级 scriptproperties 覆盖 ──────────────────
 
-    /// 实测 `3704273480` `/objects[9]` 的 `angles` 脚本用的就是 `engine.runtime`
+    /// 实测 `3704273480/objects[9]` 的 `angles` 脚本用的就是 `engine.runtime`
     /// （`value.z = sin(runtime*0.4)*3`）。`angles` 是 Vec3 字段、返回值是对象，
     /// 本次的按帧消费口只有 `rate`（标量），所以单测用同一只 `runtime` 的**标量**形式
     /// 直接证明"runtime 每帧是活的"—— 这正是那条 angles 脚本唯一依赖的输入。
@@ -632,7 +632,7 @@ export function update() { return globalThis.__init0 + buf.average[scriptPropert
         );
     }
 
-    /// 实测 `3299815325` `/objects[2]` 的 rate 绑定：脚本里 `minvalue` 默认 0.8，
+    /// 实测 `3299815325/objects[2]` 的 rate 绑定：脚本里 `minvalue` 默认 0.8，
     /// 但绑定自带的 `scriptproperties.minvalue` 是 0.25 —— WE 用**编辑器值**。
     const P3299_RATE: &str = r#"
 export var scriptProperties = createScriptProperties()
@@ -682,7 +682,7 @@ export function init(value) { initialValue = (typeof value === 'number') ? value
         assert!(last > 2.0, "覆盖后的 frequency=15 应当吃到第 15 段，实得 {last}");
     }
 
-    /// Vec2/Vec3（OWE bootstrap 的实现，本次照搬）——`3299815325` obj[1] 音频条脚本
+    /// Vec2/Vec3（早期实现 bootstrap 的实现，本次照搬）——`3299815325` obj[1] 音频条脚本
     /// 用到 `new Vec3(标量)` 的**三轴铺开**与 `copy`；`3704273480` obj[9] 用 `value.x/.z`。
     #[test]
     fn vec_classes_match_owe_semantics() {
@@ -700,7 +700,7 @@ export function update() {
         assert!((v - 285.5).abs() < 1e-4, "实得 {v}");
     }
 
-    /// `console.*` 必须可用且是 no-op（本机脚本会调 console.error/log；OWE 也是 no-op）。
+    /// `console.*` 必须可用且是 no-op（本机脚本会调 console.error/log；早期实现也是 no-op）。
     #[test]
     fn console_is_available_and_noop() {
         let script = r#"

@@ -6,6 +6,55 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-12
+
+### Fixed — 粒子：烟雾与火焰的序列帧、速度与轨迹
+
+* **精灵表帧序上下颠倒**（Torch 等 `sequence` 粒子）：贴图上传时按模型 UV 约定
+  翻行，粒子的程序化 UV 没有对应补偿 ⇒ 第 f 帧采到镜像行、单帧内容也倒置。
+  现在在官方 `genericparticle.vert` 的采样坐标上统一翻回（`SpriteSheetBlend`
+  的两个角都处理），Torch 的 64 帧火焰/烟雾顺序与 `fire1_preview.gif` 逐格一致。
+  回退：`WE_PARTICLE_UV_VFLIP=0`。
+* **`instanceoverride.rate` 缩放整台粒子系统的 dt**（发射、老化、运动一起），
+  不再只乘发射率：Torch（`rate=0.45`）可见粒子数 12 → 24，烟雾按 0.45× 实时
+  速度播放、层叠数量与官方引擎的参考渲染相符（30 帧时序相关在 lag 5–7 吻合）。
+  回退：`WE_PARTICLE_RATE_TIME=0`。
+* **`instanceoverride.speed` 同时缩放重力与角速度**：Ash（`speed=5`）的下落、
+  torchembers 的下坠与火星自转不再偏慢。回退：`WE_PARTICLE_GRAVITY_SPEED=0`
+  （只回退重力）。
+* **粒子对象 `angles` 作用于速度与位置**（默认 world）：Torch 的 `z=-0.636`
+  火焰与火星向约 36° 右上铺开、Ash 的灰尘扇区方向与官方引擎参考渲染相符。
+  回退：`WE_PARTICLE_DIR_SPACE=local`。
+* **`turbulentvelocityrandom` 的锥角按 `(scale/2)·π` 钳制**（`scale=0.2` ⇒
+  ±18°；旧的线性口径只有 ±5.7°），火焰横向宽度与官方引擎的参考测量吻合。
+  回退：`WE_PARTICLE_TVR_CONE=linear`。
+* **`sphererandom` 的 2D 采样改为面积均匀圆盘，并逐轴乘 `directions`**：
+  torchembers 的 `"1 0.1 0"` 水平窄带恢复，火星不再从各向同性的盒内取样。
+  A/B：`WE_SPHERERANDOM_2D=legacy` / `gauss`。
+* **`instanceoverride.color` / `colorn` 在所有逐帧算子之后最终生效**：Torch 的
+  `colorchange`（橙 → 红）不再盖过对象覆盖色，火焰保持官方参考渲染中的白色。
+  回退：`WE_PARTICLE_COLOR_OVERRIDE_FINAL=0`。
+* **流场（`flowmask`）的竖直方向补偿**：链内趟四边形 V 反向会让水流/烟雾的
+  上下流动与官方引擎相反；现在只反 `flowMask.y`，水平方向不动。
+  回退：`WE_FLOW_SIGN=0`。
+* **全屏特效层改用渲染目标尺寸建 FBO**（对象尺寸 ≥ 场景画布 95% 时）：
+  SteamLogoShattered 的 3840×2160 模型层不再把细碎白尘走样成“高速白色火苗”，
+  恢复官方参考渲染里的软灰烟雾；小层仍按对象尺寸渲染，人群/骑士细节不变。
+  强制口径：`WE_FX_FBO=object|target`。
+
+### Fixed — 内核：显示器热插拔后黑屏
+
+* 交帧挂起冻结（最大化/全屏窗口盖住壁纸时触发）在合成器关闭并重建层壳表面后
+  没有解除，新表面永远收不到 buffer。表面重建路径现在先撤掉旧的 frame 回调，
+  再解除冻结，热插拔后自动重建渲染器出帧，不再需要重启内核。
+
+### Changed — 诊断开关与内部清理
+
+* 新增 `WE_TEX_MIPMAP=1`：为模型贴图生成 mipmap（默认关，保持现有采样）。
+* 场景图默认档从 `WE_CHAIN_MODE=owe` 更名为 `WE_CHAIN_MODE=trs`（行为不变）。
+* 移除对已退役参照实现的代码与注释引用；判据只保留 linux-wallpaperengine、
+  Windows 官方 shader、参考渲染与本地实测。
+
 ## [1.0.3] - 2026-12-11
 
 ### Fixed — 上屏节奏与画面连续性
@@ -84,12 +133,12 @@
   （`1920 x 1080 - 全高清`、`双显示器（标准）` 等）不再被裁掉或挤成多行。
 * 组说明移到组头下方单独一行，小节标题与 chip 统一缩进，横向/纵向间距一致。
 
-### Changed — 场景图统一到 OWE/Windows 原始约定（2026-12-07）
+### Changed — 场景图统一到 Windows 原始约定（2026-12-07）
 
-* 结构性问题：渲染器把 OWE 的 **raw y-up 场景坐标**与逐层/根 y 镜像、父子
+* 结构性问题：渲染器把早期实现的 **raw y-up 场景坐标**与逐层/根 y 镜像、父子
   折叠、锚点半尺度混用；知郁的脸/头花/刘海/披肩发只能靠 0.4 系数、头部骨骼
   标定和按 id 的 rect-chain 例外来凑。
-* 现在默认 `WE_CHAIN_MODE=owe`：对象 origin 按 OWE 原始 y-up 像素坐标，
+* 现在默认 `WE_CHAIN_MODE=trs`：对象 origin 按 Windows 原始 y-up 像素坐标，
   `world = 父世界 × 对象 TRS`（不折叠、不逐层镜像）；y 翻转放到投影
   （`WE_PROJ_FLIP`，默认开）；挂接平面子层与锚点用 ×1；y 落点修正默认关。
 * 结果：知郁的 face、头花、刘海、披肩发、耳朵与 preview 对齐，不再需要按
@@ -99,7 +148,7 @@
 
 ### Fixed — 知郁 3842265910 的脸/头发/身体分离（2026-12-07）
 
-* 在默认 OWE scene-graph 下，puppet 身体/眼睛/头发/头花都使用同一原始坐标
+* 在默认 Windows scene-graph 下，puppet 身体/眼睛/头发/头花都使用同一原始坐标
   空间，脸、头发、身体自然合在一起；挂在 puppet 身体下的子网格继承父层
   y 落点修正的逻辑保留给旧路径。
 
@@ -220,7 +269,7 @@
 
 ### Fixed — `instanceoverride.count` 同时缩放发射率（2026-12-06）
 
-* WE 的 `count` 是**粒子数量倍率**：OWE `LoadEmitter` 的
+* WE 的 `count` 是**粒子数量倍率**：早期实现 `LoadEmitter` 的
   `newEm.rate *= modifiers.Count()` 与 WSR `newEm.rate *= count` 两条独立参照一致。
   我们此前只把它乘到 maxcount 上 ⇒ 带 count 覆盖的壁纸（如 1931934283 的萤火虫
   count=0.28/0.35）粒子密度偏高。现在发射率也乘 `count_mul`（普通发射与
@@ -258,14 +307,14 @@
   和相干噪声），并把速度清零；lightning 电弧的粒子分布依赖它。
 * **`rope` / `ropetrail` 渲染器**：WE 在 `parseParticleRenderer` 里会把材质 shader
   强制换成 `genericropeparticle`；本实现按其**无几何 shader** 分支（官方 shader 的
-  `#else`，也是 OWE 在 GS 不可用时的同一路径）在 CPU 侧逐行展开绳带：
+  `#else`，也就是没有 GS 时的 CPU 展开路径）在 CPU 侧逐行展开绳带：
   `rope` 把同一 `mapsequencebetweencontrolpoints` 序列（`spawn_sequence / count` 分组）
   的存活粒子连成带子；`ropetrail` 按 `length/segments` 定时采样每颗粒子的位置历史
   （环形缓冲，shader 的 `TRAILRENDERER` UV 分支 + `g_RenderVar0.z` 采样相位），
   顶点批容量按 `segments` 放大。`WE_PARTICLE_LEGACY=1` 回退成普通 sprite。
 * **`mapsequencebetweencontrolpoints` 缺省值修正**：`controlpointend` 缺省是 **1**
-  （OWE `ParticleParser.cpp:139`，此前落到 0 ⇒ 线段退化成点），`count` 缺省取发射器的
-  `maxtoemitperperiod`（OWE `SceneParticleObjectParser.cpp:243-250`，官方 thunderbolt
+  （此前落到 0 ⇒ 线段退化成点），`count` 缺省取发射器的
+  `maxtoemitperperiod`（官方 thunderbolt
   的 32 颗一条闪电即依赖它）。
 * **`remapvalue` 算子**：按 Wallpaper Engine 的词汇表与缺省语义实现
   （缺省 `operation=multiply` / `input=lifetimefraction` / `output=size` /
@@ -350,10 +399,8 @@
   脚本死循环、LZ4 声明解压大小、资源名绝对路径 / `..` 越界读取。
 * **粒子颜色**：默认取色口径不再丢掉 `colorrandom`。Gaze（1195626192）的 Ember/Glow
   颜色只写在 `colorrandom` 里，旧默认会回落到纯白；现在出生色 = `colorrandom` ×
-  继承链 tint（只有对象/preset/材质显式写了颜色才乘）—— 与 OWE/linux-wallpaperengine
-  的 `ColorRandomProgram` 一致，橙/暖色粒子和发射器光晕恢复。
-* **粒子颜色"发淡/死白"的两条公式修正**（三份参照——OWE、linux-wallpaperengine、
-  wallpaper-scene-renderer——一致）：
+  继承链 tint（只有对象/preset/材质显式写了颜色才乘）—— 与 linux-wallpaperengine 的 `ColorRandomProgram` 一致，橙/暖色粒子和发射器光晕恢复。
+* **粒子颜色"发淡/死白"的两条公式修正**（linux-wallpaperengine、wallpaper-scene-renderer 两份参照一致）：
   * `alphafade` 的 `fadeintime`/`fadeouttime` 是**归一化寿命位置**（0..1），不是秒，
     缺省 0.5。旧代码按秒算 ⇒ Gaze 的 `emberglow_small`（fadein 0.5、缺 fadeout）
     整段寿命几乎不透明，多颗大光斑叠加成一片死白；`ember`（fadeouttime 1）反而在
@@ -365,23 +412,20 @@
     可分别回到旧口径做 A/B（两者同时关 = 逐字节复现旧渲染，已用 Gaze 250 帧验证 md5）。
 * **粒子实例覆盖/子层/预模拟（Ice 的窗口黄光、右下角火焰、剑身白块）**：
   * `instanceoverride.color`/`colorn` 是**替换**粒子出生色，不是乘子；同时补上
-    `color`（0..255）与 `brightness`。依据 OWE `ApplyColorOverride` +
+    `color`（0..255）与 `brightness`。依据早期实现的 `ApplyColorOverride` 与
     wallpaper-scene-renderer（其注释用 NieR 2B 的 shipped preview 验证过：暖橙
     `colorrandom` + 青色 `colorn` 出来是青色火花）。Ice 的 `Light shafts 0`
     预设色是暖黄、场景 `colorn 0.75294` 灰 ⇒ 旧“乘子”口径把窗口光染成黄色；
     现在恢复中性白。`WE_PARTICLE_COLOR_OVERRIDE=mult` 回旧 A/B。
-  * **子粒子层继承父对象的 `instanceoverride`**（OWE `SceneParticleObjectParser`
-    构造子层时传 `override_state.clone()`）。旧实现给子层 `default()` ⇒ Ice 右下角
+  * **子粒子层继承父对象的 `instanceoverride`**（早期实现构造子层时传 `override_state.clone()`）。旧实现给子层 `default()` ⇒ Ice 右下角
     `Torch`（alpha 0.11 / count 0.4 / lifetime 1.17 / rate 0.46）的火屑完全没被
     压暗/限量，比原版亮且多一个数量级。
-  * **`starttime` 是首帧前预模拟，不是延迟出场**（OWE `Warmup` +
-    wallpaper-scene-renderer `PreSimulate`）。旧实现把 `Light shafts 0`
+  * **`starttime` 是首帧前预模拟，不是延迟出场**（早期实现 `Warmup` + wallpaper-scene-renderer `PreSimulate`）。旧实现把 `Light shafts 0`
     （starttime 10）延迟到第 10 秒才亮；现在首帧即稳态，与 Windows 首帧一致。
     惰性执行（第一次 `update` 时，此时 quad/motion 等 setter 已生效），
     `WE_PARTICLE_STARTTIME=delay` 回旧 A/B。
 * **粒子精灵表相邻帧混合（烟雾"一顿一顿"）**：`animationmode:"sequence"` 的 64 帧精灵表
-  现在按 WE 的 `SPRITESHEETBLEND=1` 对相邻两帧按 `v_TexCoordBlend` 插值（OWE
-  `SceneParticleObjectParser.cpp:465-470`；`flags` 的 bit1 `spritenoframeblending` 关掉）。
+  现在按 WE 的 `SPRITESHEETBLEND=1` 对相邻两帧按 `v_TexCoordBlend` 插值（早期实现；`flags` 的 bit1 `spritenoframeblending` 关掉）。
   旧实现每帧只取一帧 ⇒ 25/30 fps 上 64 帧烟雾每次跳 1~2 格，看起来一顿一顿。
   `WE_PARTICLE_SHEET_BLEND=0` 回旧口径。
 * **诊断**：`WE_MESH_BIND_POSE=1` 可忽略 MDLSv2 的装配参考姿态、直接用 bind/散件姿态，
@@ -390,9 +434,8 @@
   `effects/blur/effect.json`（`scale 0.55`、`VERTICAL=1`、`KERNEL=0`、1/4 分辨率
   FBO、`blur_combine_mask` 遮罩、`compositecolor 1 1 1`）——逐项已读（调试确认
   `g_Scale=0.55`、材质 `VERTICAL=1` 生效、遮罩绑定、4 趟链建齐）。另外
-  `general.bloom`（Ice：true / 0.07 / 0.9）之前**解析了但默认不启用**；两份开源
-  参照（linux-WE `camera.bloom.enabled` 注入泛光层、OWE `general.bloom` 建
-  post-process）都按场景字段决定 ⇒ 现在默认跟随场景，`WE_BLOOM=0` 可强制关
+  `general.bloom`（Ice：true / 0.07 / 0.9）之前**解析了但默认不启用**；linux-WE 与早期实现都按场景字段决定
+  （前者注入泛光层、后者建 post-process） ⇒ 现在默认跟随场景，`WE_BLOOM=0` 可强制关
   （护栏/AB 用）。`WE_MAT_COMBOS` 的注释一直写成“默认关”，实际
   `flag_default_on` 是默认开——注释已纠正（这正是模糊链 `VERTICAL` 生效的原因）。
 * **UI**：搜索不再每敲一个字就全量扫盘；`entry_dir` 优先用扫描时记下的目录，

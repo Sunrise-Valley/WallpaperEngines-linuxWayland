@@ -14,7 +14,7 @@ use crate::{Error, Result};
 
 pub type Value = serde_json::Value;
 
-/// WE 的**"用户属性"覆盖表**（本机实测的语义，对齐 OWE `SceneUserPropertyApplier`）。
+/// WE 的**"用户属性"覆盖表**（本机实测的语义，对齐 早期实现 `SceneUserPropertyApplier`）。
 ///
 /// 壁纸作者在 `project.json` 的 `general.properties` 里声明"用户属性"
 /// （名字 + 类型 + **默认值**，例如 `newproperty: {type:"bool", value:false, text:"右腿丝袜"}`），
@@ -109,7 +109,7 @@ pub mod userprop {
     }
 }
 
-/// OWE `SceneJsonScalarEquals`：属性值可能是 `true`/`"1"`/`1`，要能互相判等
+/// 早期实现 `SceneJsonScalarEquals`：属性值可能是 `true`/`"1"`/`1`，要能互相判等
 /// （`{"user":{"name":"theme","condition":"1"}}` 这种"按主题切换"的绑定就靠它）。
 fn scalar_equals(a: &Value, b: &Value) -> bool {
     if a == b {
@@ -154,12 +154,12 @@ fn scalar_equals(a: &Value, b: &Value) -> bool {
 /// 一个 `visible` 字段的解析结果：**默认值** + 可选的**用户属性绑定**。
 ///
 /// 三种写法都要吃（本机 17 条里都有）：
-/// ```json
+/// `json
 /// "visible": true
 /// "visible": null
 /// "visible": {"user": "xrayversion", "value": false}
 /// "visible": {"user": {"name": "newproperty", "condition": "1"}, "value": true}
-/// ```
+/// `
 #[derive(Debug, Clone, Default)]
 pub struct Visibility {
     /// 场景里写的**默认值**（WE 语义：布尔直接取；对象取 `value`；取不到按 `true`）
@@ -171,7 +171,7 @@ pub struct Visibility {
 }
 
 impl Visibility {
-    /// **当前**是否可见：有该用户属性的覆盖 ⇒ 用覆盖值（对齐 OWE
+    /// **当前**是否可见：有该用户属性的覆盖 ⇒ 用覆盖值（对齐 早期实现
     /// `ResolveSceneUserVisibilityBinding`：有 condition 就判等、否则取布尔），
     /// 没有覆盖 ⇒ 用默认值。
     pub fn resolve(&self) -> bool {
@@ -268,11 +268,11 @@ pub struct General {
 ///
     /// * `assets/scenes/modeleditor/scene.json:35-37` → `"lightconfig" : { "point" : 2 }`；
 ///
-    /// * OWE `Scene/Pkg/SceneObj/SceneDocument.cpp:62-70`（`SceneLightConfig::FromJson`）
+    /// * 早期实现（`SceneLightConfig::FromJson`）
     /// 逐字段读 `directional` / `directionalshadow` / `point` / `pointshadow` / `spot` / `spotshadow`
     /// （都是整数，缺省 0）。
     /// 本机 17 条里只有 `3571777169` 有它：`{"point": 1, "pointshadow": 1}`。
-    /// ⚠ 语义交底：OWE/WE 里它进的是 `SceneShaderEnvironment`（灯数量上限），
+    /// ⚠ 语义交底：早期实现/WE 里它进的是 `SceneShaderEnvironment`（灯数量上限），
     /// **不改变** `g_LightsPosition[4]` 的打包口径（那永远是 4 槽、按 `objects[]` 次序填）。
     /// 这里解析出来只为"灯对象语义完整"，渲染侧当前**不**用它裁剪灯数。
     #[serde(rename = "lightconfig")]
@@ -303,7 +303,7 @@ pub struct EffectPass {
     /// shader 变体开关，映射成 `#define`
     /// `WE_JSON_NULLMAP=1` 时容忍 `"combos" : null`（官方
     /// `assets/effects/{reflection,blur,blend}/preview/scene.json` 就是这么写的；
-    /// OWE 同义：`MaterialPass::FromJson` 对 `null` 整块跳过不报错）。
+    /// 早期实现同义：`MaterialPass::FromJson` 对 `null` 整块跳过不报错）。
     #[serde(deserialize_with = "crate::json::de_map_or_empty")]
     pub combos: BTreeMap<String, i64>,
     /// 传给 shader 的常量（值可能是数字、字符串 `"r g b"`、数组）
@@ -332,8 +332,8 @@ pub struct Effect {
     #[serde(deserialize_with = "bound::string")]
     pub username: String,
     /// "用户可绑定"的布尔：直接 `true/false`，或 `{"user": "<属性名>", "value": <默认值>}`
-    /// （对齐 OWE `ReadVisibleProperty` + `VisibleUserBinding`，见 [`Visibility`]）。
-    /// WE 里 `visible=false` 的特效**不参与合成**（OWE `SceneNodeLayer.cpp:108` 的
+    /// （对齐 早期实现 `ReadVisibleProperty` + `VisibleUserBinding`，见 [`Visibility`]）。
+    /// WE 里 `visible=false` 的特效**不参与合成**（早期实现的
     /// `if (eff->runtime_visible) resolve_effect(...)`）。
     #[serde(deserialize_with = "bound::visibility")]
     pub visible: Option<Visibility>,
@@ -383,14 +383,14 @@ pub enum ObjectKind {
     /// 灯对象（`"light": "lpoint"` 等）—— 见 [`Object::light`]。
 ///
     /// ⚠ 它不是"要画的东西"：渲染侧只拿它喂 `g_LightsPosition[4]` /
-    /// `g_LightsColorRadius[4]`（OWE `UniformSource.cpp:848` `LightUniformSource::Evaluate`）。
+    /// `g_LightsColorRadius[4]`（早期实现  `LightUniformSource::Evaluate`）。
     Light,
     Other,
 }
 
 /// 骨骼动画层（puppet 部件用）：WE 用它给 puppet **摆姿态**。
 ///
-/// `additive:false` + `blend:1` 的层**替换**参考姿态（OWE `PuppetLayer::genFrame`
+/// `additive:false` + `blend:1` 的层**替换**参考姿态（早期实现 `PuppetLayer::genFrame`
 /// 的 `trans = trans*(1-blend) + frame*blend` 分支）⇒ 部件的几何落点由**动画帧**决定；
 /// `additive:true` 的层只是在参考姿态上叠加小幅动作（`tou` 的「摇头」）。
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -406,7 +406,7 @@ pub struct AnimationLayer {
     /// * **数字**（实测 0.38 / 0.43 / 0.55 / 0.63 / 1.0 …）；
 ///
     /// * **字段绑定对象** `{"script":…, "scriptproperties":{…}, "value":N}` ——
-    /// WE/OWE 每帧**跑脚本**取值。依据：OWE `SceneObj/AnimationLayer.cppm:26`
+    /// WE 每帧**跑脚本**取值。依据：早期实现
     /// `AbsorbAllFieldBindings(jLayer, entry.field_bindings)` 把该层的 `blend`（连同
     /// `script`/`scriptproperties`）收成 field binding，再由
     /// `Parse/Scene/SceneScriptBinding.cpp:295`（`ScriptBindingContext::ForAnimationLayer`）
@@ -415,7 +415,7 @@ pub struct AnimationLayer {
     /// 原样保留 JSON（求值口径见 [`AnimationLayer::blend_weight`] / [`AnimationLayer::blend_raw`]）。
     pub blend: Option<Value>,
     /// **播放速率**（`rate`，WE 默认 1.0）：播放位置 = `t · rate`，周期 = 片长 / rate。
-    /// 依据（OWE `Puppet.cpp::prepared` + `SceneAnimationPlayback::SetRate`）。
+    /// 依据（早期实现  + `SceneAnimationPlayback::SetRate`）。
     #[serde(deserialize_with = "bound::opt_f32")]
     pub rate: Option<f32>,
     /// 是否可见（缺省按可见）
@@ -449,11 +449,11 @@ impl AnimationLayer {
     /// 脚本对象且带 `scriptproperties.minvalue` ⇒ **`value × minvalue`**。
     /// **依据**（纯数据，不看场景 id / 对象名）：本机 17 条壁纸里**唯一一处**脚本 blend 是
     /// `3571777169` id=27 的层 609（`Анимация 8`），其 `script` 的 `update` 是
-    /// ```js
+    /// `js
     /// const valueDelta = scriptProperties.maxvalue - scriptProperties.minvalue; // 1.43-1.87
     /// smoothValue += audioDelta * Math.min(1.0, engine.frametime * scriptProperties.smoothing);
     /// return initialValue * (smoothValue * valueDelta + scriptProperties.minvalue);
-    /// ```
+    /// `
 ///
     /// 我们这条渲染路径**没有音频输入** ⇒ `smoothValue` 收敛到 0 ⇒ 输出 = `value × minvalue`
     /// = 0.38 × 1.87 = **0.7106**（原来是 0.38，即脚本的输入）。带音频时它是
@@ -584,7 +584,7 @@ pub struct Object {
     pub visible: Option<Visibility>,
     #[serde(rename = "locktransforms", deserialize_with = "bound::opt_bool")]
     pub lock_transforms: Option<bool>,
-    /// 阻断父链 parallaxDepth 传播（OWE SceneImageObjectParser.cpp:221 的 !disablepropagation；默认 false）
+    /// 阻断父链 parallaxDepth 传播（早期实现的 !disablepropagation；默认 false）
     #[serde(default, rename = "disablepropagation", deserialize_with = "bound::opt_bool")]
     pub disable_propagation: Option<bool>,
     pub effects: Vec<Effect>,
@@ -616,19 +616,19 @@ pub struct Object {
     /// 水平对齐（`left`/`center`/`right`）
     pub horizontalalign: Option<String>,
     /// 垂直对齐（`top`/`center`/`bottom`）——才解析。
-    /// WE 的文字层用它把**文字块**相对对象原点摆放（OWE
+    /// WE 的文字层用它把**文字块**相对对象原点摆放（早期实现
     /// `SceneTextObjectParser.cpp:928-941` 的 `apply_text_anchor`）：
     /// `center` ⇒ 文字块**居中于对象矩形**；`top` ⇒ 原点落在文字块的**上缘**；
     /// `bottom` ⇒ 原点落在下缘。以前完全不解析 ⇒ 我们的字永远贴在画布/矩形的**上缘**
     /// （实测 `3704273480` id=691：我们贴在矩形上缘，WE 侧写的是 `center`）。
-    /// 缺省值：OWE `align_or_default(verticalalign, alignment, "top","bottom")` ⇒ 没有就用
+    /// 缺省值：早期实现 `align_or_default(verticalalign, alignment, "top","bottom")` ⇒ 没有就用
     /// 对象自己的 `alignment`，再没有才 `center`（本函数只存字段，语义在渲染侧实现）。
     pub verticalalign: Option<String>,
     /// 文字四周留白（场景单位）。可能是 `"32.00000 32.00000"` 这种**字符串里的两个数**
     /// ⇒ 用 `opt_f32_first` 取第一个（见 `bound::opt_f32_first` 的说明）。
     #[serde(deserialize_with = "bound::opt_f32_first")]
     pub padding: Option<f32>,
-    /// 换行宽度（场景单位）。⚠ 只有 `limitwidth == true` 时才生效（OWE
+    /// 换行宽度（场景单位）。⚠ 只有 `limitwidth == true` 时才生效（早期实现
     /// `SceneTextObjectParser.cpp:431`：`if (obj.limitwidth && obj.maxwidth > 0)`），
     /// 所以**单看一眼 maxwidth 不能判定会换行**。这里只存，渲染侧目前不换行。
     #[serde(deserialize_with = "bound::opt_f32")]
@@ -645,8 +645,8 @@ pub struct Object {
     /// **挂接骨骼名**（`attachment`）：子对象不按普通父容器摆位，而是**挂到父 puppet 的
     /// 某根骨头上**。取值就是 MDAT 块里的骨骼名（本场景：`цепь лево` / `цепь право` / `ж2`）。
     /// 以前该字段**被反序列化直接丢掉**（渲染器与 we-scene 里 grep 零命中）⇒ 2207/1128
-    /// 的链按普通子对象算，整块落到画布外。依据：OWE `SceneFinalize.cpp:358-390` +
-    /// `Puppet.cpp:119-136/496-506`（见 `mdl::rig_attachments` 的注释）。
+    /// 的链按普通子对象算，整块落到画布外。依据：早期实现  +
+    /// （见 `mdl::rig_attachments` 的注释）。
     #[serde(default)]
     pub attachment: Option<String>,
 
@@ -654,36 +654,36 @@ pub struct Object {
     /// 灯类型字符串（官方原文：`"lpoint"` / `"point"` / `"lspot"` / `"spot"` /
     /// `"ldirectional"` / `"directional"`）。
 ///
-    /// 出处：`assets/scenes/modeleditor/scene.json:49` `"light" : "lpoint"`；
-    /// OWE `Scene/Pkg/SceneObj/LightObject.cppm:29/71`（字段 + 样例 JSON）、
+    /// 出处：`assets/scenes/modeleditor/scene.json:49"light" : "lpoint"`；
+    /// 早期实现（字段 + 样例 JSON）、
     /// `LightObject.cpp:17`（`GetJsonValue(json,"light",light)`）。
     /// **灯对象就是普通 `objects[]` 元素**，没有 `image`/`model`/`particle`/`sound`。
     #[serde(default, deserialize_with = "bound::opt_string")]
     pub light: Option<String>,
-    /// 灯强度（官方 `"intensity"`，OWE 默认 **1.0**）。
+    /// 灯强度（官方 `"intensity"`，早期实现默认 **1.0**）。
 ///
-    /// 出处：`assets/scenes/modeleditor/scene.json:48` `"intensity" : 6.0`；
-    /// OWE `LightObject.cppm:32` `float intensity { 1.0f }`。
+    /// 出处：`assets/scenes/modeleditor/scene.json:48"intensity" : 6.0`；
+    /// 早期实现 `float intensity { 1.0f }`。
     #[serde(default, deserialize_with = "bound::opt_f32")]
     pub intensity: Option<f32>,
-    /// 灯半径（官方 `"radius"`，OWE 默认 **1000.0**）。
+    /// 灯半径（官方 `"radius"`，早期实现默认 **1000.0**）。
 ///
-    /// 出处：`assets/scenes/modeleditor/scene.json:54` `"radius" : 150`；
-    /// OWE `LightObject.cppm:31` `float radius { 1000.0f }`。
+    /// 出处：`assets/scenes/modeleditor/scene.json:54"radius" : 150`；
+    /// 早期实现 `float radius { 1000.0f }`。
     /// ⚠ 有可能是**动画对象** `{"animation":…, "value":N}` ⇒ `bound::opt_f32` 取 `value`
     /// （静态端）；带动画时渲染侧另有求值（见 `AnimCurve`）。
     #[serde(default, deserialize_with = "bound::opt_f32")]
     pub radius: Option<f32>,
-    /// 灯是否投射阴影（官方 `"castshadow"`，OWE 默认 false，`LightObject.cppm:48`）。
+    /// 灯是否投射阴影（官方 `"castshadow"`，早期实现默认 false，`LightObject.cppm:48`）。
     #[serde(rename = "castshadow", default, deserialize_with = "bound::opt_bool")]
     pub cast_shadow: Option<bool>,
-    /// 聚光灯外锥角（**度**，官方 `"outercone"`；OWE `LightObject.cppm:50`）。
+    /// 聚光灯外锥角（**度**，官方 `"outercone"`；早期实现）。
     #[serde(rename = "outercone", default, deserialize_with = "bound::opt_f32")]
     pub outer_cone: Option<f32>,
-    /// 聚光灯内锥角（**度**，官方 `"innercone"`；OWE `LightObject.cppm:51`）。
+    /// 聚光灯内锥角（**度**，官方 `"innercone"`；早期实现）。
     #[serde(rename = "innercone", default, deserialize_with = "bound::opt_f32")]
     pub inner_cone: Option<f32>,
-    /// 灯的衰减指数（官方 `"exponent"`，OWE 默认 1.0，`LightObject.cppm:53`）。
+    /// 灯的衰减指数（官方 `"exponent"`，早期实现默认 1.0，`LightObject.cppm:53`）。
     #[serde(default, deserialize_with = "bound::opt_f32")]
     pub exponent: Option<f32>,
 }
@@ -760,7 +760,7 @@ impl Object {
     }
 
     /// 这一层要不要走**加法混合**：WE 的 `colorBlendMode=31` 在引擎侧就是"改成 additive"
-    /// （见 OWE `SceneMaterialBuilder.cpp::ApplyLayerColorBlend`），不是 shader 里那 32 个混合分支。
+    /// （见 早期实现），不是 shader 里那 32 个混合分支。
     pub fn wants_additive(&self) -> bool {
         self.color_blend_mode == 31
     }
@@ -773,17 +773,17 @@ impl Object {
 
 /// WE 的"用户可绑定"字段有**两种形态**：
 ///
-/// ```json
+/// `json
 /// "visible": true
 /// "visible": {"user": "xrayversion", "value": false}
 /// "size": "4000 2736"
 /// "origin": {"script": "…", "scriptproperties": […], "value": "0 0 0"}
-/// ```
+/// `
 ///
 /// 本机 17 条壁纸里 `visible` 有 9 条是后者、`copybackground`/`origin`/`angles`/`scale`/`mintime`/`maxtime`
 /// 也都有这种形态（`text`/`color`/`alpha`/`radius`/`config` 同样，只是解析器本来就不读它们）。
 /// 照纯 `bool`/`String`/`f32` 反序列化 ⇒ **整条壁纸打不开**（实测 `invalid type: map, expected …`，
-/// 17 条里 13 条挂在这上面）。OWE 的 `ReadVisibleProperty` 同样兼容两种形态，这里对齐它：
+/// 17 条里 13 条挂在这上面）。早期实现的 `ReadVisibleProperty` 同样兼容两种形态，这里对齐它：
 /// 对象取 `value`，取不到就用默认值。
 mod bound {
     use serde::{Deserialize, Deserializer};
@@ -791,7 +791,7 @@ mod bound {
 
     /// 直接值 / `{..., "value": 真值}` ⇒ 真值；取不到 ⇒ `None`。
     /// **用户属性绑定**（`{"user": "<名>", "value": <默认>}`）：**有覆盖用覆盖**，否则用 `value`
-    /// 与 [`super::Visibility::resolve`] / 渲染器 `json_to_value` 同一口径（OWE
+    /// 与 [`super::Visibility::resolve`] / 渲染器 `json_to_value` 同一口径（早期实现
     /// `ResolveSceneUserVisibilityBinding` 的推广）。以前这里**只取 `value`、从不查覆盖** ✗ ⇒
     /// 场景里靠绑定暴露的参数（如 `3704273480` 文字层的 `"color": {"user":"text5", …}`）改了不生效。
     /// 兼容两种 `user` 形态：`"user":"名"` 与 `"user":{"name":"名","condition":…}`
@@ -841,7 +841,7 @@ mod bound {
             None | Some(Value::Null) => None,
             Some(v) => match inner(v) {
                 Some(x) => Some(x.as_bool().unwrap_or(true)),
-                // 有绑定对象但没有 value ⇒ 按"可见"处理（和 OWE 的默认一致）
+                // 有绑定对象但没有 value ⇒ 按"可见"处理（和 早期实现的默认一致）
                 None => Some(true),
             },
         })
@@ -879,7 +879,7 @@ mod bound {
     /// 为什么需要它（`3704273480` 主题2 的文字对象 id=691）：
     /// WE 把**二元**标量写成 `"32.00000 32.00000"`（一个 JSON **字符串**里的两个数），
     /// `as_f64` 对字符串返回 None ⇒ 整个字段被静默读成 `None`（= 0）。
-    /// 实测该场景 `padding` 就是这个形态；OWE 侧 `obj.padding` 是个标量（取第一个数，
+    /// 实测该场景 `padding` 就是这个形态；早期实现侧 `obj.padding` 是个标量（取第一个数，
     /// `SceneTextObjectParser.cpp:430`），所以这里对齐它：从字符串里取第一个数。
     pub fn opt_f32_first<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
         let v = Option::<Value>::deserialize(d)?;
@@ -904,7 +904,7 @@ mod bound {
     }
 
     /// `visible`：`bool` / `null` / `{"user":…, "value":…}` 三种形态 ⇒ [`Visibility`]。
-    /// 对齐 OWE `ReadVisibleProperty`（`value` 是默认值；`user` 是用户属性名，可能是字符串，
+    /// 对齐 早期实现 `ReadVisibleProperty`（`value` 是默认值；`user` 是用户属性名，可能是字符串，
     /// 也可能是 `{"name":…, "condition":…}` 对象）。
     pub fn visibility<'de, D: Deserializer<'de>>(
         d: D,
@@ -927,7 +927,7 @@ mod bound {
                 let default = match o.get("value") {
                     Some(Value::Bool(b)) => *b,
                     Some(Value::Number(n)) => n.as_f64().map(|x| x != 0.0).unwrap_or(true),
-                    _ => true, // 没有 value（或类型不认识）⇒ 按"可见"，与 OWE 默认一致
+                    _ => true, // 没有 value（或类型不认识）⇒ 按"可见"，与 早期实现默认一致
                 };
                 let (user, condition) = match o.get("user") {
                     Some(Value::String(s)) => (Some(s.clone()), None),
@@ -1012,10 +1012,10 @@ pub fn parse_vec2(s: &str) -> Option<[f32; 2]> {
 ///
 /// * 官方资产：`assets/scenes/modeleditor/scene.json:46/48/52/54`（灯对象的字段形态）；
 ///
-/// * OWE `Scene/Pkg/SceneObj/FieldBinding.cpp:19-119`（逐字段解析 + 默认值）
+/// * 早期实现（逐字段解析 + 默认值）
 /// 与 `FieldBinding.cppm:12-66`（`AnimKeyframe`/`AnimOptions`/`AnimCurve` 的字段与默认）；
 ///
-/// * OWE `Scene/Scene/Scene.cpp:236-308`（`cubic` / `eval_segment` / `eval_axis`）、
+/// * 早期实现 （`cubic` / `eval_segment` / `eval_axis`）、
 /// `:969-995`（`SceneAnimationCurve::EvaluateScalar/Vec3`，含 `relative` 基值相加）、
 /// `:1140-1160`（`SceneAnimationPlayback::Sample` 的 `mirror` / `loop` / 夹取）。
 pub mod anim {
@@ -1059,8 +1059,8 @@ pub mod anim {
         pub c1: Vec<Keyframe>,
         pub c2: Vec<Keyframe>,
         pub options: Options,
-        /// **只有 `origin` 会带它**（OWE `FieldBinding.cppm:63` 的注释）：
-        /// true ⇒ 通道值是相对静态 `value` 的**增量**（OWE `EvaluateVec3` 的 `base + value`）。
+        /// **只有 `origin` 会带它**（早期实现的注释）：
+        /// true ⇒ 通道值是相对静态 `value` 的**增量**（早期实现 `EvaluateVec3` 的 `base + value`）。
         pub relative: bool,
     }
 
@@ -1178,7 +1178,7 @@ pub mod anim {
             m(&self.c0).max(m(&self.c1)).max(m(&self.c2)).max(0)
         }
 
-        /// 片段总长：`max(EndFrame, options.length)`（OWE `SceneFinalize.cpp:367` 的同一口径）。
+        /// 片段总长：`max(EndFrame, options.length)`（早期实现的同一口径）。
         pub fn end(&self) -> i32 {
             self.end_frame().max(self.options.length).max(0)
         }
@@ -1191,7 +1191,7 @@ pub mod anim {
             self.options.mode == "mirror"
         }
 
-        /// 把墙钟秒数映射成**曲线帧号**（OWE `SceneAnimationPlayback::Sample`，`Scene.cpp:1140-1160`）。
+        /// 把墙钟秒数映射成**曲线帧号**（早期实现 `SceneAnimationPlayback::Sample`，）。
         fn sample_frame(&self, time: f32) -> f32 {
             let end = self.end() as f32;
             let frame = time * self.fps();
@@ -1296,7 +1296,7 @@ pub mod anim {
         omt * omt * omt * p0 + 3.0 * omt * omt * t * p1 + 3.0 * omt * t * t * p2 + t * t * t * p3
     }
 
-    /// 一段的插值（OWE `Scene.cpp:253-289`）：阶梯 / 线性 / 三次 Bézier。
+    /// 一段的插值（早期实现）：阶梯 / 线性 / 三次 Bézier。
     fn seg(a: Keyframe, b: Keyframe, frame: f32) -> f32 {
         let dt = (b.frame - a.frame) as f32;
         if dt <= 0.0 {
@@ -1314,7 +1314,7 @@ pub mod anim {
         let (p0y, p3y) = (a.value, b.value);
         let p1y = p0y + if a.front.enabled { a.front.y } else { 0.0 };
         let p2y = p3y + if b.back.enabled { b.back.y } else { 0.0 };
-        // x 单调性不满足 ⇒ 退回线性（OWE 同款兜底）
+        // x 单调性不满足 ⇒ 退回线性（早期实现同款兜底）
         if !(p0x <= p1x && p1x <= p2x && p2x <= p3x) {
             let t = ((frame - p0x) / dt).clamp(0.0, 1.0);
             return a.value + (b.value - a.value) * t;
@@ -1344,7 +1344,7 @@ mod tests {
 
     /// 灯对象的 `origin` 动画曲线（真实素材逐字）：`3571777169` id=412 的 `scene.json` 形态。
 ///
-    /// 手算依据（OWE `Scene.cpp:253-289` 的 Bézier 段 + `:1140-1160` 的 mirror 采样）：
+    /// 手算依据（早期实现的 Bézier 段 + `:1140-1160` 的 mirror 采样）：
     /// t=5s、fps=30 ⇒ 第 150 帧（`mirror`、length=300 ⇒ 150 ≤ 300 不动）；
     /// c0 的两个关键帧与切线**对称** ⇒ 三次 Bézier 在 t=0.5 处 = 线性中点
     /// `(-2169.7141 + 2002.4451)/2 = -83.6345`；c1 同理 = `(57.349239 - 43.012081)/2 = 7.16858`；
@@ -1386,7 +1386,7 @@ mod tests {
         assert!((p[1] - 29.897).abs() < 0.05, "{p:?}");
         assert!((p[2] - 250.0).abs() < 1e-4, "{p:?}");
 
-        // `radius`：关键帧帧号正好落在采样帧上 ⇒ 取该关键帧原值（`Scene.cpp:271` 的早退分支）。
+        // `radius`：关键帧帧号正好落在采样帧上 ⇒ 取该关键帧原值（ 的早退分支）。
         let rf = serde_json::json!({
             "value": 1218.7,
             "animation": {
@@ -1579,7 +1579,7 @@ mod tests {
 
     /// 用户属性覆盖：`visible` 的**默认值**先生效；用 `userprop::set`（= 复现"用户在 WE 界面
     /// 里改了壁纸参数"）改属性值 ⇒ 绑定它的**对象/特效**跟着显隐
-    /// （对齐 OWE `ResolveSceneUserVisibilityBinding`：无 condition 取布尔、有 condition 判等）。
+    /// （对齐 早期实现 `ResolveSceneUserVisibilityBinding`：无 condition 取布尔、有 condition 判等）。
     #[test]
     fn userprop_override_drives_object_and_effect_visibility() {
         let _g = PROP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1603,7 +1603,7 @@ mod tests {
         userprop::set_bool("smoke_prop", false);
         assert!(!doc.objects[0].is_visible());
         assert!(!doc.objects[0].effects[0].is_visible());
-        // condition 形式：属性值 != condition ⇒ 不可见；`"1"` 与 `1` 要判等（OWE 的标量判等）
+        // condition 形式：属性值 != condition ⇒ 不可见；`"1"` 与 `1` 要判等（早期实现的标量判等）
         userprop::set("smoke_theme", Value::from(2));
         assert!(!doc.objects[1].is_visible(), "主题=2 ≠ condition 1 ⇒ 不可见");
         userprop::set("smoke_theme", Value::from("1"));
@@ -1624,7 +1624,7 @@ mod tests {
         assert!(!scalar_equals(&Value::from("1.0"), &Value::from("2")), "\"1.0\" 不等于 \"2\"");
         assert!(!scalar_equals(&Value::from(2), &Value::from("1")), "不同值不许相等");
         assert!(!scalar_equals(&Value::from(true), &Value::from("0")), "true 只等于 \"1\"");
-        assert!(scalar_equals(&Value::from(true), &Value::from("1")), "true == \"1\"（OWE 的布尔/字符串规则）");
+        assert!(scalar_equals(&Value::from(true), &Value::from("1")), "true == \"1\"（早期实现的布尔/字符串规则）");
     }
 
     /// `clear`：整表清空（切壁纸时防属性串味）。与上面那条共用进程级表 ⇒ 同一把锁。
@@ -1658,9 +1658,9 @@ mod tests {
     /// （WE 侧写的是 `center`）；这条测试把"解析得到"钉住。
     /// · `padding` 在真实数据里是 **JSON 字符串里的两个数**
     /// （`"32.00000 32.00000"`）—— `as_f64` 对字符串返回 None ⇒ 静默读成 0。
-    /// 解析规则对齐 OWE `SceneTextObjectParser.cpp:430`（标量，取第一个数）。
+    /// 解析规则对齐 早期实现（标量，取第一个数）。
     /// · `maxwidth` 单看一眼**不能**判定会换行：只有 `limitwidth == true` 才换行
-    /// （OWE 的 `if (obj.limitwidth && obj.maxwidth > 0)`），所以两者都要解析出来。
+    /// （早期实现的 `if (obj.limitwidth && obj.maxwidth > 0)`），所以两者都要解析出来。
     #[test]
     fn text_object_alignment_and_padding_fields() {
         let src = r#"{
@@ -1679,7 +1679,7 @@ mod tests {
         assert_eq!(o.pointsize, Some(256.0));
         assert_eq!(o.maxwidth, Some(500.0));
         assert_eq!(o.limitwidth, Some(false), "limitwidth=false ⇒ 即使 maxwidth>0 也不换行");
-        assert_eq!(o.padding, Some(32.0), "双数串应取第一个数（OWE 口径），而不是丢成 0");
+        assert_eq!(o.padding, Some(32.0), "双数串应取第一个数（早期实现口径），而不是丢成 0");
     }
 
     /// 缺字段时不该变：`verticalalign`/`maxwidth`/`limitwidth` 都是 Option。

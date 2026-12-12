@@ -85,8 +85,8 @@ pub struct LightUniforms {
 }
 
 impl Default for LightUniforms {
-    /// "没有灯"的**中性**状态：所有槽 `direction_type[i].w = -1`（= OWE 的未用槽标记，
-    /// `UniformSource.cpp:856-857`），其余全 0 ⇒ `PerformLighting_V1` 直接 `continue`。
+    /// "没有灯"的**中性**状态：所有槽 `direction_type[i].w = -1`（= 早期实现的未用槽标记，
+    /// ），其余全 0 ⇒ `PerformLighting_V1` 直接 `continue`。
     fn default() -> Self {
         let mut d = [0.0f32; 16];
         for i in 0..4 {
@@ -106,7 +106,7 @@ impl Default for LightUniforms {
 }
 
 impl LightUniforms {
-    /// 4 盏灯的槽位全部按 OWE 的默认值收尾（未用槽 `w = -1`）。
+    /// 4 盏灯的槽位全部按 早期实现的默认值收尾（未用槽 `w = -1`）。
     pub fn finish(&mut self, used: usize) {
         for i in used..4 {
             self.direction_type[i * 4 + 3] = -1.0;
@@ -931,10 +931,10 @@ pub enum Value {
 }
 
 /// 一趟绘制的混合方式。
-/// WE 的**材质**自己有 `blending` 字段，参考实现（OWE `PassCommon.cppm`）的映射是：
+/// WE 的**材质**自己有 `blending` 字段，参考实现（早期实现）的映射是：
 /// `translucent → SRC_ALPHA/ONE_MINUS_SRC_ALPHA`、`additive → SRC_ALPHA/ONE`、
 /// `normal`/`disabled`/认不出来的 ⇒ **关掉混合（覆盖）**。
-/// 另外对象的 `colorBlendMode=31` 会在引擎侧把它改成 `additive`（OWE `ApplyLayerColorBlend`）。
+/// 另外对象的 `colorBlendMode=31` 会在引擎侧把它改成 `additive`（早期实现 `ApplyLayerColorBlend`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blend {
     /// 关混合：直接覆盖目标（WE 的 `normal` / 没写 blending 的那些）
@@ -956,7 +956,7 @@ impl Blend {
     }
 
     /// 对象级的覆盖：`colorBlendMode=31` ⇒ 加法
-    /// ⚠ 1..30（以及 32 以上）这里是**旧行为**：当成加法兜着。OWE 的语义不是这样
+    /// ⚠ 1..30（以及 32 以上）这里是**旧行为**：当成加法兜着。早期实现的语义不是这样
     /// 。
     /// 本机 17 条壁纸的 `colorBlendMode` 只有 `0`（26 处）与 `31`（4 处）
     /// ⇒ 两条实现**逐字节等价**，
@@ -966,13 +966,13 @@ impl Blend {
     }
 
     /// `WE_CBM_MATERIAL=1` 启用的**忠实**版本（默认关）。
-    /// 依据 OWE `SceneMaterialBuilder.cpp::ApplyLayerColorBlend`：
-    /// ```text
+    /// 依据 早期实现：
+    /// `text
     /// if (color_blend_mode == 0) return None; // 什么都不做
     /// if (color_blend_mode == 31) { combos.remove(BLENDMODE); blending = "additive"; return Additive; }
     /// material.combos.insert("BLENDMODE", color_blend_mode); // 1..30：只塞编译期 combo
     /// return None; // **不动 GL 混合状态**
-    /// ```
+    /// `
     /// ⇒ 1..30 的正确语义是「材质自己的 `blending` 照旧，混合由 **shader** 里的
     /// `ApplyBlending(BLENDMODE, A=画面已画部分, B=本层颜色, opacity)` 完成」，
     /// 而不是「把这层改成加法」。旧实现（加法）会把「本该和画面做 multiply/overlay 的层」
@@ -998,10 +998,10 @@ impl Blend {
     /// `BLENDMODE` **combo** 这一步在官方资产里没有可执行样例（官方 42 处 `colorBlendMode`
     /// 全是 0），依据是**第三方参照实现**：
 ///
-    /// * OWE `SceneMaterialBuilder.cpp:48-61`（`n != 0 && n != 31` ⇒ 塞 combo、不动 GL 混合）；
+    /// * 早期实现 （`n != 0 && n != 31` ⇒ 塞 combo、不动 GL 混合）；
 ///
-    /// * LWE `CImage.cpp:750-765`（`n > 0` ⇒ 塞 combo，**连 31 也交回 shader**）。
-    /// ⇒ 本函数取两者的交集：`n > 0 && n != 31` 塞 combo（31 仍按 OWE 的"改成 additive"，
+    /// * LWE （`n > 0` ⇒ 塞 combo，**连 31 也交回 shader**）。
+    /// ⇒ 本函数取两者的交集：`n > 0 && n != 31` 塞 combo（31 仍按 早期实现的"改成 additive"，
     /// 与 0 一样不塞）——两者在这两点上一致，交集不需要裁判。
     /// `shader_blend=false`（`WE_CBM_SHADER_BLEND=0`）⇒ 完全退回旧行为，逐字节不变；默认 **true**。
     pub fn plan_of_object(
@@ -1035,10 +1035,10 @@ impl Blend {
 
 /// 一个纹理单元的上报信息（`g_Texture{N}` / `g_Texture{N}Resolution` / `g_Texture{N}Texel`）。
 /// `g_Texture{N}Resolution` 是**四分量 = (源宽, 源高, 采样宽, 采样高)**：
-/// 一手依据 OWE `UniformSource.cpp:1044-1056` 显式写
+/// 一手依据 早期实现显式写
 /// `{source_extent.x, source_extent.y, sample_extent.x, sample_extent.y}`，
 /// 而 `g_Texture{N}Texel` 才是 `(1/w, 1/h, w, h)`（同文件 1050-1056）；
-/// `SceneMaterialBuilder.cpp:400-414` 给出两个 extent 的来源：
+///  给出两个 extent 的来源：
 ///
 /// * 贴图：普通图 `{mapW, mapH, mapW, mapH}`、`mipmap_larger` 时 `{w, h, mapW, mapH}`；
 ///
@@ -1188,8 +1188,23 @@ impl Gl {
                 glow::UNSIGNED_BYTE,
                 glow::PixelUnpackData::Slice(Some(&flipped)),
             );
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            // 诊断档 `WE_TEX_MIPMAP=1`：普通图缩小到屏幕尺寸时用 mipmap 采样。
+            // WE 的层贴图带 mip 链；我们只解 mip0 时，细碎白点（SteamLogo 的“灰尘”）
+            // 在 0.67× 缩放下会走样/过亮，看起来像白色火苗；开 mipmap 后按屏幕尺度平均。
+            let mipmap = std::env::var("WE_TEX_MIPMAP").ok().as_deref() == Some("1");
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                if mipmap {
+                    glow::LINEAR_MIPMAP_LINEAR as i32
+                } else {
+                    glow::LINEAR as i32
+                },
+            );
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            if mipmap {
+                gl.generate_mipmap(glow::TEXTURE_2D);
+            }
             let wrap = if repeat {
                 glow::REPEAT as i32
             } else {
@@ -1657,7 +1672,7 @@ impl Gl {
                 gl.bind_texture(glow::TEXTURE_2D, Some(ut.tex));
                 // `g_Texture{N}Resolution` 的布局**是四个尺寸，不是尺寸+倒数**：
                 // `.xy` = 源尺寸（source extent）、`.zw` = 采样尺寸（sample extent）
-                // 依据（两处独立证据）：① 参考实现 OWE `UniformSource.cpp` 显式写
+                // 依据（两处独立证据）：① 早期实现显式写
                 // `{source_w, source_h, sample_w, sample_h}`，另有 `g_Texture{N}Texel` 才是 `(1/w,1/h,w,h)`；
                 // ② 本机 17 条壁纸的 shader 里 68 种用法全是尺寸语义，例如
                 // `vec2 offsets = 0.5 / g_Texture0Resolution.xy`（半纹素）、
@@ -1740,7 +1755,7 @@ impl Gl {
             // "为什么不能只看名字"见 `obj_alpha_on` / `carries_obj_consts` 的注释。
             // `WE_OBJ_ALPHA=1`（默认关）时它们从"无条件"改成"缺省值"；关时仍是旧的无条件下发
             // ⇒ 逐字节不变（`WE_OBJ_COLOR` 的修复一个字没动，两个开关各自独立 A/B）。
-            // `g_Opacity`：官方 shader **0 处**声明它、OWE 也没有这个名字（`SpecNames.cppm:118-122`
+            // `g_Opacity`：官方 shader **0 处**声明它、早期实现也没有这个名字（`SpecNames.cppm:118-122`
             // 只有 COLOR4/COLOR/ALPHA/USERALPHA/BRIGHTNESS）⇒ **语义无法判定**；且全仓 grep
             // 只有本行写过它 ⇒ 无论哪种口径都恒为 1.0（实测逐字节不变）。
             let obj_family_gate = obj_alpha_on() && carries_obj_consts(ctx);
@@ -1777,7 +1792,7 @@ impl Gl {
             // 我们从不喂它 ⇒ GLSL 里是 **0** ⇒ `-671 / 0 = ±Inf` ⇒ `v_TexCoord.zw` 变 Inf/NaN
             // ⇒ 混合贴图（那张插画）**永远采同一颗像素** ⇒ 一片纯色。实测 `3704273480` 主题2：
             // 大字笔画里出不来人物、默认画面≈遮罩强制关（只差 5.38%）—— 都是这一条。
-            // 语义 = 纹理降采样倍率，正常 **1.0**（参照实现 OWE 的引擎常量）。
+            // 语义 = 纹理降采样倍率，正常 **1.0**（早期实现的引擎常量）。
             // 本趟显式给了就采信（不覆盖作者/场景的值）。
             // `WE_TRS=0` 关回旧行为（逐字回到"从不喂 ⇒ 0 ⇒ Inf"），用于 A/B 与横切基准。
             let trs_on = std::env::var("WE_TRS")
@@ -1795,7 +1810,7 @@ impl Gl {
             // 在 `ctx.scalars` 里 ⇒ 这里不能无条件盖成 `(1,1,1,1)`，否则任何读 `g_Color4` 的
             // 趟乘的都是 1（现代分支 `color *= g_Color4` 形同虚设）。
             // 官方语义 = "对象常量优先、缺省才 1"：底图趟拿到对象值、特效趟拿到中性 1
-            // （依据见 `obj_color_on` 的注释；OWE `NeutralColorUniforms`）。
+            // （依据见 `obj_color_on` 的注释；早期实现 `NeutralColorUniforms`）。
             // `WE_OBJ_COLOR=1`（默认关）时才改成"缺省值"；关时仍是旧的无条件下发，逐字节不变。
             let obj_color4_given =
                 obj_color_on() && ctx.scalars.iter().any(|(k, _)| k == "g_Color4");
@@ -2097,12 +2112,12 @@ fn gl_step_check() -> bool {
 /// 分支 `color *= g_Color4;`）、`genericimage3.frag:11/176`、`genericimage4.frag:25/93`
 /// （这两条在 `main` 里**无条件**乘）、`puppettexturechannels.frag:2/26/31`、
 /// `font.frag:3/136/149`。⇒ 对象色就是 `g_Color4`。
-/// ② 参考实现 OWE —— `Scene/Pkg/Parse/Image/SceneImageObjectParser.cpp:226-237` 把对象的
+/// ② 早期实现 ——  把对象的
 /// `color`/`alpha`/`brightness` 塞进**底图（材质趟）**的 `baseConstSvs`；
-/// 而 `Scene/Pkg/Parse/Scene/SceneMaterialBuilder.cpp:61-69 NeutralColorUniforms`
+/// 而
 /// 只给**特效趟**兜 `1` ⇒ "对象常量优先，缺省才是 1"。
 /// 本开关的语义 = 把那条兜底从"无条件"改成"**缺省值**"：`ctx.scalars` 里已带 `g_Color4`
-/// 的趟（= 材质底图趟）不再被盖；没带的趟（= 特效趟等）仍补 `(1,1,1,1)` —— 与 OWE 的
+/// 的趟（= 材质底图趟）不再被盖；没带的趟（= 特效趟等）仍补 `(1,1,1,1)` —— 与 早期实现的
 /// `NeutralColorUniforms` 逐支对应。数据驱动，不看 id/名字。
 /// 关（不设 / ≠ "1"）⇒ 保留旧的无条件下发，逐字节不变。
 fn obj_color_on() -> bool {
@@ -2128,20 +2143,20 @@ fn obj_color_on() -> bool {
 /// 纯色层（`solidlayer`/`纯色`）的 alpha 就走 `g_Alpha`。
 ///
 /// * `g_Opacity`：**官方 shader 里 0 处声明**（`grep -rn "g_Opacity" ~/Downloads/wallpaper_engine/assets/shaders`
-/// 为空），OWE 也没有这个名字 ⇒ **无法判定**，不作语义主张。
+/// 为空），早期实现也没有这个名字 ⇒ **无法判定**，不作语义主张。
 ///
 /// * 特效侧只有一处：`assets/effects/opacity/shaders/effects/opacity.frag:7` 声明
 /// `g_UserAlpha`（注解 `"range":[0.01, 1]`）—— 这条是"特效趟"的材质属性，见下面的 ⚠。
-/// **出处②（参考实现 OWE，同源口径）** —— 值来自对象、且只作用在**底图趟**：
+/// **出处②（早期实现，同源口径）** —— 值来自对象、且只作用在**底图趟**：
 ///
-/// * `open-wallpaper-engine/…/Parse/Image/SceneImageObjectParser.cpp:226-239`：把对象 `color`/`alpha`/`brightness`
+/// * ：把对象 `color`/`alpha`/`brightness`
 /// 塞进 **`baseConstSvs`** 的 `G_COLOR4`/`G_COLOR`/`G_ALPHA`/`G_USERALPHA`/`G_BRIGHTNESS`
 /// （`235` = `G_ALPHA ← alpha`、`236` = `G_USERALPHA ← alpha`、`237` = `G_BRIGHTNESS ← brightness`），
 /// 再作为**底图材质趟**的 `shaderInfo.baseConstSvs`。
 ///
-/// * `…/Scene/SceneMaterialBuilder.cpp:61-69 NeutralColorUniforms`：特效趟用
+/// * ：特效趟用
 /// `G_COLOR4=(1,1,1,1)`、`G_COLOR=(1,1,1)`、`G_ALPHA=G_USERALPHA=G_BRIGHTNESS=1.0` **兜底**
-/// （调用点 `SceneImageObjectParser.cpp:1009/1099`、`SceneTextObjectParser.cpp:633`）。
+/// （调用点 、`SceneTextObjectParser.cpp:633`）。
 ///
 /// * 名字定义：`…/Pkg/SpecNames.cppm:118-122`。
 ///
@@ -2152,7 +2167,7 @@ fn obj_color_on() -> bool {
 /// `3299815325`/`3571777169` 等，见 `WE_DBG_OBJ_ALPHA` 清单）从"不透明"改成"1% 不透明"，
 /// 而官方对特效趟的取值是 **1.0**（出处② `NeutralColorUniforms`；官方注解写的默认值也是
 /// `default:1.0`，0.01 是"我们自己的兜底"造出来的，不是作者合同里的值）。
-/// ⇒ 判据改为**结构性的**「这一趟是不是携带对象常量组的那一趟」，即 OWE 的 `baseConstSvs` 趟。
+/// ⇒ 判据改为**结构性的**「这一趟是不是携带对象常量组的那一趟」，即 早期实现的 `baseConstSvs` 趟。
 fn obj_alpha_on() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| crate::flag_default_on("WE_OBJ_ALPHA"))
@@ -2195,25 +2210,25 @@ fn obj_alpha_on() -> bool {
 /// `g_KeyAlpha`→colorkey；`g_AlphaMultiply`→blend/blendgradient；`g_UserAlpha`→**只有** opacity；
 /// **`g_Alpha`/`g_Brightness` 在 `assets/effects/**` 里 0 处**（只在 `shaders/**`）。
 ///
-/// * **`g_Opacity`：官方 shader 0 处声明、OWE 也没有这个名字**（`SpecNames.cppm:118-122`
+/// * **`g_Opacity`：官方 shader 0 处声明、早期实现也没有这个名字**（`SpecNames.cppm:118-122`
 /// 只有 COLOR4/COLOR/ALPHA/USERALPHA/BRIGHTNESS）⇒ **语义无法判定**，本开关不作主张。
 ///
-/// ## ② OWE 中这些值从哪里来
+/// ## ② 早期实现中这些值从哪里来
 ///
 /// * **同一个 label `alpha` 落到哪个名字，是"材质键 → uniform 名"的映射**，不是写死的名字：
-/// `SceneMaterialBuilder.cpp:556 ResolveShaderMaterialKey`（表 `info.alias` 按每个 uniform
+/// （表 `info.alias` 按每个 uniform
 /// 注解里的 `"material"` 建）⇒ tint 的 `alpha`→`g_BlendAlpha`、colorkey 的
 /// `alpha`→`g_KeyAlpha`、blend 的 `alpha`→`g_AlphaMultiply`、opacity 的 `alpha`→`g_UserAlpha`。
 /// **这就是"不能一刀切"的出处**：那是 4 个不同 uniform，只有 `g_UserAlpha`（以及底图旧分支的
 /// `g_Alpha`/`g_Brightness`）在 `NeutralColorUniforms` 的名单里。
 ///
-/// * `SceneMaterialBuilder.cpp:61-69 NeutralColorUniforms` = **种子**：
+/// *  = **种子**：
 /// `G_COLOR4/G_COLOR/G_ALPHA/G_USERALPHA/G_BRIGHTNESS ← 中性值`（1 / 1 / 1 / 1 / 1）。
-/// 调用点：`SceneImageObjectParser.cpp:1009/1099`（内部 passthrough / final 特效节点）、
+/// 调用点：（内部 passthrough / final 特效节点）、
 /// `SceneTextObjectParser.cpp:633`（文字特效底）。
 ///
 /// * 覆盖它的显式值：材质自己的 `constantshadervalues` 走
-/// `SceneMaterialBuilder.cpp:909 LoadConstvalueImpl` → `Scene.cppm:705 SceneMaterial::SetShaderValue`
+///  →
 /// → `customShader.constValues.insert(...)`；而 `baseConstSvs` 在 `BuildMaterial` 的 `:525-527`
 /// 先落下 ⇒ **材质/场景值后落、优先**。
 ///
@@ -2250,10 +2265,10 @@ pub fn fx_alpha_on() -> bool {
 /// （`tint` 的 `g_BlendAlpha` default=1、`colorkey` 的 `g_KeyAlpha` default=0、
 /// `opacity` 的 `g_UserAlpha` default=1.0 —— 见 `we-scene-format` 的 `UniformDecl::default`）。
 ///
-/// * 出处②（参考实现 OWE）：`open-wallpaper-engine/src/Scene/Pkg/Parse/Scene/SceneMaterialBuilder.cpp:531-541`
+/// * 出处②（早期实现）：
 /// 在 `BuildMaterial` 里**先**用 `shader->default_uniforms` 播种（即注解里的 `default`），
 /// 再由 `NeutralColorUniforms`（`:61-69`）与材质/场景的 `constantshadervalues`
-/// （`LoadConstvalueImpl :909` → `Scene.cppm:705 SetShaderValue`）**后**落下覆盖
+/// （`LoadConstvalueImpl :909` → ）**后**落下覆盖
 /// ⇒ 「场景显式给了就采信、没给才落注解 default」。
 /// ⚠ 边界：我**只读到** `default_uniforms` 的**落地顺序**（先 default、后显式），
 /// 没有逐字读到"注解 default 一定进 default_uniforms"那一行的构造代码 ⇒ 该映射标注为
@@ -2263,7 +2278,7 @@ pub fn fx_alpha_on() -> bool {
 ///
 /// * **范围**只含「注解 label（`"material"` 字段）属 alpha 族」的 float —— 见 `fx_default_label`。
 /// 按 **label** 判而不是按 uniform 名硬编码：官方 `ResolveShaderMaterialKey`
-/// （`SceneMaterialBuilder.cpp:556`）就是拿注解里的 `"material"` 当别名键 ⇒ **同一个 label
+/// 就是拿注解里的 `"material"` 当别名键 ⇒ **同一个 label
 /// `alpha` 落到 `g_UserAlpha`/`g_BlendAlpha`/`g_KeyAlpha`/`g_AlphaMultiply` 四个不同名字**。
 ///
 /// * `default` 必须能解析成 f32（空串 / 颜色 `"1 1 1"` / 纹理名 `"util/white"` ⇒ 跳过，不给）。
@@ -2283,7 +2298,7 @@ pub fn fx_default_on() -> bool {
 /// `colorkey`→`g_KeyAlpha`、`blend`/`blendgradient`→`g_AlphaMultiply`）与
 /// `"brightness"` / `"Brightness"` / `"Bright"`（底图 `genericimage*.frag` 的 `g_Brightness`）。
 /// 大小写与 `Bright` 缩写都实测存在 ⇒ 大小写不敏感、`bright` 前缀也算。
-/// ⚠ 这**不是**"按 uniform 名特判"：判的是 shader **自己声明的语义键**（OWE 的别名键），
+/// ⚠ 这**不是**"按 uniform 名特判"：判的是 shader **自己声明的语义键**（早期实现的别名键），
 /// 名字是它的产物而不是输入 —— 所以往 shader 里加一个新的 alpha 族 uniform（只要 label 写对）
 /// 无需改这里的代码。
 pub fn fx_default_label(prop: &str) -> bool {
@@ -2300,27 +2315,27 @@ pub fn fx_default_label(prop: &str) -> bool {
 /// * 出处①（一手）：官方 shader 把缺省值写在同一行的 JSON 注解里，例如
 /// `assets/effects/waterwaves/shaders/effects/waterwaves.frag:17`
 /// `uniform float g_Scale; // {"material":"scale",...,"default":200,"range":[0.01,1000],...}`
-/// 同文件 `g_Speed` `default:5`(`:16`)、`g_Strength` `default:0.1`(`:19`)；
-/// `effects/shake.frag:17` `g_Amp default:0.1`；`effects/blend.frag:25-29`
-/// `g_Multiply2..6 default:1`；`effects/foliagesway.vert:8` `g_Strength default:0.4`。
+/// 同文件 `g_Speeddefault:5`(`:16`)、`g_Strengthdefault:0.1`(`:19`)；
+/// `effects/shake.frag:17g_Amp default:0.1`；`effects/blend.frag:25-29`
+/// `g_Multiply2..6 default:1`；`effects/foliagesway.vert:8g_Strength default:0.4`。
 /// 解析进 `shader::parse_shader_meta` 的 `UniformDecl::prop` / `::default`（`shader.rs:685-695`，
 /// 数值 default 走 `other.to_string` ⇒ `"200"` 可 `parse::<f32>`）。
 ///
-/// * 出处②（参考实现 OWE —— 三步，**都不筛 label**）：
+/// * 出处②（早期实现 —— 三步，**都不筛 label**）：
 ///
-/// 1. `src/Scene/Pkg/Parse/Shader/ShaderAnnot.cpp:192-202`：**每个**带注解的非纹理 uniform，
+/// 1. ：**每个**带注解的非纹理 uniform，
 /// 若 `sv_json` 有 `"default"` 且是数字 ⇒ 造标量 `ShaderValue` 并 `info->svs.insert(name, sv)`。
 ///
-/// 2. `src/Scene/Pkg/Parse/Scene/SceneMaterialBuilder.cpp:500-501`：
+/// 2. ：
 /// `shader->default_uniforms = shader_info_ref.svs.clone;`
 /// ⇒ **全部**注解 default 都进 `default_uniforms`（这一步没有任何 label / `u_` 过滤）。
 ///
-/// 3. **真正上屏那一步**（关键）：`src/Scene/VulkanRender/UniformBuffer.cpp:289-294` 把
+/// 3. **真正上屏那一步**（关键）： 把
 /// `shader.default_uniforms` 当 `defaults` 传进 `UniformBufferBinding`；
 /// `:160-174 Update` 里**先**把 `m_defaults` 每一条推进参数表、
 /// **再**推 `material.customShader.constValues` 每一条 ⇒
 /// **注解 default 先落、场景/作者的显式值后落覆盖**，且**与 label 是不是 alpha 无关**。
-/// （对照：`SceneMaterialBuilder.cpp:531-541` 那个 `!var.is_user || var.material.is_empty`
+/// （对照： 那个 `!var.is_user || var.material.is_empty`
 /// 循环其实是**用户变量索引**的顺带播种 —— `Uniform.cpp:75` 里
 /// `is_user = name.starts_with("u_")` ⇒ 只覆盖 `u_*`；本开关走的是 `UniformBuffer`
 /// 那条**全量**路径，不是它。）
@@ -2328,7 +2343,7 @@ pub fn fx_default_label(prop: &str) -> bool {
 /// * ⚠ 诚实边界：`vrento::UniformBinding::SetParameters` 的"后落覆盖"语义在外部包（未 vendor，
 /// 与上次 §9.1 的 rstd `insert` 同源）。但**调用方先 defaults 后 constValues 的顺序**
 /// 本身就是"显式值覆盖注解 default"的判据；且这与 `NeutralColorUniforms`
-/// （`SceneMaterialBuilder.cpp:61-69`，`g_Color4/g_Color/g_Alpha/g_UserAlpha/g_Brightness=1`）
+/// （，`g_Color4/g_Color/g_Alpha/g_UserAlpha/g_Brightness=1`）
 /// 先播种、`LoadConstvalue`（`:909`）后落下的语序同向。
 ///
 /// ## 判据（数据驱动，不按 id/名字/特效名特判）
@@ -2384,23 +2399,23 @@ pub fn fx_default_all_on() -> bool {
 /// （同一对在 `assets/effects/foliagesway/shaders/effects/foliagesway.vert:11-12`、
 /// `assets/presets/fern/preview/shaders/effects/foliagesway.vert:9-10` 重复出现。）
 ///
-/// * 出处②（参考实现 OWE —— 三段，逐字；与 `fx_default_all_on` 的三段**同一处**）：
+/// * 出处②（早期实现 —— 三段，逐字；与 `fx_default_all_on` 的三段**同一处**）：
 ///
-/// 1. `src/Scene/Pkg/Parse/Shader/ShaderAnnot.cpp:190-204`，非纹理 uniform 的
+/// 1. ，非纹理 uniform 的
 /// **同一个分支**里：`default` 是**字符串** ⇒ `GetJsonValue(**value, values)` 取成
 /// `Vec<float>` 再 `sv = ShaderValue(values.as_slice)`；`default` 是**数字** ⇒ 单分量。
 /// ⇒ 官方把"向量 default"与"标量 default"当**同一件事**，差别只在字面量形态；
 /// 那一步**既不筛 `material` label、也不筛类型**（`info->svs.insert(名字, sv)` 对每个
 /// 带注解的非纹理 uniform 都执行）。
 ///
-/// 2. `src/Scene/Pkg/Parse/Scene/SceneMaterialBuilder.cpp:500-501`
+/// 2.
 /// `shader->default_uniforms = shader_info_ref.svs.clone;` ⇒ 全部进 `default_uniforms`。
 ///
-/// 3. `src/Scene/VulkanRender/UniformBuffer.cpp:160-174 Update` 先推 `m_defaults`
+/// 3.  先推 `m_defaults`
 /// **再**推 `material.customShader.constValues`（作者显式值后落 ⇒ 覆盖），
 /// 注入点在 `:289-294`（`shader.default_uniforms.clone` 当 `defaults` 传进去）。
 ///
-/// * 出处③（**字面量切分规则**，一手）：`src/Core/Json.cpp:88-114` 的 `ArrayComponents`——
+/// * 出处③（**字面量切分规则**，一手）： 的 `ArrayComponents`——
 /// 字符串**含 `,`** ⇒ 按 `,` 切且每段 `trim_ascii`；否则按（单）空格切。
 /// 另 `:143-151` 数字分支接受裸数字、`:154-172` 数组分支接受 JSON 数组。
 /// ⚠ **偏差（写明）**：官方是 `split_once(" ")`，遇**连续空格**会切出空段 ⇒
@@ -2462,7 +2477,7 @@ pub fn fx_dbg_family(name: &str) -> bool {
     )
 }
 
-/// 这一趟是否携带**对象常量组**（= OWE `baseConstSvs` 对应的那一趟：对象色 + 对象 alpha 都在这里）。
+/// 这一趟是否携带**对象常量组**（= 早期实现 `baseConstSvs` 对应的那一趟：对象色 + 对象 alpha 都在这里）。
 /// 判据只用该组**自己**写下的两个名字 `g_Color4` / `g_Color`：全仓 grep 显示它们只有
 /// `lib.rs::obj_scalars`（`lib.rs:4012`/`4016`）**一处**写入 ⇒ "本趟 = 对象底图趟"这个事实
 /// 是**从数据里读**出来的，不看对象 id/名字、不按场景特判、也不新增结构体字段。
@@ -2732,16 +2747,13 @@ impl Gl {
     /// # 为什么（双出处）
     /// 官方给**图像对象每一趟**的顶点几何都是同一张卡片网格：
 ///
-    /// * ① 一手（几何构造）：`open-wallpaper-engine/src/Scene/Pkg/Parse/Scene/
-    /// SceneGeometryBuilder.cpp:19-38` `GenCardMesh`：`left = -(size.x/2)+off.x` …
+    /// * ① 一手（几何构造）：`GenCardMesh`：`left = -(size.x/2)+off.x` …
     /// `right = size.x/2+off.x` ⇒ 顶点是 **`±size/2` 的对象像素空间**；
 ///
-    /// * ② 一手（谁在用）：`.../Parse/Image/SceneImageObjectParser.cpp:325/365/372`
-    /// （底图趟 `mesh`、收尾趟 `effct_final_mesh` 都用它）；
-    /// `.../Scene/Scene/SceneNodeLayer.cpp:88-109` 里**每个特效趟**的网格都被
-    /// `Mesh->ChangeMeshDataFrom(default_mesh)` 换成同一张卡片网格，
-    /// 相机 `effect_cam` 又是 `MakeOrthographic(effect_extent.w, effect_extent.h, …)`
-    /// （同文件 `SceneImageObjectParser.cpp:600-608`）⇒ 卡片网格映射到整张 RT。
+    /// * ② 一手（谁在用）：（底图趟 `mesh`、收尾趟 `effct_final_mesh` 都用它）；
+    /// **每个特效趟**的网格都被 `Mesh->ChangeMeshDataFrom(default_mesh)` 换成同一张
+    /// 卡片网格，相机 `effect_cam` 又是 `MakeOrthographic(effect_extent.w, effect_extent.h, …)`
+    /// ⇒ 卡片网格映射到整张 RT。
     /// 我们用 **`±1` 单位四边形**，把 `scale(size/2)` 折进 MVP。两者**只在没有顶点位移时**等价；
     /// 一旦顶点着色器改 `position`（官方 shader 明确是在**对象像素**里改，例如
     /// `assets/effects/foliagesway/preview/shaders/effects/foliagesway.vert:32-33`
@@ -2749,7 +2761,7 @@ impl Gl {
     /// 同一个 `δ`：官方走 `δ` 个对象像素，我们走 `δ·(size/2)` 个对象单位 ⇒ **误差 `(size/2)` 倍**。
 ///
     /// # 边界（**不能**换的情形）
-    /// 官方文档 `open-wallpaper-engine/docs/scenejson.md:5`：`fullscreen` 才是
+    /// 官方文档：`fullscreen` 才是
     /// "**signed unit quad**"特例 —— 那种趟的 shader 直接 `gl_Position = vec4(a_Position,1.0)`
     /// （官方 `assets/shaders/effects/blur_precise_gaussian.vert` 的 `#else VERTICAL` 分支；
     /// 我们的对应物见 `wants_raw_position`）。判据只用**编译产物 + 顶点源码**：
@@ -3650,7 +3662,7 @@ impl Gl {
 
     /// 把一块 dmabuf 平面导入成 GL 贴图（`EGL_LINUX_DMA_BUF_EXT`）。
     /// 返回 `(贴图, DmaBufImage)`：**图像必须活到贴图用完**（销毁顺序：先删贴图再 `release_dma_buf`）。
-    /// `fourcc` 直接来自导出方（NV12 = 平面0 `` + 平面1 `GR88`）
+    /// `fourcc` 直接来自导出方（NV12 = 平面0  + 平面1 `GR88`）
     /// **modifier 必须原样带上** —— 本机 VAAPI 出的 NV12 带 AMD 平铺 modifier
     /// （实测 `0x200000000000901` = AMD_FMT_MOD + TILE_VER_GFX9 + TILE `GFX9_64K_S`，DCC 位=0），
     /// 当成线性布局去读画面就花了。驱动不认这个 modifier 时会直接 `EGL_BAD_PARAMETER`
@@ -4021,7 +4033,7 @@ mod tests {
     fn material_blend_mapping_matches_reference() {
         assert_eq!(Blend::of_material(Some("translucent")), Blend::Translucent);
         assert_eq!(Blend::of_material(Some("additive")), Blend::Additive);
-        // WE 的 `normal` / `disabled` / 认不出来 / 没写 ⇒ 关混合（对齐 OWE ParseBlendMode）
+        // WE 的 `normal` / `disabled` / 认不出来 / 没写 ⇒ 关混合（对齐 早期实现 ParseBlendMode）
         assert_eq!(Blend::of_material(Some("normal")), Blend::Opaque);
         assert_eq!(Blend::of_material(Some("disabled")), Blend::Opaque);
         assert_eq!(Blend::of_material(None), Blend::Opaque);
@@ -4030,7 +4042,7 @@ mod tests {
         assert_eq!(Blend::of_object(Some("translucent"), 0), Blend::Translucent);
     }
 
-    /// 第 3 轮：`colorBlendMode` 1..30 的正确语义（OWE `ApplyLayerColorBlend` 只塞 combo、
+    /// 第 3 轮：`colorBlendMode` 1..30 的正确语义（早期实现 `ApplyLayerColorBlend` 只塞 combo、
     /// **不动 GL 混合状态**）。默认仍走旧行为（加法），忠实版走 `WE_CBM_MATERIAL=1`。
     #[test]
     fn object_color_blend_mode_1_to_30_keeps_material_blending_when_faithful() {

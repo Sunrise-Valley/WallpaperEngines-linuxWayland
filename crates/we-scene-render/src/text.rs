@@ -346,7 +346,7 @@ pub fn script_body(text: &serde_json::Value) -> Option<String> {
 pub struct TextStyle<'a> {
     /// 字号（**画布像素**）
     pub font_px: f32,
-    /// 四周留白（画布像素；OWE 只用它算文字 bbox/背景块，**不参与字形摆放**）
+    /// 四周留白（画布像素；早期实现只用它算文字 bbox/背景块，**不参与字形摆放**）
     pub padding: f32,
     /// 水平对齐 `left`/`center`/`right`
     pub halign: &'a str,
@@ -427,22 +427,22 @@ pub struct TextStyle<'a> {
 }
 
 /// WE 的 `pointsize` → 字体像素的换算系数。
-/// 这条是**从参照实现抠出来的硬事实**，不是猜的：OWE
+/// 这条是**从参照实现抠出来的硬事实**，不是猜的：早期实现
 /// `Scene/Pkg/Parse/Scene/SceneTextObjectParser.cpp:36-43`
-/// ```text
+/// `text
 /// rstd::uint32_t TextPointSizeToPx(float point_size) {
 /// constexpr float kPointsizeToPx = 4.0f; // ← 就是 4
 /// if (!finite || point_size <= 0) return 1;
 /// auto px = round(point_size * kPointsizeToPx);
 /// return clamp(px, 1, 1024); // ← 上限 1024
 /// }
-/// ```
+/// `
 /// 同一份 `pointsize` 我们以前**直接当像素**用 ⇒ 字比 WE 小 4 倍
 /// （实测 `3704273480` id=691：`pointsize=256`，我们墨迹 328x162 @ (932,658)，
 /// 参照约 4 倍大）。`WE_TEXT_LAYOUT=legacy` 时可回 `k=1`（做 A/B）。
 ///
-/// ⚠ OWE 还有**上限 1024**：`pointsize=256` 正好撞上（256*4=1024）。
-/// 我们这里**不加上限**：那是 OWE 的实现细节（它的字形图集按 1024 分配），
+/// ⚠ 早期实现还有**上限 1024**：`pointsize=256` 正好撞上（256*4=1024）。
+/// 我们这里**不加上限**：那是 早期实现的实现细节（它的字形图集按 1024 分配），
 /// WE 原版没有这个可见证据；加了会让 `pointsize>256` 的场景继续偏小。
 pub fn pointsize_to_px(pointsize: f32) -> f32 {
     let k = std::env::var("WE_TEXT_PX_SCALE")
@@ -495,7 +495,7 @@ fn block_top_px(
 
 /// 光栅化：把一行/多行文字画进 `w × h` 的 RGBA 画布（**第 0 行 = 画面顶**）。
 ///
-/// 摆放口径照参照实现 OWE `Scene/Pkg/Parse/Scene/../Text/Text.cpp`
+/// 摆放口径照早期实现
 /// `TextLayouter::SetText`（1177-1213 行）：
 ///
 /// * **文字块在画布里垂直居中**（`text_top = +text_h*0.5`，`text_h = ascender − descender
@@ -509,7 +509,7 @@ fn block_top_px(
 ///
 /// * 水平：`center` ⇒ 每行在自己的行宽里居中；`left` ⇒ 画布左缘；`right` ⇒ 画布右缘。
 ///
-/// * `padding` 按 OWE 只用于 bbox/背景块，**不动字形**。
+/// * `padding` 按 早期实现只用于 bbox/背景块，**不动字形**。
 /// `style.plate = Some(pad)` 时改成“**底板对齐**”（Windows 版实测行为）：
 ///
 /// 1. 先把字形按上面的度量摆好（一行都不改），扫描出**墨迹像素包围盒**；
@@ -630,7 +630,7 @@ pub fn rasterize(
     let block_top = block_top_px(style, ascent, descent, line_h, nlines, h as f32, pad);
 
     for (li, line) in text.split('\n').enumerate() {
-        // OWE: baseline_y = text_top - ascender - li*line_height（y 向上）⇒ y 向下时相加
+        // 早期实现: baseline_y = text_top - ascender - li*line_height（y 向上）⇒ y 向下时相加
         let baseline = block_top + ascent + li as f32 * line_h;
         // 行宽（用于对齐）
         let mut line_w = 0.0f32;
@@ -1296,7 +1296,7 @@ export function update(value) {
         assert!(by0 < ty0, "bottom 的墨迹应当整体高于 top 的（{by0} < {ty0}）");
     }
 
-    /// 判据：`pointsize` → 字体像素的系数 = OWE 的 `kPointsizeToPx = 4`。
+    /// 判据：`pointsize` → 字体像素的系数 = 早期实现的 `kPointsizeToPx = 4`。
     /// 同一段文字，字号翻 4 倍 ⇒ 墨迹宽高各约 4 倍（字形等比）。
     #[test]
     fn pointsize_is_quadrupled_like_owe() {

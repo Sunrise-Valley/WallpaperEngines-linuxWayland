@@ -465,7 +465,7 @@ message RendererPluginInfo {
   // accepting a `SettingsSet`.
   repeated SettingSchema settings = 6;
   // Domain id of the installable plugin that provides this renderer
-  // component (its `plugin.toml` `[plugin].id`).
+  // component (its `plugin.toml[plugin].id`).
   string plugin_id = 7;
 }
 
@@ -695,7 +695,7 @@ message SourcePluginInfo {
   // contain newlines. Empty = no hint shown.
   string library_hint = 5;
   // Domain id of the owning installable plugin (e.g.
-  // org.waywallen.open-wallpaper-engine). Settings use the source `name`.
+  // org.example.plugin). Settings use the source `name`.
   string plugin_id = 6;
   // User-configurable settings the plugin declares via `info().settings`,
   // rendered by the generic plugin-settings page.
@@ -1077,7 +1077,7 @@ message RemoteSourceInfo {
   // Flattened filter values retained for older clients.
   repeated string tags = 5;
   string content_dir = 6;
-  // Domain id of the owning installable plugin (e.g. org.waywallen.open-wallpaper-engine).
+  // Domain id of the owning installable plugin (e.g. org.example.plugin).
   // Source settings remain keyed by this source's `id` in SettingsSet.
   string owner_plugin_id = 7;
   // Settings the source plugin declares via `info().settings`, so the UI can

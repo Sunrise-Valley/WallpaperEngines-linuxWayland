@@ -8,10 +8,10 @@
 //!
 //! 协议只有一个来回，纯文本一行：
 //!
-//! ```text
+//! `text
 //! 客户端 → $XDG_RUNTIME_DIR/wallpaper-hub-ui.sock : "show\n"
 //! 服务端 → 客户端                                  : "ok\n"
-//! ```
+//! `
 //!
 //! 判定顺序（[`claim_at`]）：
 //!

@@ -13,7 +13,7 @@
 //! ## 实现要点（踩过的坑都写在这）
 //!
 //! 1. **必须有自己的 user data 类型**（`OvSession` / `OvFrame`）：光标会话用的是
-//! `Dispatch<…SessionV1, >`，同一个接口不能再挂一份 `` —— 事件会串到光标那条路上
+//! `Dispatch<…SessionV1, >`，同一个接口不能再挂一份  —— 事件会串到光标那条路上
 //! （`buffer_size` 被写成指针归一化基准，指针坐标当场错掉）。
 //!
 //! 2. **一次只允许一个 frame 对象**（协议：`:duplicate_frame`）⇒ `inflight` 是 `Option`。

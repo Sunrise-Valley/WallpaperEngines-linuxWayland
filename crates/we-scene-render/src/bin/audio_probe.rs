@@ -6,7 +6,7 @@
 //! ① 验证 DSP（对拍 `WE_AUDIO_BANDS` 的复现口径）；
 //! ② 给渲染器造**可复现的真实音频频谱**（`WE_AUDIO_BANDS="…"` 直接回灌）。
 //! 用法：
-//! ```sh
+//! `sh
 //!
 //! # 真实音频：抓 5 秒默认输出（= 壁纸/音乐真的在响），再分析
 //! parec -d "$(pactl info | sed -n 's/^Default Sink: //p').monitor" \
@@ -14,7 +14,7 @@
 //! audio_probe cap.f32 # 每窗 16 段 + 汇总
 //! audio_probe cap.f32 --json # 汇总行（JSON，便于脚本喂 WE_AUDIO_BANDS）
 //! audio_probe cap.f32 --quiet # 只打最后一行汇总
-//! ```
+//! `
 //! `--rate` 默认 48000（本文件只做 f32le，不做重采样）。
 
 use we_scene_render::audio::{self, Spectrum, BANDS, CHANNELS, SAMPLE_RATE};

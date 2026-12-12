@@ -5,15 +5,15 @@
 //! * **内嵌图片容器**（PNG/JPEG/WebP/GIF/MP4）—— 按魔数扫描定位，尺寸从图片头读（老路，保留）
 //!
 //! * **裸像素 / DXT**（可选 LZ4 压缩）—— 按 TEXB 头部描述解（本文件新增，见 [`decode`]）
-//! 头部布局（照 `open-wallpaper-engine/src/Scene/Pkg/Parse/Image/TexImageParser.cpp`
+//! 头部布局（照
 //! 的 `LoadHeader`；实测 TEXB0002/0003）：
-//! ```text
+//! `text
 //! TEXV0005 | TEXI0001 | i32 format | u32 flags | i32 width | i32 height
 //! | i32 mapWidth | i32 mapHeight | i32 unknown | TEXB000x | i32 image_count
 //! | [i32 image_type （texb>=3 才有）] | [条件补丁（texb>=4）]
 //! 然后每个 image：i32 mip_count；每个 mip：i32 w | i32 h
 //! | [i32 lz4_flag + i32 decompressed_size （texb>=2 才有）] | i32 src_size | bytes
-//! ```
+//! `
 //! format 取值（同上）：`0=RGBA8888, 4=DXT5(BC3), 6=DXT3(BC2), 7=DXT1(BC1), 8=RG88, 9=`。
 //! ⚠ 以前这里"不猜头部、只扫魔数"，于是 DXT/ 那类只能报"不支持" —— 而本机 17 条壁纸里
 //! 有 2 条整条卡在这上面（症状是 `没有可渲染的图层（贴图可能是不支持的格式）`）。
@@ -438,7 +438,7 @@ pub fn decode(data: &[u8]) -> Result<Decoded> {
 }
 
 /// `.tex` 头部声明的 `flags` 位域（**采样状态**由它决定，不是纯装饰）。
-/// WE 的位定义（`open-wallpaper-engine/src/Scene/Pkg/Parse/Image/TexImageParser.cpp`）
+/// WE 的位定义
 /// `bit0 = noInterpolation`、`bit1 = clampUVs`，落到 GL 是
 /// `clampUVs ? CLAMP_TO_EDGE : REPEAT`、`noInterpolation ? NEAREST : LINEAR`。
 /// 我们以前**恒定** CLAMP_TO_EDGE + LINEAR ⇒ 任何没置 `clampUVs` 位的贴图在 WE 里是

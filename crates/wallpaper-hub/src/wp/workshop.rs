@@ -47,12 +47,12 @@
 //!
 //! app.rs 已接上渐进式加载（`Message::DiscoverResult` → `Task::stream(discover_thumb_stream(..))`）：
 //!
-//! ```ignore
+//! `ignore
 //! // Message::DiscoverRunSearch:
 //! //   1) 阶段一：search_entries()          → 拿到条目就 DiscoverResult（缓存命中时几十毫秒出内容）
 //! //   2) 阶段二：discover_thumb_stream()   → 后台并发下缩略图，**每下到一张就发一条消息**
 //! //      （Message::DiscoverThumb）⇒ 界面逐张补图；结束后一条 Message::DiscoverThumbsDone
-//! ```
+//! `
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

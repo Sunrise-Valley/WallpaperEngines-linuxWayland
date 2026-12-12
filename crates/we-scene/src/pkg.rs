@@ -4,11 +4,11 @@
 //!
 //! 布局（**对真实素材实测验证**，版本号随壁纸而变，本例 `PKGV0002`）：
 //!
-//! ```text
+//! `text
 //! u32 magic_len(=8) | magic(8 字节) | u32 entry_count
 //! 条目 × entry_count: u32 name_len | name(UTF-8) | u32 offset | u32 size
 //! 数据区（从 header_end 开始；条目 offset 相对 header_end）
-//! ```
+//! `
 //!
 //! 两个必须记住的点：
 //!

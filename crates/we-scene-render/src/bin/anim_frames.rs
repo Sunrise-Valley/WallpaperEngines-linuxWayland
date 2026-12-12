@@ -2,11 +2,11 @@
 //
 //! `anim_frames`：把同一条壁纸在**多个时间点**的渲染拼成一张横向拼图（"看 puppet 在动"）。
 //!
-//! ```sh
+//! `sh
 //! export LD_LIBRARY_PATH=~/.local/opt/gl/root/usr/lib/x86_64-linux-gnu
 //! we-scene-anim-frames <壁纸目录> out.png --size 1600x900 --times 0,0.5,1.0 \
 //! [--crop x0,y0,x1,y1] [--zoom 2]
-//! ```
+//! `
 //!
 //! * `--times` 用 `SceneRenderer::set_time` 把场景时间**精确**设到该秒数（动画相位确定）。
 //!

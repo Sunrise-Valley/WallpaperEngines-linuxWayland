@@ -1,10 +1,10 @@
 //! scene 的 `sound` 对象 → `pw-play` 子进程。
 //!
-//! WE 语义（照两个参考实现，`open-wallpaper-engine/src/Scene/Pkg/Parse/Sound/SoundParser.cpp`）：
+//! WE 语义（照两个参考实现，）：
 //! `sound` 是**播放列表**，一个文件播完切下一个；`playbackmode` = `loop`（顺序循环）/ `random`（随机挑）
 //! / `single`（放一个就停）；`volume` 0..1。
 //!
-//! **`mintime`/`maxtime` 不参与播放** —— OWE 把这两个值读进 `Config` 却从没用过
+//! **`mintime`/`maxtime` 不参与播放** —— 早期实现把这两个值读进 `Config` 却从没用过
 //! （waywallen 那边同样没有），本机 6 条带音频的壁纸全是 `mintime=1 / maxtime=5`，
 //! 真按它切成 1~5 秒碎片会把整首曲子剁烂。所以跟参考实现保持一致：只解析、不执行。
 //!

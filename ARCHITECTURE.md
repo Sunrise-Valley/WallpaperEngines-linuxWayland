@@ -322,10 +322,10 @@ directories are opened read-only.
 ## 7. Where the format knowledge comes from
 
 `scene.pkg` and `scene.json` are undocumented. The parsers here were derived from the
-data itself, and cross-checked line by line against public reimplementations
-(`open-wallpaper-engine`, `linux-wallpaperengine`, `wallpaper-scene-renderer`). Code
-comments cite those references by file and line where a decision depends on them — those
-paths refer to the upstream projects, which are **not** vendored in this repository.
+data itself, and cross-checked against `linux-wallpaperengine`,
+`wallpaper-scene-renderer`, and the official Windows shaders/assets. Code comments cite
+those references where a decision depends on them; none of those upstream projects are
+vendored in this repository.
 
 Where the original engine's behaviour could not be established, the code says so and puts
 the assumption behind a named constant or an env switch, so it can be A/B tested against a

@@ -210,7 +210,7 @@ mat3 inverse(mat3 m) {
 
 /// `#require <Name>` —— **WE 专有标记，不是 GLSL 预处理指令**。
 /// 原样交给 GL 会报 `preprocessor error: Illegal non-directive after #`（实测 4/17 条壁纸卡在这，
-/// 报错行就是那一行 `#require LightingV1`）。参考实现（OWE `ShaderParser.cpp`）的做法：
+/// 报错行就是那一行 `#require LightingV1`）。参考实现（早期实现）的做法：
 /// `LightingV1` 换成真正的片段，**其它名字整行注释掉**。这里对齐。
 const LIGHTING_V1: &str = r#"
 // ── #require LightingV1（WE 专有 include 标记）──
@@ -338,11 +338,11 @@ pub fn load_shader(
 
 /// 把**全局作用域**上的 `uniform` / `varying` / `attribute` 声明提到文件最前。
 /// 为什么必须做：WE 的 shader 常写成
-/// ```glsl
+/// `glsl
 /// #include "common_blur.h" // 里面的函数体就读 g_Texture0
 /// uniform sampler2D g_Texture0; // 声明却在 include 之后
-/// ```
-/// 而 GLSL 是**先声明后使用** ⇒ 直接编译报 `` `g_Texture0' undeclared ``，
+/// `
+/// 而 GLSL 是**先声明后使用** ⇒ 直接编译报  `g_Texture0' undeclared ，
 /// 整条特效链作废（症状：图层整个不见，比如 `3299815325` 的人物）。
 /// WE 自己的 shader 编译器就是把全局声明收集起来放在最前面 —— 这里照做。
 /// 只搬**单行完整声明**（`...;` 结尾）且不在 `{}` 里的行；`#if` 守卫**不跟着搬**
@@ -492,11 +492,11 @@ fn collect_idents(expr: &str, out: &mut Vec<String>) {
 }
 
 /// shader 自带元数据（WE 把"编辑器参数 ↔ uniform/combo"的映射写成 JSON 注释贴在声明后面）：
-/// ```glsl
+/// `glsl
 /// uniform float g_Threshold; // {"material":"ui_editor_properties_ray_threshold","default":0.5}
 /// uniform sampler2D g_Texture1; // {"material":"ui_editor_properties_opacity_mask","default":"util/white"}
 /// // [COMBO] {"material":"ui_editor_properties_noise","combo":"NOISE","type":"options","default":1}
-/// ```
+/// `
 /// 有了它就不用猜：场景里给的 `ui_editor_properties_*` 常量/开关，直接对到 uniform 名与 combo 名；
 /// 纹理没给时也知道该退回哪个内置资源。
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -758,27 +758,27 @@ pub fn parse_shader_meta(src: &str) -> ShaderMeta {
 
 /// 场景给的「常量键」→ shader 里的 uniform 声明。
 /// WE 的 `constantshadervalues` 键**不是** GLSL uniform 名，而是「编辑器参数键」。
-/// 参照实现 OWE 用一张**别名表**翻译它（`Scene/Pkg/Parse/Shader/ShaderAnnot.cpp:154`：
+/// 早期实现用一张**别名表**翻译它（：
 /// 每个带 `"material"` 注解的 uniform 都往 `info.alias[material] = uniform名` 里塞一条），
-/// 翻译函数是 `ResolveShaderMaterialKey`（`Scene/Pkg/Parse/Scene/SceneMaterialBuilder.cpp:556-577`）：
+/// 翻译函数是 `ResolveShaderMaterialKey`：
 ///
 /// 1. **键 == 注解里的 `material` 标签**（`Brightness` / `Channel influence` / `ui_editor_properties_*` …）
 /// ⇒ 命中；
 ///
 /// 2. 否则：uniform 名**去掉前两个字符**（`u_` / `g_`）后 == 键 ⇒ 命中
-/// （OWE 就是 `value->as_str.get(2, len)`；例：`u_brightness` ⇒ 键 `brightness`、
-/// `g_Length` ⇒ 键 `Length`）。**只考虑带注解的 uniform**（OWE 的别名表里只有它们）；
-/// 多个候选互相冲突 ⇒ **放弃**（OWE：`if (resolved.is_some && *resolved != value) return {}`）。
+/// （早期实现就是 `value->as_str.get(2, len)`；例：`u_brightness` ⇒ 键 `brightness`、
+/// `g_Length` ⇒ 键 `Length`）。**只考虑带注解的 uniform**（早期实现的别名表里只有它们）；
+/// 多个候选互相冲突 ⇒ **放弃**（早期实现：`if (resolved.is_some && *resolved != value) return {}`）。
 /// ⚠ 我们以前**只认第 1 条** ⇒ 用第 2 种写法写的趟常量被**静默丢掉**，那一趟"在跑但量不对"
 /// （uniform 停在注解默认值或 0）—— 是最难查的一类"特效没生效"。
-/// 第 1 条优先：两条都能命中时以标签为准（与 OWE 的别名表先查标签一致）。
+/// 第 1 条优先：两条都能命中时以标签为准（与 早期实现的别名表先查标签一致）。
 pub fn find_uniform_for_key<'a>(meta: &'a ShaderMeta, key: &str) -> Option<&'a UniformDecl> {
     if let Some(u) = meta.uniforms.iter().find(|u| u.prop == key) {
         return Some(u);
     }
     let mut hit: Option<&UniformDecl> = None;
     for u in &meta.uniforms {
-        // 只考虑带注解的 uniform（= OWE 别名表里的那些）
+        // 只考虑带注解的 uniform（= 早期实现别名表里的那些）
         if u.prop.is_empty() || u.name.len() <= 2 {
             continue;
         }
@@ -787,7 +787,7 @@ pub fn find_uniform_for_key<'a>(meta: &'a ShaderMeta, key: &str) -> Option<&'a U
             continue;
         }
         match hit {
-            // 歧义：两个不同的 uniform 都能命中同一个键 ⇒ 与 OWE 一致地放弃
+            // 歧义：两个不同的 uniform 都能命中同一个键 ⇒ 与 早期实现一致地放弃
             Some(prev) if prev.name != u.name => return None,
             Some(_) => {}
             None => hit = Some(u),
@@ -1660,7 +1660,7 @@ fn expr_width(types: &std::collections::HashMap<String, String>, a: &str) -> Opt
 /// **默认关**（`WE_GLSL_SCALAR_PROMOTE=1` 才生效）。为什么需要：
 ///
 /// * 官方管线的编译目标是 **HLSL**，不是 GLSL —— 逐字出处
-/// `open-wallpaper-engine/docs/shader.md:3`：
+/// `早期实现/docs/shader.md:3`：
 /// "Shaders are written in GLSL version 120 with a few minor exceptions. They are then
 /// translated into HLSL dynamically and compiled as shader model 3.0."
 /// ⇒ 官方的 shader 源码**从不进 GLSL 编译器**。
@@ -2085,7 +2085,7 @@ void main() { }
         );
     }
 
-    /// 常量键 → uniform 的两种写法都要认（对齐 OWE `ResolveShaderMaterialKey`）。
+    /// 常量键 → uniform 的两种写法都要认（对齐 早期实现 `ResolveShaderMaterialKey`）。
     #[test]
     fn find_uniform_for_key_accepts_label_and_u_stripped_spelling() {
         let src = r#"
@@ -2115,7 +2115,7 @@ void main() { }
             find_uniform_for_key(&m, "channelMultiplier").unwrap().name,
             "u_channelMultiplier"
         );
-        // 没有注解的 uniform 不参与写法 2（OWE 的别名表里只有带 material 的那些）
+        // 没有注解的 uniform 不参与写法 2（早期实现的别名表里只有带 material 的那些）
         assert!(find_uniform_for_key(&m, "ModelViewProjectionMatrix").is_none());
         // 两边都认不出来 ⇒ None（场景里写错/引擎级键，如 blur_combine 的 compositecolor）
         assert!(find_uniform_for_key(&m, "compositecolor").is_none());
@@ -2126,7 +2126,7 @@ void main() { }
         );
     }
 
-    /// 写法 2 出现**歧义**（两个不同 uniform 都能命中）时，与 OWE 一致地**放弃**。
+    /// 写法 2 出现**歧义**（两个不同 uniform 都能命中）时，与 早期实现一致地**放弃**。
     #[test]
     fn find_uniform_for_key_gives_up_on_ambiguity() {
         let src = r#"
@@ -2547,7 +2547,7 @@ void main() { }
     /// 真实素材：官方 `assets/effects/foliagesway/shaders/effects/foliagesway.vert:25`
     /// （`pow(abs(sines), g_Power)`，`sines` 是 `vec4`、`g_Power` 是 `uniform float`）。
     /// 出处：HLSL `pow` 的类型表（x 可 vector、y 是 float、ret 同 x 维度）+
-    /// WE 官方管线是 GLSL120→HLSL→SM3.0（`open-wallpaper-engine/docs/shader.md:3`）。
+    /// WE 官方管线是 GLSL120→HLSL→SM3.0（`早期实现/docs/shader.md:3`）。
     #[test]
     fn scalar_arg_is_broadcast_to_the_vector_width() {
         let src = "uniform float g_Power;\nvoid main() {\n\tvec4 sines = abs(vec4(1.0));\n\tsines = pow(abs(sines), g_Power) * sign(sines);\n}\n";

@@ -876,7 +876,7 @@ mod serve {
                 crate::Wall::normalize_global(-40.0, 5000.0, (1920.0, 1080.0)),
                 (0.0, 1.0)
             );
-            // `buffer_size` 还没来 ⇒ 屏幕中心（WE/OWE 的"指针总有位置"语义）
+            // `buffer_size` 还没来 ⇒ 屏幕中心（WE 的"指针总有位置"语义）
             assert_eq!(crate::Wall::normalize_global(10.0, 10.0, (0.0, 0.0)), (0.5, 0.5));
         }
 
@@ -2681,7 +2681,7 @@ impl Wall {
     /// 全局指针坐标归一化：`position` 是**输出缓冲像素**（含 transform），除以捕获会话报的
 /// `buffer_size` 得 `[0,1]`。因为 `buffer = logical × scale` ⇒ `x/buffer == (x/scale)/logical`，
 /// 与 `mouse_from_surface`（用逻辑尺寸归一化）**同口径** ⇒ 两条路的数值可以直接对账。
-/// 基准还没拿到（0x0）时返回屏幕中心（= WE/OWE "指针总有位置"的语义）。
+/// 基准还没拿到（0x0）时返回屏幕中心（= WE "指针总有位置"的语义）。
 fn normalize_global(x: f32, y: f32, base: (f32, f32)) -> (f32, f32) {
     let (bw, bh) = base;
     if !(bw > 0.0) || !(bh > 0.0) {
@@ -2934,6 +2934,14 @@ impl Wall {
                 // 新表面是空的：省电档的静态帧也随旧表面一起没了 ⇒ 必须重新出一帧
                 // （否则 `scene_static_hold` 还挂着 true，新表面永远收不到 buffer）。
                 self.scene_static_hold = false;
+                // 旧表面上的 frame 回调永远不会再回来了 ⇒ 撤掉，否则新表面要白等
+                // 一次兜底超时（`request_frame_cb` 看到 `frame_cb` 还挂着就不挂新的）。
+                self.cancel_frame_cb();
+                // **交帧冻结也必须一起解除**：冻结的前提是"合成器不再给旧表面送回调，
+                // 先停在最后一帧"，可旧表面已经被合成器关掉、新表面还没有任何 buffer，
+                // 继续冻结就是纯黑屏。实测：交帧挂起冻结 → 显示器热插拔重建表面 →
+                // 黑屏直到重启。Recreate 分支的前提就是没有在途交帧，解除是安全的。
+                self.clear_commit_stall("表面重建");
                 self.fade_t_apply = Some(std::time::Instant::now());
                 let s = self.surfaces.remove(index);
                 println!(

@@ -16,25 +16,15 @@
 //!
 //! ## 两种 JSON 写法都支持
 //!
-//! * **注释** —— OWE 自己的 json 适配层单测
-//! `open-wallpaper-engine/tests/tests/core/json_adapter_tests.cpp:30-42`
-//! `Tests/JsonAdapter.CommentsRequireExplicitOption`：
-//! `EXPECT_TRUE(owe::ParseJson("/* comment */ null").is_err);` 与
-//! `ParseJson("{/* comment */ \"value\": 1 // line\n}", { .allow_comments = true })` 成功
-//! ⇒ `rstd::json` 的默认是**不允许注释**，但它的方言里 `//` 与 `/* */` 都合法；
-//! OWE 在 4 处显式打开：`src/Scene/Pkg/Parse/Puppet/MdlParser.cpp:1184`、
-//! `src/Scene/SceneWallpaper.cpp:182`、`src/Web/Manifest.cpp:41`、
-//! `src/Core/UserProperty.cpp:53`（都是 `{ .allow_comments = true }`）。
-//! ⚠ 交底：OWE 加载 `effect.json` 的那条路（`src/Scene/Pkg/SceneObj/ImageObject.cpp:17-19`
-//! 的 `LoadJsonFile` → `ReadJsonFile(vfs, path)`）用的是**默认 ParseOptions**，所以
-//! **OWE 在这 25 个官方 effect.json 上也是解析失败的** —— 这条证据只能证明"WE 方言允许注释、
-//! OWE 有开关但漏在 effect.json 路径上"，不能证明"OWE 读得了"。
+//! * **注释** —— 官方 WE 的 JSON 方言允许注释（本机官方 assets 的 `effect.json`
+//!   就带注释）。早期实现的 json 适配层有显式的 `allow_comments` 开关，但它加载
+//!   `effect.json` 的那条路用的是默认 `ParseOptions` ⇒ **它自己也读不了这 25 个
+//!   effect.json**。所以这条证据只能证明"WE 方言允许注释、需要自己开开关"，
+//!   不能证明任何现成解析器能直接读。
 //!
-//! * **`null` 当空** —— OWE `MaterialPass::FromJson`
-//! （`src/Scene/Pkg/SceneObj/Material.cpp:134-144`）：
-//! `if (auto values = json.get("constantshadervalues"_str); values.is_some) { auto object = (*values)->as_object; if (object.is_some) … }`
-//! ⇒ `null` 时 `as_object` 取不到，**整块跳过、不报错**；同一语义在
-//! `src/Core/Json.cpp:250-258` 的 `GetJsonValue`：成员是 `null` 就 `return false`（= "没给"）。
+//! * **`null` 当空** —— 早期实现的 `MaterialPass::FromJson`：`null` 时取不到
+//!   `as_object`，**整块跳过、不报错**；同一语义在它的 `GetJsonValue` 里：成员是
+//!   `null` 就 `return false`（= "没给"）。
 //!
 //! ## 开关（**默认关**：不设 或 ≠ `"1"`）
 //!

@@ -9,11 +9,11 @@
 //! 这个探针直接调模拟器，与渲染解耦 ⇒ 数字稳定、可复现。
 //!
 //! 用法：
-//! ```sh
+//! `sh
 //! particle-probe <preset.json> [--frames 300] [--dt 0.033333] \
 //! [--origin "x y z"] [--scale "sx sy"] [--ov '<instanceoverride json>'] \
 //! [--label 名字] [--origin-abs "x y z"]
-//! ```
+//! `
 //! 每次打印**三列**（同一份预设、同一个 override）：
 //! · `改前(LEGACY 两轮都关)` = `WE_PARTICLE_LEGACY=1` —— 上次的 A/B 口径（两轮一起关）
 //! · `改前(只关本次)` = `WE_PARTICLE_OPS_OFF=1` —— **本次真正的改前**

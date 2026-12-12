@@ -2,10 +2,10 @@
 //
 //! CLI：把某个 WE 壁纸目录的 `scene` 渲染成一张 PNG（用来肉眼验收 / 回归）。
 //!
-//! ```sh
+//! `sh
 //! export LD_LIBRARY_PATH=~/.local/opt/gl/root/usr/lib/x86_64-linux-gnu
 //! we-scene-render <壁纸目录> out.png [宽] [--size WxH] [--frames N]
-//! ```
+//! `
 //!
 //! `--size 2560x1440` 用来和**实况**逐像素对比（内核按物理尺寸渲染）；不给就按场景比例推高度。
 //! `--frames N` 连续渲 N 帧只留末帧（时钟每帧 +1/30 秒）⇒ 采样动画相位就靠它。

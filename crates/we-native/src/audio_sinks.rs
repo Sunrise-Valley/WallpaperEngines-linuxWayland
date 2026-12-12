@@ -78,7 +78,7 @@ impl Default for SinkSel {
 /// **纯函数**：解析 `pactl list sinks` 的长格式输出。
 ///
 /// 形态（实测本机 PipeWire 1.6.9）：
-/// ```text
+/// `text
 /// Sink #593
 /// State: IDLE
 /// Name: alsa_output.pci-0000_09_00.1.hdmi-stereo
@@ -87,7 +87,7 @@ impl Default for SinkSel {
 /// Monitor Source: alsa_output.pci-0000_09_00.1.hdmi-stereo.monitor
 /// ...
 /// device.description = "..." ← 属性行**不算** Description
-/// ```
+/// `
 /// 规则：`Sink #<id>` 起一块；块内取 `Name:` / `Description:` / `Monitor Source:`。
 /// 没有名字的残块直接丢；缺 `Description` 用名字兜底；缺 `Monitor Source` 用 `<name>.monitor` 兜底。
 /// 空输入 ⇒ 空 vec（不 panic）。

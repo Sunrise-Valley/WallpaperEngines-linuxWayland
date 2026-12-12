@@ -4,24 +4,24 @@
 //!
 //! ## 为什么是 16 段
 //! WE 的粒子音频响应吃的是**场景音频平均谱**，而它的分辨率就是 16：
-//! `open-wallpaper-engine/src/Scene/Pkg/Parse/Particle/ParticleRuntime.cppm:239`
-//! `array<float, 16> audio_average`；`Scene.cppm:2468` 的 `SceneAudioAverage` 也是
+//!
+//! `array<float, 16> audio_average`； 的 `SceneAudioAverage` 也是
 //! `array<Atomic<f32>, 16>`。所以 `ParticleAudioResponse.frequency`（`audiofrequencystart/end`）
-//! **是这 16 段数组的下标**（默认 `[0,15]` = 全段，见 `ParticleRuntime.cppm:44-46`）。
+//! **是这 16 段数组的下标**（默认 `[0,15]` = 全段，见 ）。
 //! 本机数据也对得上：`2481886649` 的三条预设只写 `audioprocessingfrequencyend: 15`。
 //!
-//! ## 谱是怎么算出来的（照 OWE 的 `AudioResponse` + `SceneAudioResponse` 移植）
+//! ## 谱是怎么算出来的（照 早期实现的 `AudioResponse` + `SceneAudioResponse` 移植）
 //!
-//! 1. 48kHz / 立体声 PCM → 每声道 FFT（OWE 用 2089 点 DFT + 1392 点分析窗；我们用 2048 点
+//! 1. 48kHz / 立体声 PCM → 每声道 FFT（早期实现用 2089 点 DFT + 1392 点分析窗；我们用 2048 点
 //! radix-2 + Hann 窗 —— 段能量口径一致，只是快得多、泄漏更少，见本文件 `kNoteDsp`）。
 //!
 //! 2. FFT bin（1..1024）→ **64 段**：`coordinate = (bin-1)/(bins-1)`、
 //! `band = min(coordinate^0.25 × 64, band+1)`、权重 `sqrt(0.501 - 0.499·cos(π·coordinate))`、
-//! 段内取 **max**（OWE `AudioResponse.cpp:52-70`）。
+//! 段内取 **max**（早期实现）。
 //!
-//! 3. 64 段 → 逐声道 16 段（8 段取 max，OWE `SceneAudioResponse.cpp:40-51`），左右取平均。
+//! 3. 64 段 → 逐声道 16 段（8 段取 max，早期实现），左右取平均。
 //!
-//! 4. **包络归一化 + 平滑**（OWE `SceneAudioResponse.cpp:117-164`）：16 组各自跟峰、
+//! 4. **包络归一化 + 平滑**（早期实现）：16 组各自跟峰、
 //! 峰值下限 = 0.333 × 全局峰、归一化后再按 20/s 平滑 + 40/s 限速 ——
 //! 这一步是**必须**的：本机三条音频预设用的 `bounds` 是 `"0.5 1"` / `"0.8 1"`，
 //! 只有归一化到 ~0..1 的量纲才可能越过它们（原始幅度在 1e-3 量级 ⇒ 永远不动）。
@@ -49,15 +49,15 @@ use std::sync::{Mutex, OnceLock};
 
 /// 频段数（= WE 的 `audio_average` 长度）
 pub const BANDS: usize = 16;
-/// 采样率（OWE `kSampleRate`）
+/// 采样率（早期实现 `kSampleRate`）
 pub const SAMPLE_RATE: u32 = 48_000;
-/// 声道数（OWE `kChannels`）
+/// 声道数（早期实现 `kChannels`）
 pub const CHANNELS: usize = 2;
 /// FFT 窗长（样本/声道）
 pub const FFT_N: usize = 2048;
 /// 每窗前进的样本数（50% 重叠 ⇒ 48k 下 46.9 次/秒）
 const HOP: usize = FFT_N / 2;
-/// OWE `kResponseBins`
+/// 早期实现 `kResponseBins`
 pub const RESPONSE_BINS: usize = 64;
 /// 可用的幅度 bin 数（FFT 正频率半边）
 const SPECTRUM_BINS: usize = FFT_N / 2;
@@ -65,7 +65,7 @@ const SPECTRUM_BINS: usize = FFT_N / 2;
 /// 一次频谱快照。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spectrum {
-    /// 16 段能量（已按 OWE 的包络归一化 ⇒ 量纲 ~0..1+）
+    /// 16 段能量（已按 早期实现的包络归一化 ⇒ 量纲 ~0..1+）
     pub bands: [f32; BANDS],
     /// 总能量指示（16 段均值），给"节奏/整体强度"用
     pub level: f32,
@@ -90,7 +90,7 @@ impl Spectrum {
         self.bands.iter().any(|b| *b > 0.0)
     }
 
-    /// OWE `AudioResponseScale`（`ParticleEmitter.cpp:60-82`）取的那个"段均值"：
+    /// 早期实现 `AudioResponseScale`（`ParticleEmitter.cpp:60-82`）取的那个"段均值"：
     /// `frequency` 是**段下标**（四舍五入后夹到 0..15），闭区间平均。
     pub fn range_mean(&self, freq: [f32; 2]) -> f32 {
         let idx = |v: f32| -> usize {
@@ -416,7 +416,7 @@ impl Fft {
             let a = -2.0 * std::f32::consts::PI * k as f32 / n as f32;
             tw.push((a.cos(), a.sin()));
         }
-        // Hann 窗（OWE 不用时域窗；我们加窗是为了让"低音鼓"别糊到全 16 段）
+        // Hann 窗（早期实现不用时域窗；我们加窗是为了让"低音鼓"别糊到全 16 段）
         let hann = (0..n)
             .map(|i| {
                 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / n as f32).cos()
@@ -458,14 +458,14 @@ impl Fft {
     }
 }
 
-/// PCM → 16 段频谱（OWE `ResponseEngine` + `ResponseProcessor` 的移植）。
+/// PCM → 16 段频谱（早期实现 `ResponseEngine` + `ResponseProcessor` 的移植）。
 pub struct Analyzer {
     fft: Fft,
     /// 最近 `FFT_N` 帧（每声道一份）
     hist: [Vec<f32>; CHANNELS],
     /// 还没凑够一个 hop 的样本
     pend: [Vec<f32>; CHANNELS],
-    /// 单声道混合（保持每声道独立是为了对齐 OWE 的 left/right 分组）
+    /// 单声道混合（保持每声道独立是为了对齐 早期实现的 left/right 分组）
     envelopes: [f32; BANDS],
     smooth_history: [f32; RESPONSE_BINS * 2],
     output_history: [f32; RESPONSE_BINS * 2],
@@ -477,9 +477,9 @@ const ENVELOPE_FLOOR: f32 = 0.001;
 const PEAK_FLOOR_RATIO: f32 = 0.333;
 const SMOOTH_RATE: f32 = 20.0;
 const RESPONSE_RATE: f32 = 40.0;
-/// 包络分组的组大小：128 个值（左 64 + 右 64）÷ 16 组（OWE `SceneAudioResponse.cpp:119-126` 的 `group * 8`）
+/// 包络分组的组大小：128 个值（左 64 + 右 64）÷ 16 组（早期实现的 `group * 8`）
 const GROUP: usize = RESPONSE_BINS * 2 / BANDS; // 8
-/// 64 → 16 的分组大小（OWE `MaxPool<16,64>`）
+/// 64 → 16 的分组大小（早期实现 `MaxPool<16,64>`）
 const POOL: usize = RESPONSE_BINS / BANDS; // 4
 
 impl Default for Analyzer {
@@ -547,7 +547,7 @@ impl Analyzer {
                 let mut band = 0usize;
                 for bin in 1..SPECTRUM_BINS {
                     let coordinate = (bin - 1) as f32 / (SPECTRUM_BINS - 1) as f32;
-                    // OWE：band 单调不减（低段不被后面的 bin 抢回去）
+                    // 早期实现：band 单调不减（低段不被后面的 bin 抢回去）
                     let candidate = (coordinate.powf(0.25) * RESPONSE_BINS as f32) as usize;
                     band = candidate.min(band + 1).min(RESPONSE_BINS - 1);
                     let angle = std::f32::consts::PI * coordinate;
@@ -562,7 +562,7 @@ impl Analyzer {
         }
         self.generation += 1;
 
-        // ② 无信号：输出全 0（OWE 也是直接 `BuildBuffers({})` 返回，不动历史）
+        // ② 无信号：输出全 0（早期实现也是直接 `BuildBuffers({})` 返回，不动历史）
         if !has_signal {
             let zero = Spectrum {
                 generation: self.generation,
@@ -573,7 +573,7 @@ impl Analyzer {
             return zero;
         }
 
-        // ③ 128 值 = 左 64 + 右 64；包络归一化 + 平滑（OWE `SceneAudioResponse.cpp:117-164`）
+        // ③ 128 值 = 左 64 + 右 64；包络归一化 + 平滑（早期实现）
         let mut input = [0.0f32; RESPONSE_BINS * 2];
         input[..RESPONSE_BINS].copy_from_slice(&bands64[0]);
         input[RESPONSE_BINS..].copy_from_slice(&bands64[1]);
@@ -582,7 +582,7 @@ impl Analyzer {
         let mut global_peak = 0.0f32;
         for group in 0..BANDS {
             let mut peak = 0.0f32;
-            // OWE 把 128 个值（左 64 + 右 64）按 **8 个一组** 分成 16 组算包络
+            // 早期实现把 128 个值（左 64 + 右 64）按 **8 个一组** 分成 16 组算包络
             // （`SceneAudioResponse.cpp:117-126`：`group = index / 8`，与下面的 `GROUP` 一致），
             // 注意这和"64 → 16 取 max"（`MaxPool`，比例 4）不是同一个分组。
             for offset in 0..GROUP {
@@ -604,7 +604,7 @@ impl Analyzer {
             publish_channels([0.0; BANDS], [0.0; BANDS]);
             return zero;
         }
-        // 重新出现音频：包络直接顶到 1（OWE:131-133 的"冷启动"分支）
+        // 重新出现音频：包络直接顶到 1（早期实现:131-133 的"冷启动"分支）
         if self.envelopes.iter().all(|e| *e <= ACTIVITY_THRESHOLD) {
             self.envelopes = [1.0; BANDS];
         }
@@ -633,7 +633,7 @@ impl Analyzer {
             let delta = self.smooth_history[index] - self.output_history[index];
             self.output_history[index] += delta.clamp(fall_limit, rise_limit);
         }
-        // ④ 64 → 16（每 4 段取 max，OWE `MaxPool<16,64>`），左右取平均
+        // ④ 64 → 16（每 4 段取 max，早期实现 `MaxPool<16,64>`），左右取平均
         let out16 = |base: usize| -> [f32; BANDS] {
             let mut o = [0.0f32; BANDS];
             for i in 0..BANDS {
@@ -968,7 +968,7 @@ mod tests {
         // ⇒ 必须与其它动频谱的测试串行，且退出时复位（见 `SpectrumGuard` 注释）
         let _g = spectrum_guard();
         let mut a = Analyzer::new();
-        // 3 秒 440Hz，音量 0.5。⚠ 前 ~1.2 秒是**冷启动**（OWE `SceneAudioResponse.cpp:131-133`
+        // 3 秒 440Hz，音量 0.5。⚠ 前 ~1.2 秒是**冷启动**（早期实现
         // 把包络一次顶到 1.0，再按 0.5×frame_scale 往下追峰）⇒ 要看稳态得跑够长。
         let sr = SAMPLE_RATE as f32;
         let mut pcm = Vec::new();

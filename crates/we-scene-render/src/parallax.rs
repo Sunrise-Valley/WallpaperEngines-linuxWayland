@@ -2,14 +2,14 @@
 //
 //! 相机视差：`general.cameraparallax*` + 对象 `parallaxDepth`。
 //! 本模块是这一条的**唯一落地点**（以前 `parallax_disp` 只是个没接线的桩）。
-//! 公式与规则**照 OWE**（`Scene/Pkg/Parse/Uniform/UniformSource.cpp` +
+//! 公式与规则**照 早期实现**（ +
 //! `SceneObj/SceneDocument.cppm:19-45`，逐行出处见 `docs/reference-implementation-notes.md` §5）：
 //!
-//! ```text
-//! mouse = diag(1,-1)·(0.5 − pointer) ⊙ sceneOrtho · mouse_influence // OWE:380-381
-//! offset(scene) = (node_xy − camera_xy + mouse) ⊙ depth · amount // OWE:383-385
-//! ```
-//! 三条语义（OWE 独有、LWE 没有，我们取 OWE —— 文档 §5.3/§6.6 的结论）：
+//! `text
+//! mouse = diag(1,-1)·(0.5 − pointer) ⊙ sceneOrtho · mouse_influence // 早期实现:380-381
+//! offset(scene) = (node_xy − camera_xy + mouse) ⊙ depth · amount // 早期实现:383-385
+//! `
+//! 三条语义（早期实现独有、LWE 没有，我们取 早期实现 —— 文档 §5.3/§6.6 的结论）：
 //!
 //! * **缺省 + 正交场景 ⇒ depth = {1,1}**（`kImplicitOrthographicParallaxDepth`）；
 //!
@@ -18,7 +18,7 @@
 //! * **父链传播**：自己没有 `parallaxDepth` 时向上找最近的\"作者化祖先\"，
 //! 中间任何一层 `disablepropagation` 就停（`LogicalParallaxState`）。
 //! 透视场景 + 无作者深度 ⇒ 该层**无视差**（我们用 `ortho_implicit=false` 表达）。
-//! `delay` 用 OWE 的**速率**模型（`Advance`，`UniformSource.cpp:417-438`）：它不是时间常数
+//! `delay` 用 早期实现的**速率**模型（`Advance`，）：它不是时间常数
 //! 而是响应速率 —— 0 = 立刻吸附、1 ≈ 6.67/s、2 ≈ 3.33/s、≥3 = 不跟随（冻结）。
 //! LWE 的 `delay*dt` 逐帧插值会随帧率漂移，不用。
 //!
@@ -39,7 +39,7 @@ pub struct Cfg {
 
 impl Default for Cfg {
     fn default() -> Self {
-        // OWE `UniformCameraParallax` 的结构体默认值（`UniformSource.cppm:148-153`）
+        // 早期实现 `UniformCameraParallax` 的结构体默认值
         Cfg {
             enable: false,
             amount: 0.5,
@@ -55,7 +55,7 @@ pub struct State {
     pub cfg: Cfg,
     /// 平滑后的鼠标位（初始 = 中性 0.5,0.5）
     pub pointer: [f32; 2],
-    /// 上一帧的平滑鼠标位（OWE 的 `pointer_last`；给跟手速度类 shader）
+    /// 上一帧的平滑鼠标位（早期实现的 `pointer_last`；给跟手速度类 shader）
     pub pointer_last: [f32; 2],
     /// 场景正交尺寸（= 画布宽高；`Ortho`）
     pub ortho: [f32; 2],
@@ -77,7 +77,7 @@ impl State {
         }
     }
 
-    /// 每帧推进 `pointer`（OWE `Advance` 的速率模型）。
+    /// 每帧推进 `pointer`（早期实现 `Advance` 的速率模型）。
     pub fn advance(&mut self, target: [f32; 2], dt: f32) {
         self.pointer_last = self.pointer;
         self.pointer = advance(self.pointer, target, self.cfg.delay, dt);
@@ -113,7 +113,7 @@ impl State {
     }
 }
 
-/// `pointer` 的平滑推进（OWE `UniformSource.cpp:417-438`）。
+/// `pointer` 的平滑推进（早期实现）。
 ///
 /// `delay ≤ 0` ⇒ 立刻吸附；`delay ≥ 3` ⇒ 完全不跟随（速率 0）；中间线性：
 /// `rate = 10·max(1 − delay/3, 0)`（1/s），`t = min(rate·dt, 1)`。
@@ -158,7 +158,7 @@ pub fn offset(
     ]
 }
 
-/// `g_ParallaxPosition`（`UniformSource.cpp:738-745`）：`0.5 + diag(1,-1)·(pointer−0.5)·influence`。
+/// `g_ParallaxPosition`：`0.5 + diag(1,-1)·(pointer−0.5)·influence`。
 pub fn position_uniform(pointer: [f32; 2], enable: bool, influence: f32) -> [f32; 2] {
     if !enable {
         return [0.5, 0.5];
@@ -171,7 +171,7 @@ pub fn position_uniform(pointer: [f32; 2], enable: bool, influence: f32) -> [f32
     ]
 }
 
-/// 对象 `parallaxDepth` 的**有效值**（OWE `SceneDocument.cppm:19-45` 的规则集）。
+/// 对象 `parallaxDepth` 的**有效值**（早期实现的规则集）。
 ///
 /// * `authored = Some(v)`：作者值；`{0,0}` ⇒ 冻结（原样返回 `{0,0}`）。
 ///
@@ -190,7 +190,7 @@ pub fn depth_effective(authored: Option<[f32; 2]>, ortho_implicit: bool) -> [f32
 }
 
 /// 父链传播：自己没有 `parallaxDepth` 时向上找最近的作者化祖先
-/// （OWE `LogicalParallaxState`：中间任一层 `disablepropagation` ⇒ 停）。
+/// （早期实现 `LogicalParallaxState`：中间任一层 `disablepropagation` ⇒ 停）。
 ///
 /// `chain` = 由内到外的 `(depth 字符串, disable_propagation)`；返回值同时告知
 /// 是否找到作者值（`None` = 整条链都没有 ⇒ 走 implicit 规则）。
@@ -223,7 +223,7 @@ mod tests {
         // 鼠标在左上角 ⇒ (0.5-0)=+0.5 的 x 项、y 取反后 = -0.5
         let m = mouse_term([0.0, 0.0], [4000.0, 2000.0], 1.0);
         assert!(close(m, [2000.0, -1000.0]), "{m:?}");
-        // influence=0 ⇒ 没有鼠标项（OWE 的 `m_mouse_parallax ? mouse_influence : 0`）
+        // influence=0 ⇒ 没有鼠标项（早期实现的 `m_mouse_parallax ? mouse_influence : 0`）
         assert!(close(mouse_term([0.0, 0.0], [4000.0, 2000.0], 0.0), [0.0, 0.0]));
         // 中位 = 中性
         assert!(close(mouse_term([0.5, 0.5], [4000.0, 2000.0], 1.0), [0.0, 0.0]));

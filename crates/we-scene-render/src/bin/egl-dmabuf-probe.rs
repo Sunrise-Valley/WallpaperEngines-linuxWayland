@@ -1,10 +1,10 @@
 //! 探针：本机 EGL/驱动**能不能把 GL 渲染结果导出成 dmabuf**（0 拷贝方案的地基）。
 //!
 //! 跑法（需要 LD_LIBRARY_PATH 指向无 root 提出来的加载器）：
-//! ```text
+//! `text
 //! export LD_LIBRARY_PATH="$HOME/.local/opt/gl/root/usr/lib/x86_64-linux-gnu"
 //! cargo run --offline --bin egl-dmabuf-probe
-//! ```
+//! `
 //!
 //! 它做的事：EGL 初始化（surfaceless）→ 建一张 GL 贴图 + FBO → 渲个纯色 →
 //! `eglCreateImage(EGL_GL_TEXTURE_2D)` → `eglExportDMABUFImageQueryMESA/MESA`
