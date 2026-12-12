@@ -7,6 +7,7 @@
 <p align="center"><strong><a href="README.md">中文</a> | <a href="README.en.md">English</a></strong></p>
 
 <p align="center">
+  <a href="https://sunrise-valley.github.io/wallpaper-hub/"><img alt="Official website" src="https://img.shields.io/badge/website-wallpaper--hub-0f766e"></a>
   <a href="https://github.com/Sunrise-Valley/wallpaper-hub/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Sunrise-Valley/wallpaper-hub/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Sunrise-Valley/wallpaper-hub"></a>
   <img alt="License: MIT" src="https://img.shields.io/github/license/Sunrise-Valley/wallpaper-hub">
@@ -35,6 +36,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [官网](https://sunrise-valley.github.io/wallpaper-hub/) | 功能介绍、安装包、兼容性矩阵与常见问题 |
 | [架构](docs/ARCHITECTURE.md) | 解析器、渲染器、内核、控制面和磁盘数据 |
 | [构建](docs/BUILDING.md) | 依赖、逐 crate 构建、运行、测试 |
 | [打包](docs/PACKAGING.md) | Debian/Kubuntu/forky 三个包、验证与发布流程 |

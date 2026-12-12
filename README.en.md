@@ -7,6 +7,7 @@
 <p align="center"><a href="README.md">中文</a> | <strong>English</strong></p>
 
 <p align="center">
+  <a href="https://sunrise-valley.github.io/wallpaper-hub/"><img alt="Official website" src="https://img.shields.io/badge/website-wallpaper--hub-0f766e"></a>
   <a href="https://github.com/Sunrise-Valley/wallpaper-hub/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Sunrise-Valley/wallpaper-hub/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Sunrise-Valley/wallpaper-hub"></a>
   <img alt="License: MIT" src="https://img.shields.io/github/license/Sunrise-Valley/wallpaper-hub">
@@ -39,6 +40,7 @@ WebView.**
 
 | Document | Contents |
 |---|---|
+| [Website](https://sunrise-valley.github.io/wallpaper-hub/) | Features, installers, compatibility and FAQ |
 | [Architecture](docs/ARCHITECTURE.md) | Parser, renderer, kernel, control plane, data on disk |
 | [Building](docs/BUILDING.md) | Dependencies, per-crate builds, running, tests |
 | [Packaging](docs/PACKAGING.md) | Debian/Kubuntu/forky packages, verification, release checklist |
