@@ -2,9 +2,9 @@
   <img src="docs/assets/logo.svg" width="120" alt="Wallpaper Hub logo">
 </p>
 
-# Wallpaper Hub
+<h1 align="center">Wallpaper Hub</h1>
 
-[中文](README.md) | **English**
+<p align="center"><a href="README.md">中文</a> | <strong>English</strong></p>
 
 **A native Linux engine for Wallpaper Engine *scene* wallpapers: renders `scene.pkg`
 on a `wlr-layer-shell` background surface on Wayland — no Wine, no Electron, no

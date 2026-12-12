@@ -2,9 +2,9 @@
   <img src="docs/assets/logo.svg" width="120" alt="Wallpaper Hub logo">
 </p>
 
-# Wallpaper Hub
+<h1 align="center">Wallpaper Hub</h1>
 
-**[中文](README.md) | [English](README.en.md)**
+<p align="center"><strong><a href="README.md">中文</a> | <a href="README.en.md">English</a></strong></p>
 
 **Linux 原生的 Wallpaper Engine「场景」壁纸引擎：在 Wayland 的 `wlr-layer-shell`
 背景层上渲染 `scene.pkg`，不用 Wine、Electron 或 WebView。**
