@@ -23,6 +23,8 @@ shots/
 *.jpg
 *.jpeg
 !crates/wallpaper-hub/resources/icons/**/*.png
+# README screenshots are our own renders, not workshop assets
+!docs/assets/*.png
 
 # editor / OS noise
 .DS_Store

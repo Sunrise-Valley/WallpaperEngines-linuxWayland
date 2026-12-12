@@ -6,6 +6,13 @@
 
 <p align="center"><a href="README.md">中文</a> | <strong>English</strong></p>
 
+<p align="center">
+  <a href="https://github.com/Sunrise-Valley/wallpaper-hub/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Sunrise-Valley/wallpaper-hub/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Sunrise-Valley/wallpaper-hub"></a>
+  <img alt="License: MIT" src="https://img.shields.io/github/license/Sunrise-Valley/wallpaper-hub">
+  <img alt="Platform: Linux / Wayland" src="https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-informational">
+</p>
+
 **A native Linux engine for Wallpaper Engine *scene* wallpapers: renders `scene.pkg`
 on a `wlr-layer-shell` background surface on Wayland — no Wine, no Electron, no
 WebView.**
@@ -17,6 +24,10 @@ WebView.**
   history.
 - Optional workshop downloads: Steam Mobile App QR login, quarantine and structural
   validation before import.
+
+<p align="center">
+  <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
+</p>
 
 **Version:** 1.1.1 ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·

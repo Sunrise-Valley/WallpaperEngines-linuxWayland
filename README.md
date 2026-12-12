@@ -6,6 +6,13 @@
 
 <p align="center"><strong><a href="README.md">中文</a> | <a href="README.en.md">English</a></strong></p>
 
+<p align="center">
+  <a href="https://github.com/Sunrise-Valley/wallpaper-hub/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Sunrise-Valley/wallpaper-hub/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Sunrise-Valley/wallpaper-hub"></a>
+  <img alt="License: MIT" src="https://img.shields.io/github/license/Sunrise-Valley/wallpaper-hub">
+  <img alt="Platform: Linux / Wayland" src="https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-informational">
+</p>
+
 **Linux 原生的 Wallpaper Engine「场景」壁纸引擎：在 Wayland 的 `wlr-layer-shell`
 背景层上渲染 `scene.pkg`，不用 Wine、Electron 或 WebView。**
 
@@ -13,6 +20,10 @@
 - libcosmic 前端：本地库浏览、工坊搜索/筛选、属性编辑、逐壁纸帧率/音量。
 - 下载页：最多 4 个并发任务、逐任务取消、完成/失败/取消历史。
 - 可选工坊下载：Steam 手机 App 扫码，隔离区结构校验通过后才入库。
+
+<p align="center">
+  <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
+</p>
 
 **版本：** 1.1.1 ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
