@@ -30,6 +30,7 @@ WebView.**
 </p>
 
 **Version:** 1.1.1 ·
+[Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
 [Documentation](docs/README.md)

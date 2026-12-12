@@ -1,0 +1,55 @@
+name: Deploy website
+
+# GitHub Pages must be enabled once for this repository:
+#   Settings -> Pages -> Build and deployment -> Source: GitHub Actions
+# The workflow then publishes site/ to https://sunrise-valley.github.io/wallpaper-hub/
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: pages
+        uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+      # Bing (and other IndexNow engines) can pick up the two pages without
+      # waiting for a crawl. The key file is site/<key>.txt, served by Pages.
+      - name: Submit URLs to IndexNow
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          INDEXNOW_KEY: 46febe7a0e5d99a3d02a2adcb57b4d95
+        run: |
+          BASE="${BASE_URL%/}"
+          sleep 5
+          curl -sS --fail-with-body -X POST https://api.indexnow.org/indexnow \
+            -H 'Content-Type: application/json; charset=utf-8' \
+            -d "{\"host\":\"sunrise-valley.github.io\",\"key\":\"$INDEXNOW_KEY\",\"keyLocation\":\"$BASE/$INDEXNOW_KEY.txt\",\"urlList\":[\"$BASE/\",\"$BASE/zh/\"]}"

@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wallpaper Hub — Linux Wayland 上原生渲染 Wallpaper Engine 场景</title>
+  <meta name="description" content="在 Linux Wayland 上原生渲染 Wallpaper Engine 的 scene.pkg 场景壁纸。支持 KDE Plasma、wlroots 和 COSMIC，不用 Wine、Electron 或 WebView。">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="author" content="Sunrise-Valley">
+  <meta name="theme-color" content="#060a12">
+  <link rel="canonical" href="https://sunrise-valley.github.io/wallpaper-hub/zh/">
+  <link rel="alternate" hreflang="en" href="https://sunrise-valley.github.io/wallpaper-hub/">
+  <link rel="alternate" hreflang="zh-CN" href="https://sunrise-valley.github.io/wallpaper-hub/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://sunrise-valley.github.io/wallpaper-hub/">
+  <link rel="sitemap" type="application/xml" href="../sitemap.xml">
+  <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wallpaper Hub">
+  <meta property="og:title" content="Wallpaper Hub — Linux Wayland 上原生渲染 Wallpaper Engine 场景">
+  <meta property="og:description" content="在 Linux Wayland 上原生渲染 Wallpaper Engine 的 scene.pkg 场景壁纸。支持 KDE Plasma、wlroots 和 COSMIC，不用 Wine、Electron 或 WebView。">
+  <meta property="og:url" content="https://sunrise-valley.github.io/wallpaper-hub/zh/">
+  <meta property="og:image" content="https://sunrise-valley.github.io/wallpaper-hub/assets/hub-ui.png">
+  <meta property="og:image:alt" content="Wallpaper Hub 主界面：本地壁纸库与属性面板">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wallpaper Hub — Linux Wayland 上原生渲染 Wallpaper Engine 场景">
+  <meta name="twitter:description" content="原生 Rust 场景渲染器，支持 KDE Plasma、wlroots 和 COSMIC，不用 Wine 或 Electron。">
+  <meta name="twitter:image" content="https://sunrise-valley.github.io/wallpaper-hub/assets/hub-ui.png">
+
+  <link rel="preload" as="image" href="../assets/hub-ui.png">
+  <link rel="stylesheet" href="../style.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Wallpaper Hub",
+    "description": "Linux Wayland 上原生渲染 Wallpaper Engine 场景壁纸的 Rust 渲染器。",
+    "url": "https://sunrise-valley.github.io/wallpaper-hub/zh/",
+    "downloadUrl": "https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest",
+    "softwareVersion": "1.1.1",
+    "applicationCategory": "DesktopEnhancementApplication",
+    "operatingSystem": "Linux",
+    "license": "https://opensource.org/licenses/MIT",
+    "screenshot": "https://sunrise-valley.github.io/wallpaper-hub/assets/hub-ui.png",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "sameAs": [
+      "https://github.com/Sunrise-Valley/wallpaper-hub"
+    ],
+    "author": {
+      "@type": "Organization",
+      "name": "Sunrise-Valley",
+      "url": "https://github.com/Sunrise-Valley"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "inLanguage": "zh-CN",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "需要安装 Wallpaper Engine 或 Steam 吗？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "播放不需要：Wallpaper Hub 直接读取 scene.pkg 工程。可选的工坊下载使用你自己的 Steam 账号获取内容，不修改订阅或账号状态。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "支持哪些壁纸类型？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "scene、video 和 image。application 和 web 壁纸会在导入前被拒绝；没有内置浏览器或 Wine。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "GNOME 或 Ubuntu 能用吗？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Hub 界面可以运行，但 GNOME 的 Mutter 不实现 wlr-layer-shell，无法放置壁纸层。请使用 KDE Plasma、wlroots 合成器或 COSMIC。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "支持多显示器吗？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "图片壁纸会铺到所有输出；scene 和 video 壁纸目前只在第一个输出渲染，多输出同步是已知待做项。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "和 Valve 或 Wallpaper Engine 有关系吗？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "没有。这是独立的开源项目。Wallpaper Engine 是其各自所有者的商标；本站和仓库都不包含壁纸或游戏资产。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "和 linux-wallpaperengine 有什么区别？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Wallpaper Hub 是自研 Rust 渲染器，带 libcosmic 前端、可选的工坊下载和 COSMIC 支持，不运行 Wine 或 Web 运行时。场景格式没有公开文档，两个项目都存在，按你的桌面选择即可。"
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+
+  <header class="site-header">
+    <div class="wrap nav">
+      <a class="brand" href="../" aria-label="Wallpaper Hub 首页">
+        <img src="../assets/logo.svg" width="32" height="32" alt="">
+        <span>Wallpaper Hub</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#features">功能</a>
+        <a href="#install">安装</a>
+        <a href="#compatibility">兼容性</a>
+        <a href="#faq">常见问题</a>
+        <a class="nav-github" href="https://github.com/Sunrise-Valley/wallpaper-hub">GitHub ↗</a>
+        <a class="lang" href="../" hreflang="en" lang="en">English</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Linux 原生 · Wayland · Rust</p>
+          <h1>Wallpaper Engine <span class="nowrap">场景，</span><br><span class="grad">在 Linux 上原生渲染。</span></h1>
+          <p class="lede">
+            自研 Rust 渲染器，把 <code>scene.pkg</code> 画在
+            <code>wlr-layer-shell</code> 背景层上。粒子、puppet、特效链、音频响应——
+            不用 Wine、Electron 或内置浏览器。
+          </p>
+          <div class="actions">
+            <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">
+              下载 v1.1.1 <span aria-hidden="true">→</span>
+            </a>
+            <a class="btn ghost" href="https://github.com/Sunrise-Valley/wallpaper-hub">
+              查看源码
+            </a>
+          </div>
+          <p class="meta">
+            MIT 许可 · Debian 13、Kubuntu 24.04 与 COSMIC 安装包 ·
+            <a href="#compatibility">桌面兼容性</a>
+          </p>
+          <div class="pills" aria-label="特性">
+            <span class="pill">KDE Plasma</span>
+            <span class="pill">wlroots</span>
+            <span class="pill">COSMIC</span>
+            <span class="pill">Steam 创意工坊</span>
+            <span class="pill">PipeWire 音频</span>
+            <span class="pill">不用 Wine</span>
+          </div>
+        </div>
+
+        <figure class="shot">
+          <img src="../assets/hub-ui.png" width="1488" height="900"
+               alt="Wallpaper Hub 主界面：本地壁纸库、选中的壁纸和右侧属性面板">
+          <figcaption>本地壁纸库、创意工坊下载、逐壁纸属性。</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">为什么做这个</p>
+          <h2>真正的渲染器，不是套壳。</h2>
+          <p class="section-lede">
+            Wallpaper Hub 自己解析场景包，再用 EGL/GLES 画出来。它不是视频播放器，
+            不是 Wine 前缀，也不是套着壁纸外衣的 Chromium 窗口。
+          </p>
+        </div>
+
+        <div class="grid cards">
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="7" y="7" width="10" height="10" rx="2"/>
+                <path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/>
+              </svg>
+            </span>
+            <h3>原生场景渲染</h3>
+            <p>PKGV、TEX、scene.json，带特效链、puppet 骨骼、粒子和文本，全部由 GPU 直接渲染。</p>
+          </article>
+
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/>
+              </svg>
+            </span>
+            <h3>不用 Wine / WebView</h3>
+            <p>单进程原生渲染，没有 D3D 转译层和内置浏览器。视频可走进程内 VAAPI 零拷贝。</p>
+          </article>
+
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 8 12 3 3 8v8l9 5 9-5Z"/>
+                <path d="m3 8 9 5 9-5"/>
+                <path d="M12 13v8"/>
+              </svg>
+            </span>
+            <h3>创意工坊下载</h3>
+            <p>可选 Steam 扫码登录。内容先进隔离目录，结构校验通过后才进入壁纸库。</p>
+          </article>
+
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 6h16M4 12h16M4 18h16"/>
+                <circle cx="9" cy="6" r="2" fill="currentColor" stroke="none"/>
+                <circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/>
+                <circle cx="8" cy="18" r="2" fill="currentColor" stroke="none"/>
+              </svg>
+            </span>
+            <h3>实时属性</h3>
+            <p>作者的 text、color、bool、combo、slider 属性都能改，另有逐壁纸帧率、速度和音量。</p>
+          </article>
+
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 12h2l2-6 3 12 3-9 2 5h6"/>
+              </svg>
+            </span>
+            <h3>音频响应</h3>
+            <p>16 段 PipeWire/PulseAudio 频谱，喂给跟随音乐、游戏或任意输出声音的壁纸。</p>
+          </article>
+
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5Z"/>
+              </svg>
+            </span>
+            <h3>遮挡休眠</h3>
+            <p>全屏窗口和锁屏时停止渲染并暂停 ffmpeg，壁纸在后台几乎不耗 CPU。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">安装</p>
+          <h2>选择对应发行版的安装包。</h2>
+          <p class="section-lede">
+            二进制链接的是构建目标的 ffmpeg 与 glibc，三个包不能互换。到
+            <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">Releases</a>
+            下载对应文件。
+          </p>
+        </div>
+
+        <div class="install-grid">
+          <div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">目标</th>
+                    <th scope="col">安装包</th>
+                    <th scope="col">运行库</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Debian 13（trixie）</td>
+                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.1/wallpaper-hub_1.1.1_amd64_debian13.deb"><code>wallpaper-hub_1.1.1_amd64_debian13.deb</code></a></td>
+                    <td><code>libav*61</code>，glibc ≥ 2.39</td>
+                  </tr>
+                  <tr>
+                    <td>Kubuntu 24.04</td>
+                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.1/wallpaper-hub_1.1.1_amd64_kubuntu24.04.deb"><code>wallpaper-hub_1.1.1_amd64_kubuntu24.04.deb</code></a></td>
+                    <td><code>libav*60</code>，glibc ≥ 2.39</td>
+                  </tr>
+                  <tr>
+                    <td>Debian forky/sid<br><span class="muted">COSMIC 测试环境</span></td>
+                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.1/wallpaper-hub_1.1.1_amd64_forky-cosmic.deb"><code>wallpaper-hub_1.1.1_amd64_forky-cosmic.deb</code></a></td>
+                    <td><code>libav*63</code>，glibc ≥ 2.43</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="note">
+              <strong>其它发行版？</strong>按
+              <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/docs/BUILDING.md">docs/BUILDING.md</a>
+              从源码构建，或者在匹配的目标上运行 <code>packaging/build-deb.sh</code>。
+            </p>
+          </div>
+
+          <div>
+            <ol class="steps">
+              <li>从 Releases 下载对应发行版的安装包。</li>
+              <li>用 <code>apt</code> 或你的包管理器安装。</li>
+              <li>启用用户服务；Hub 启动时会拉起内核。</li>
+            </ol>
+<pre><code>sudo apt install ./wallpaper-hub_1.1.1_amd64_debian13.deb
+
+systemctl --user daemon-reload
+systemctl --user enable --now wallpaper-hub.service</code></pre>
+            <p class="note">
+              <strong>仅 Wayland。</strong>壁纸层需要
+              <code>zwlr_layer_shell_v1</code>。KDE Plasma、wlroots 合成器和 COSMIC
+              实现了它；GNOME 没有。
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="compatibility" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">兼容性</p>
+          <h2>先确认你的合成器。</h2>
+          <p class="section-lede">
+            只有 Wayland 还不够：合成器必须实现用于桌面背景的可选 layer-shell 协议。
+          </p>
+        </div>
+
+        <div class="table-wrap" style="margin-top:36px">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">桌面 / 合成器</th>
+                <th scope="col">壁纸层</th>
+                <th scope="col">Hub 界面</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>KDE Plasma 6 / 5.27（Wayland）</td><td>✅</td><td>✅</td></tr>
+              <tr><td>Sway / Hyprland / Wayfire / Niri（wlroots）</td><td>✅</td><td>✅</td></tr>
+              <tr><td>COSMIC</td><td>✅</td><td>✅ 原生</td></tr>
+              <tr><td>GNOME（Mutter），含 Ubuntu 24.04 / 26.04</td><td>❌</td><td>⚠️ 仅界面</td></tr>
+              <tr><td>X11</td><td>❌</td><td>❌</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="note">
+          <strong>GNOME：</strong>Mutter 自己画桌面背景，不实现
+          <code>wlr-layer-shell</code>；Ubuntu 26.04 还是 Wayland-only，没有 Xorg
+          可以回退。<strong>多显示器：</strong>图片壁纸会铺到所有输出；scene / video
+          目前只在第一个输出渲染。完整矩阵见
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/docs/COMPATIBILITY.md">docs/COMPATIBILITY.md</a>。
+        </p>
+      </div>
+    </section>
+
+    <section id="faq" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">常见问题</p>
+          <h2>大家真正会问的问题。</h2>
+        </div>
+
+        <div class="faq">
+          <details>
+            <summary>需要安装 Wallpaper Engine 或 Steam 吗？</summary>
+            <p>播放不需要：Wallpaper Hub 直接读取 <code>scene.pkg</code> 工程。可选的工坊下载使用你自己的 Steam 账号获取内容，不修改订阅或账号状态。</p>
+          </details>
+          <details>
+            <summary>支持哪些壁纸类型？</summary>
+            <p>scene、video 和 image。<code>application</code> 和 <code>web</code> 壁纸会在导入前被拒绝；没有内置浏览器或 Wine。</p>
+          </details>
+          <details>
+            <summary>GNOME 或 Ubuntu 能用吗？</summary>
+            <p>Hub 界面可以运行，但 GNOME 的 Mutter 不实现 <code>wlr-layer-shell</code>，无法放置壁纸层。请使用 KDE Plasma、wlroots 合成器或 COSMIC。</p>
+          </details>
+          <details>
+            <summary>支持多显示器吗？</summary>
+            <p>图片壁纸会铺到所有输出；scene 和 video 壁纸目前只在第一个输出渲染，多输出同步是已知待做项。</p>
+          </details>
+          <details>
+            <summary>和 Valve 或 Wallpaper Engine 有关系吗？</summary>
+            <p>没有。这是独立的开源项目。Wallpaper Engine 是其各自所有者的商标；本站和仓库都不包含壁纸或游戏资产。</p>
+          </details>
+          <details>
+            <summary>和 linux-wallpaperengine 有什么区别？</summary>
+            <p>Wallpaper Hub 是自研 Rust 渲染器，带 libcosmic 前端、可选的工坊下载和 COSMIC 支持，不运行 Wine 或 Web 运行时。场景格式没有公开文档，两个项目都存在，按你的桌面选择即可。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="final-cta">
+      <div class="wrap">
+        <p class="eyebrow" style="justify-content:center">随时可以开始</p>
+        <h2>把你的 Wallpaper Engine 壁纸库搬到 Linux 桌面。</h2>
+        <p>下载安装包，或从源码构建。渲染器采用 MIT 许可，场景格式的逆向记录都在仓库里。</p>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">下载 v1.1.1 <span aria-hidden="true">→</span></a>
+          <a class="btn ghost" href="https://github.com/Sunrise-Valley/wallpaper-hub">在 GitHub 上加星</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <strong>Wallpaper Hub</strong><br>
+          Linux Wayland 上的 Wallpaper Engine 场景原生渲染器。
+        </div>
+        <nav class="footer-links" aria-label="页脚导航">
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub">GitHub</a>
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases">Releases</a>
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/issues">Issues</a>
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/docs/README.md">文档</a>
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/LICENSE">MIT 许可</a>
+        </nav>
+      </div>
+      <p class="legal">
+        Wallpaper Hub 是独立的开源项目，与 Valve Corporation 或 Wallpaper Engine
+        没有关联。Wallpaper Engine 是其各自所有者的商标。本站和仓库都不包含壁纸或游戏资产。
+      </p>
+    </div>
+  </footer>
+</body>
+</html>

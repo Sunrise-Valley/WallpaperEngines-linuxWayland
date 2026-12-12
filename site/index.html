@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wallpaper Hub — Wallpaper Engine scenes on Linux Wayland</title>
+  <meta name="description" content="A native Rust renderer for Wallpaper Engine scene.pkg wallpapers on Linux Wayland. Play scenes on KDE Plasma, wlroots and COSMIC with no Wine, Electron or WebView.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="author" content="Sunrise-Valley">
+  <meta name="theme-color" content="#060a12">
+  <link rel="canonical" href="https://sunrise-valley.github.io/wallpaper-hub/">
+  <link rel="alternate" hreflang="en" href="https://sunrise-valley.github.io/wallpaper-hub/">
+  <link rel="alternate" hreflang="zh-CN" href="https://sunrise-valley.github.io/wallpaper-hub/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://sunrise-valley.github.io/wallpaper-hub/">
+  <link rel="sitemap" type="application/xml" href="sitemap.xml">
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wallpaper Hub">
+  <meta property="og:title" content="Wallpaper Hub — Wallpaper Engine scenes on Linux Wayland">
+  <meta property="og:description" content="Native Rust renderer for Wallpaper Engine scene.pkg wallpapers on Linux Wayland. KDE Plasma, wlroots and COSMIC. No Wine, Electron or WebView.">
+  <meta property="og:url" content="https://sunrise-valley.github.io/wallpaper-hub/">
+  <meta property="og:image" content="https://sunrise-valley.github.io/wallpaper-hub/assets/hub-ui.png">
+  <meta property="og:image:alt" content="Wallpaper Hub main window with a local wallpaper library and property panel">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wallpaper Hub — Wallpaper Engine scenes on Linux Wayland">
+  <meta name="twitter:description" content="Native Rust renderer for Wallpaper Engine scenes on Linux Wayland. KDE Plasma, wlroots and COSMIC.">
+  <meta name="twitter:image" content="https://sunrise-valley.github.io/wallpaper-hub/assets/hub-ui.png">
+
+  <link rel="preload" as="image" href="assets/hub-ui.png">
+  <link rel="stylesheet" href="style.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Wallpaper Hub",
+    "description": "Native Linux renderer for Wallpaper Engine scene wallpapers on Wayland.",
+    "url": "https://sunrise-valley.github.io/wallpaper-hub/",
+    "downloadUrl": "https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest",
+    "softwareVersion": "1.1.1",
+    "applicationCategory": "DesktopEnhancementApplication",
+    "operatingSystem": "Linux",
+    "license": "https://opensource.org/licenses/MIT",
+    "screenshot": "https://sunrise-valley.github.io/wallpaper-hub/assets/hub-ui.png",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "sameAs": [
+      "https://github.com/Sunrise-Valley/wallpaper-hub"
+    ],
+    "author": {
+      "@type": "Organization",
+      "name": "Sunrise-Valley",
+      "url": "https://github.com/Sunrise-Valley"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Do I need Wallpaper Engine or Steam installed?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No for playback: Wallpaper Hub reads scene.pkg projects directly. The optional workshop downloader uses your own Steam account to fetch items; it does not change subscriptions or account state."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Which wallpaper types are supported?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Scene, video and image wallpapers. application and web wallpapers are rejected before import; there is no embedded browser or Wine."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does it work on GNOME or Ubuntu?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "The hub UI runs, but GNOME's Mutter does not implement wlr-layer-shell, so it cannot place the wallpaper layer. Use KDE Plasma, a wlroots compositor, or COSMIC."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does it support multiple monitors?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Image wallpapers are drawn on every output. Scene and video wallpapers currently render on the first output only; multi-output sync is a known gap."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is Wallpaper Hub affiliated with Valve or Wallpaper Engine?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. It is an independent open-source project. Wallpaper Engine is a trademark of its respective owner; no wallpaper or game assets are included."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How is it different from linux-wallpaperengine?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Wallpaper Hub is a from-scratch Rust renderer with a libcosmic front-end, optional workshop downloads and COSMIC support. It does not run Wine or a web runtime. Both projects exist because the scene format is undocumented; use whichever fits your desktop."
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap nav">
+      <a class="brand" href="./" aria-label="Wallpaper Hub home">
+        <img src="assets/logo.svg" width="32" height="32" alt="">
+        <span>Wallpaper Hub</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="#features">Features</a>
+        <a href="#install">Install</a>
+        <a href="#compatibility">Compatibility</a>
+        <a href="#faq">FAQ</a>
+        <a class="nav-github" href="https://github.com/Sunrise-Valley/wallpaper-hub">GitHub ↗</a>
+        <a class="lang" href="zh/" hreflang="zh-CN" lang="zh-CN">中文</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Native Linux · Wayland · Rust</p>
+          <h1>Wallpaper Engine<br><span class="grad">natively on Linux.</span></h1>
+          <p class="lede">
+            A from-scratch Rust renderer for <code>scene.pkg</code> on a
+            <code>wlr-layer-shell</code> background. Particles, puppets, effect chains and
+            audio-reactive scenes — with no Wine, Electron or embedded browser.
+          </p>
+          <div class="actions">
+            <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">
+              Download v1.1.1 <span aria-hidden="true">→</span>
+            </a>
+            <a class="btn ghost" href="https://github.com/Sunrise-Valley/wallpaper-hub">
+              View source
+            </a>
+          </div>
+          <p class="meta">
+            MIT licensed · Debian 13, Kubuntu 24.04 and COSMIC packages ·
+            <a href="#compatibility">Desktop support</a>
+          </p>
+          <div class="pills" aria-label="Highlights">
+            <span class="pill">KDE Plasma</span>
+            <span class="pill">wlroots</span>
+            <span class="pill">COSMIC</span>
+            <span class="pill">Steam Workshop</span>
+            <span class="pill">PipeWire audio</span>
+            <span class="pill">No Wine</span>
+          </div>
+        </div>
+
+        <figure class="shot">
+          <img src="assets/hub-ui.png" width="1488" height="900"
+               alt="Wallpaper Hub main window showing a local wallpaper library, a selected wallpaper and its property panel">
+          <figcaption>Local library, workshop downloads and per-wallpaper properties.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Why it exists</p>
+          <h2>A real renderer, not a wrapper.</h2>
+          <p class="section-lede">
+            Wallpaper Hub parses the scene package and draws it with EGL/GLES. It is not a
+            video player, a Wine prefix or a Chromium window wearing a wallpaper costume.
+          </p>
+        </div>
+
+        <div class="grid cards">
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="7" y="7" width="10" height="10" rx="2"/>
+                <path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/>
+              </svg>
+            </span>
+            <h3>Native scene renderer</h3>
+            <p>PKGV, TEX and scene.json, with effect chains, puppet animation, particles and text — rendered directly by the GPU.</p>
+          </article>
+
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/>
+              </svg>
+            </span>
+            <h3>No Wine, no WebView</h3>
+            <p>One native process instead of D3D translation or an embedded browser. Video can use in-process VAAPI zero-copy.</p>
+          </article>
+
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 8 12 3 3 8v8l9 5 9-5Z"/>
+                <path d="m3 8 9 5 9-5"/>
+                <path d="M12 13v8"/>
+              </svg>
+            </span>
+            <h3>Workshop downloads</h3>
+            <p>Optional Steam QR login. Items arrive in a quarantine directory, pass structural validation, then join the library.</p>
+          </article>
+
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 6h16M4 12h16M4 18h16"/>
+                <circle cx="9" cy="6" r="2" fill="currentColor" stroke="none"/>
+                <circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/>
+                <circle cx="8" cy="18" r="2" fill="currentColor" stroke="none"/>
+              </svg>
+            </span>
+            <h3>Live properties</h3>
+            <p>Edit the author's text, color, bool, combo and slider properties, plus per-wallpaper fps, speed and volume.</p>
+          </article>
+
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 12h2l2-6 3 12 3-9 2 5h6"/>
+              </svg>
+            </span>
+            <h3>Audio-reactive</h3>
+            <p>A 16-band PipeWire/PulseAudio spectrum feeds scenes that respond to music, games or anything else on the sink.</p>
+          </article>
+
+          <article class="card">
+            <span class="icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5Z"/>
+              </svg>
+            </span>
+            <h3>Sleeps when covered</h3>
+            <p>Fullscreen windows and the lock screen stop rendering and pause ffmpeg, so the wallpaper costs close to nothing in the background.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Install</p>
+          <h2>Pick the package for your distribution.</h2>
+          <p class="section-lede">
+            The binaries link against the ffmpeg and glibc of their build target, so the
+            three packages are not interchangeable. Download the matching file from
+            <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">Releases</a>.
+          </p>
+        </div>
+
+        <div class="install-grid">
+          <div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Target</th>
+                    <th scope="col">Package</th>
+                    <th scope="col">Runtime</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Debian 13 (trixie)</td>
+                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.1/wallpaper-hub_1.1.1_amd64_debian13.deb"><code>wallpaper-hub_1.1.1_amd64_debian13.deb</code></a></td>
+                    <td><code>libav*61</code>, glibc ≥ 2.39</td>
+                  </tr>
+                  <tr>
+                    <td>Kubuntu 24.04</td>
+                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.1/wallpaper-hub_1.1.1_amd64_kubuntu24.04.deb"><code>wallpaper-hub_1.1.1_amd64_kubuntu24.04.deb</code></a></td>
+                    <td><code>libav*60</code>, glibc ≥ 2.39</td>
+                  </tr>
+                  <tr>
+                    <td>Debian forky/sid<br><span class="muted">COSMIC test environment</span></td>
+                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.1/wallpaper-hub_1.1.1_amd64_forky-cosmic.deb"><code>wallpaper-hub_1.1.1_amd64_forky-cosmic.deb</code></a></td>
+                    <td><code>libav*63</code>, glibc ≥ 2.43</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="note">
+              <strong>Other distributions?</strong> Build from source with
+              <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/docs/BUILDING.md">docs/BUILDING.md</a>,
+              or run <code>packaging/build-deb.sh</code> on a matching target.
+            </p>
+          </div>
+
+          <div>
+            <ol class="steps">
+              <li>Download the package for your distribution from Releases.</li>
+              <li>Install it with <code>apt</code> (or your package manager).</li>
+              <li>Enable the user service; it starts the kernel when the hub launches.</li>
+            </ol>
+<pre><code>sudo apt install ./wallpaper-hub_1.1.1_amd64_debian13.deb
+
+systemctl --user daemon-reload
+systemctl --user enable --now wallpaper-hub.service</code></pre>
+            <p class="note">
+              <strong>Wayland only.</strong> The wallpaper layer needs
+              <code>zwlr_layer_shell_v1</code>. KDE Plasma, wlroots compositors and COSMIC
+              implement it; GNOME does not.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="compatibility" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Compatibility</p>
+          <h2>Know your compositor.</h2>
+          <p class="section-lede">
+            Wayland alone is not enough: the compositor has to implement the optional
+            layer-shell protocol used for the desktop background.
+          </p>
+        </div>
+
+        <div class="table-wrap" style="margin-top:36px">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Desktop / compositor</th>
+                <th scope="col">Wallpaper layer</th>
+                <th scope="col">Hub UI</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>KDE Plasma 6 / 5.27 (Wayland)</td><td>✅</td><td>✅</td></tr>
+              <tr><td>Sway / Hyprland / Wayfire / Niri (wlroots)</td><td>✅</td><td>✅</td></tr>
+              <tr><td>COSMIC</td><td>✅</td><td>✅ native</td></tr>
+              <tr><td>GNOME (Mutter), including Ubuntu 24.04 / 26.04</td><td>❌</td><td>⚠️ UI only</td></tr>
+              <tr><td>X11</td><td>❌</td><td>❌</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="note">
+          <strong>GNOME:</strong> Mutter draws its own background and does not implement
+          <code>wlr-layer-shell</code>; Ubuntu 26.04 is Wayland-only, so switching to Xorg
+          is not a fallback. <strong>Multi-monitor:</strong> image wallpapers are drawn on
+          every output; scene and video wallpapers currently render on the first output
+          only. See
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/docs/COMPATIBILITY.md">docs/COMPATIBILITY.md</a>
+          for the full matrix.
+        </p>
+      </div>
+    </section>
+
+    <section id="faq" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">FAQ</p>
+          <h2>Questions people actually ask.</h2>
+        </div>
+
+        <div class="faq">
+          <details>
+            <summary>Do I need Wallpaper Engine or Steam installed?</summary>
+            <p>No for playback: Wallpaper Hub reads <code>scene.pkg</code> projects directly. The optional workshop downloader uses your own Steam account to fetch items; it does not change subscriptions or account state.</p>
+          </details>
+          <details>
+            <summary>Which wallpaper types are supported?</summary>
+            <p>Scene, video and image wallpapers. <code>application</code> and <code>web</code> wallpapers are rejected before import; there is no embedded browser or Wine.</p>
+          </details>
+          <details>
+            <summary>Does it work on GNOME or Ubuntu?</summary>
+            <p>The hub UI runs, but GNOME's Mutter does not implement <code>wlr-layer-shell</code>, so it cannot place the wallpaper layer. Use KDE Plasma, a wlroots compositor, or COSMIC.</p>
+          </details>
+          <details>
+            <summary>Does it support multiple monitors?</summary>
+            <p>Image wallpapers are drawn on every output. Scene and video wallpapers currently render on the first output only; multi-output sync is a known gap.</p>
+          </details>
+          <details>
+            <summary>Is Wallpaper Hub affiliated with Valve or Wallpaper Engine?</summary>
+            <p>No. It is an independent open-source project. Wallpaper Engine is a trademark of its respective owner; no wallpaper or game assets are included.</p>
+          </details>
+          <details>
+            <summary>How is it different from linux-wallpaperengine?</summary>
+            <p>Wallpaper Hub is a from-scratch Rust renderer with a libcosmic front-end, optional workshop downloads and COSMIC support. It does not run Wine or a web runtime. Both projects exist because the scene format is undocumented; use whichever fits your desktop.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="final-cta">
+      <div class="wrap">
+        <p class="eyebrow" style="justify-content:center">Ready when you are</p>
+        <h2>Put your Wallpaper Engine library on your Linux desktop.</h2>
+        <p>Download a package or build from source. The renderer is MIT licensed and the scene format work is documented in the repository.</p>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">Download v1.1.1 <span aria-hidden="true">→</span></a>
+          <a class="btn ghost" href="https://github.com/Sunrise-Valley/wallpaper-hub">Star on GitHub</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <strong>Wallpaper Hub</strong><br>
+          Native Wallpaper Engine scene rendering for Linux Wayland.
+        </div>
+        <nav class="footer-links" aria-label="Footer navigation">
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub">GitHub</a>
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases">Releases</a>
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/issues">Issues</a>
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/docs/README.md">Docs</a>
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/LICENSE">MIT License</a>
+        </nav>
+      </div>
+      <p class="legal">
+        Wallpaper Hub is an independent open-source project. It is not affiliated with
+        Valve Corporation or Wallpaper Engine. Wallpaper Engine is a trademark of its
+        respective owner. No wallpaper or game assets are included in this site or the
+        repository.
+      </p>
+    </div>
+  </footer>
+</body>
+</html>

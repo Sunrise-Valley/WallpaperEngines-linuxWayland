@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+# This is a GitHub Pages project site: the sitemap lives under the project path.
+Sitemap: https://sunrise-valley.github.io/wallpaper-hub/sitemap.xml

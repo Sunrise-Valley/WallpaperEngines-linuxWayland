@@ -26,6 +26,7 @@
 </p>
 
 **版本：** 1.1.1 ·
+[官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
 [文档](docs/README.md)
