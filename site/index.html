@@ -156,6 +156,14 @@
               View source
             </a>
           </div>
+          <p class="compat-warning">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3 2.5 20h19L12 3Z"/>
+              <path d="M12 9v5"/>
+              <path d="M12 17h.01"/>
+            </svg>
+            <span><strong>GNOME is not supported.</strong> Mutter cannot display the wallpaper layer — use KDE Plasma, wlroots or COSMIC. <a href="#compatibility">Compatibility</a></span>
+          </p>
           <p class="meta">
             MIT licensed · Debian 13, Kubuntu 24.04 and COSMIC packages ·
             <a href="#compatibility">Desktop support</a>
@@ -270,6 +278,15 @@
             <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">Releases</a>.
           </p>
         </div>
+
+        <p class="compat-warning install-warning">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3 2.5 20h19L12 3Z"/>
+            <path d="M12 9v5"/>
+            <path d="M12 17h.01"/>
+          </svg>
+          <span><strong>Before you download:</strong> this is a Wayland wallpaper layer. GNOME/Mutter cannot display it; KDE Plasma, wlroots and COSMIC can. See <a href="#compatibility">compatibility</a>.</span>
+        </p>
 
         <div class="install-grid">
           <div>
@@ -415,6 +432,7 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
           <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">Download v1.1.1 <span aria-hidden="true">→</span></a>
           <a class="btn ghost" href="https://github.com/Sunrise-Valley/wallpaper-hub">Star on GitHub</a>
         </div>
+        <p class="cta-note">KDE Plasma · wlroots · COSMIC — GNOME is not supported for the wallpaper layer.</p>
       </div>
     </section>
   </main>

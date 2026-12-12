@@ -157,6 +157,14 @@
               查看源码
             </a>
           </div>
+          <p class="compat-warning">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3 2.5 20h19L12 3Z"/>
+              <path d="M12 9v5"/>
+              <path d="M12 17h.01"/>
+            </svg>
+            <span><strong>GNOME 不支持。</strong>Mutter 无法显示壁纸层，请使用 KDE Plasma、wlroots 或 COSMIC。<a href="#compatibility">查看兼容性</a></span>
+          </p>
           <p class="meta">
             MIT 许可 · Debian 13、Kubuntu 24.04 与 COSMIC 安装包 ·
             <a href="#compatibility">桌面兼容性</a>
@@ -271,6 +279,15 @@
             下载对应文件。
           </p>
         </div>
+
+        <p class="compat-warning install-warning">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3 2.5 20h19L12 3Z"/>
+            <path d="M12 9v5"/>
+            <path d="M12 17h.01"/>
+          </svg>
+          <span><strong>下载前请注意：</strong>壁纸层依赖 Wayland layer-shell，GNOME/Mutter 无法显示；KDE Plasma、wlroots 和 COSMIC 可以。详见 <a href="#compatibility">兼容性</a>。</span>
+        </p>
 
         <div class="install-grid">
           <div>
@@ -413,6 +430,7 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
           <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">下载 v1.1.1 <span aria-hidden="true">→</span></a>
           <a class="btn ghost" href="https://github.com/Sunrise-Valley/wallpaper-hub">在 GitHub 上加星</a>
         </div>
+        <p class="cta-note">KDE Plasma · wlroots · COSMIC——GNOME 不支持壁纸层。</p>
       </div>
     </section>
   </main>

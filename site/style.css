@@ -314,6 +314,46 @@ html[lang="zh-CN"] h1 {
   text-decoration: underline;
 }
 
+.compat-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 18px 0 0;
+  padding: 11px 14px;
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  border-radius: 11px;
+  background: rgba(251, 191, 36, 0.07);
+  color: #f8d78a;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.compat-warning svg {
+  flex: none;
+  margin-top: 1px;
+  color: #fbbf24;
+}
+
+.compat-warning strong {
+  color: #fde68a;
+}
+
+.compat-warning a {
+  color: #fde68a;
+  text-decoration: underline;
+}
+
+.install-warning {
+  max-width: 840px;
+  margin-top: 24px;
+}
+
+.cta-note {
+  margin: 16px auto 0;
+  color: var(--faint);
+  font-size: 0.82rem;
+}
+
 .pills {
   display: flex;
   flex-wrap: wrap;
