@@ -1,7 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: wallpaper-hub
 Upstream-Contact: Sunrise-Valley <sunrise-valley@users.noreply.github.com>
-Source: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
+Source: https://github.com/Sunrise-Valley/wallpaper-hub
 
 Files: *
 Copyright: 2026 Sunrise-Valley

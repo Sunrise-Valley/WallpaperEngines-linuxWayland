@@ -767,16 +767,16 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
-[1.0.2]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v1.0.1...v1.0.2
-[1.0.1]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v1.0.0...v1.0.1
-[1.0.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.5...v1.0.0
-[0.4.5]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.4...v0.4.5
-[0.4.4]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.3...v0.4.4
-[0.4.3]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.2...v0.4.3
-[0.4.2]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.1...v0.4.2
-[0.4.1]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.3.1...v0.4.0
-[0.3.1]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.3.0...v0.3.1
-[0.3.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases/tag/v0.1.0
+[1.0.2]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.4.5...v1.0.0
+[0.4.5]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.4.4...v0.4.5
+[0.4.4]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.4.3...v0.4.4
+[0.4.3]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.4.2...v0.4.3
+[0.4.2]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/Sunrise-Valley/wallpaper-hub/releases/tag/v0.1.0

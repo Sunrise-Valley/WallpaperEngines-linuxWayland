@@ -1,6 +1,6 @@
 [Unit]
 Description=Wallpaper Hub (COSMIC front-end for the native Wallpaper Engine kernel)
-Documentation=https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland
+Documentation=https://github.com/Sunrise-Valley/wallpaper-hub
 # The UI is optional: it browses/applies wallpapers over the kernel's control plane.
 # It is a user unit started with the graphical session; the kernel unit is pulled in.
 PartOf=graphical-session.target

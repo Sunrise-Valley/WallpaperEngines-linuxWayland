@@ -29,7 +29,7 @@ PKG=wallpaper-hub
 ARCH="${ARCH:-amd64}"
 VERSION="${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' crates/wallpaper-hub/Cargo.toml)}"
 MAINTAINER="${MAINTAINER:-Sunrise-Valley <sunrise-valley@users.noreply.github.com>}"
-HOMEPAGE="https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland"
+HOMEPAGE="https://github.com/Sunrise-Valley/wallpaper-hub"
 
 DIST="$ROOT/dist"
 STAGE="$DIST/deb-root"

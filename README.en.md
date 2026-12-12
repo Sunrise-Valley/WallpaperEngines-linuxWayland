@@ -16,7 +16,7 @@
   validation before import.
 
 **Version:** 1.1.1 · [CHANGELOG](CHANGELOG.md) ·
-[Releases](https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases) ·
+[Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [Architecture](ARCHITECTURE.md) · [Building](docs/BUILDING.md)
 
 ## Desktop compatibility
@@ -36,7 +36,7 @@ properties panel and window activation are limited outside COSMIC.
 ## Install
 
 Pick the package for your distribution (**not interchangeable**), from
-[Releases](https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases):
+[Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases):
 
 | System | Package | Dependencies |
 |---|---|---|

@@ -14,7 +14,7 @@
 - 可选工坊下载：Steam 手机 App 扫码，隔离区结构校验通过后才入库。
 
 **版本：** 1.1.1 · [CHANGELOG](CHANGELOG.md) ·
-[Releases](https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases) ·
+[Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [架构](ARCHITECTURE.md) · [构建](docs/BUILDING.md)
 
 ## 桌面兼容性
@@ -32,7 +32,7 @@ GNOME 需 AppIndicator 扩展）；迷你属性面板与窗口激活在非 COSMI
 
 ## 安装
 
-按发行版选择包（**不能互换**），从 [Releases](https://github.com/Sunrise-Valley/WallpaperEngines-linuxWayland/releases) 下载：
+按发行版选择包（**不能互换**），从 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) 下载：
 
 | 系统 | 包 | 依赖 |
 |---|---|---|
