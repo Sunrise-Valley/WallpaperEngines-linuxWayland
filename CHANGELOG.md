@@ -4,6 +4,13 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Changed — 合规
+
+* 粒子系统第二轮清理：移除注释里的旧实现/参照名称、源码路径和对比措辞；噪声、音频响应、
+  涡旋和控制点吸引的说明改为标准行为描述，测试/内部标识保持中性命名。渲染行为不变。
+
 ## [1.1.2] - 2026-12-12
 
 ### Changed — 渲染与来源
