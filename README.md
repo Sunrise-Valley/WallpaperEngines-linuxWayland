@@ -26,7 +26,7 @@
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
 </p>
 
-**版本：** 1.1.2 ·
+**版本：** 1.1.3 ·
 [官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -68,12 +68,12 @@ GNOME 不实现 `wlr-layer-shell`；Ubuntu 26.04 还是 Wayland-only，已经没
 
 | 系统 | 包 | 依赖 |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.2_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.2_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.1.2_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 | `wallpaper-hub_1.1.3_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
+| Kubuntu 24.04 | `wallpaper-hub_1.1.3_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
+| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.1.3_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.2_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.3_amd64_debian13.deb
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
