@@ -42,6 +42,7 @@
 | [打包](docs/PACKAGING.md) | Debian/Kubuntu/forky 三个包、验证与发布流程 |
 | [兼容性](docs/COMPATIBILITY.md) | 桌面/合成器支持、GNOME/Ubuntu 说明 |
 | [安全](docs/SECURITY.md) | 威胁模型、输入限制、漏洞报告方式 |
+| [第三方许可](THIRD_PARTY_NOTICES.md) | vendored 代码、Rust 依赖和 artwork 的许可证清单 |
 | [参与贡献](CONTRIBUTING.md) | 规则、测试、代码约定 |
 
 ## 桌面兼容性
@@ -125,8 +126,14 @@ systemctl --user enable --now wallpaper-hub.service
 
 ## 法律
 
-本仓库不含 Steam/WE 资产、shader 或代码；Wallpaper Engine 是其所有者商标；壁纸由你
-自行提供。场景格式知识来自数据文件与公开重实现。
+本仓库不含 Steam/WE 的资产、shader 或代码；Wallpaper Engine 是其所有者商标，本项目与
+Valve / Wallpaper Engine 无关联。壁纸由你自行提供，请只使用你有权使用的内容；场景格式
+知识来自数据文件与公开重实现。
+
+可选的工坊下载使用你自己的 Steam 账号，需遵守 Valve 的 Steam 订阅协议和 Wallpaper
+Engine 的条款；本项目不修改订阅/账号状态，也不提供绕过 Steam 认证或 DRM 的功能。
+
+第三方组件与许可证清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 参与贡献
 

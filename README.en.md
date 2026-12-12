@@ -46,6 +46,7 @@ WebView.**
 | [Packaging](docs/PACKAGING.md) | Debian/Kubuntu/forky packages, verification, release checklist |
 | [Compatibility](docs/COMPATIBILITY.md) | Desktop/compositor support, GNOME/Ubuntu notes |
 | [Security](docs/SECURITY.md) | Threat model, input limits, vulnerability reporting |
+| [Third-party notices](THIRD_PARTY_NOTICES.md) | Vendored code, dependency and artwork licenses |
 | [Contributing](CONTRIBUTING.md) | Ground rules, tests, code conventions |
 
 ## Desktop compatibility
@@ -140,8 +141,16 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 ## Legal
 
 This repository contains no Steam/WE assets, shaders or code; Wallpaper Engine is a
-trademark of its owner; wallpapers are supplied by the user. Format knowledge comes from
-data files and public reimplementations.
+trademark of its owner and this project is not affiliated with Valve or Wallpaper
+Engine. Wallpapers are supplied by you; use only content you have the right to use.
+Format knowledge comes from data files and public reimplementations.
+
+Optional workshop downloads use your own Steam account and are subject to Valve's
+Steam Subscriber Agreement and Wallpaper Engine's terms. The project does not change
+subscriptions or account state, and does not bypass Steam authentication or DRM.
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party components and
+licenses.
 
 ## Contributing
 

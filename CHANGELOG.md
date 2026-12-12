@@ -13,6 +13,15 @@
 * 删除已过期的发布说明和旧的 systemd 示例 unit；`dist/` 不再保留历史上的示例包
   （构建产物仍写入被 git 忽略的 `dist/`）。
 
+### Changed — 合规
+
+* README 与官网补充 Steam 订阅协议 / Wallpaper Engine 条款提示：工坊下载需使用
+  自己的账号、只使用有权使用的内容，项目不绕过 Steam 认证或 DRM。
+* 新增 `THIRD_PARTY_NOTICES.md`：记录 waywallen 与 COSMIC 协议文本的许可证、
+  Rust 依赖清单和 artwork 来源；`.deb` 一并安装。
+* 替换来源不明的奖杯图标为自制图标；`packaging/copyright` 补充第三方许可说明。
+* `CONTRIBUTING.md` 明确禁止绕过 Steam 认证、授权或 DRM 的改动。
+
 ## [1.1.1] - 2026-12-12
 
 ### Security — 工坊内容与输入边界

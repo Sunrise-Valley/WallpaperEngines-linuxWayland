@@ -16,6 +16,9 @@ patches to the parser or renderer.
    names or Steam configuration into issues, PRs, test data or logs. Do not add
    subscription/unsubscription or other account-state automation without prior
    discussion — the current downloader deliberately leaves the Steam account unchanged.
+   Do not add functionality that bypasses Steam authentication, entitlements or DRM;
+   workshop downloads must stay user-initiated and subject to Valve's and Wallpaper
+   Engine's terms.
 3. **Keep the crate boundaries.** `we-scene` stays free of GL and Wayland. `we-scene-render`
    never opens a Wayland surface. `we-native` never parses `scene.pkg` itself. That split is
    what lets the offline renderer exist.

@@ -108,6 +108,7 @@ install -m 0644 docs/ARCHITECTURE.md "$STAGE/usr/share/doc/$PKG/ARCHITECTURE.md"
 install -m 0644 docs/COMPATIBILITY.md "$STAGE/usr/share/doc/$PKG/COMPATIBILITY.md"
 install -m 0644 docs/SECURITY.md "$STAGE/usr/share/doc/$PKG/SECURITY.md"
 install -m 0644 CHANGELOG.md    "$STAGE/usr/share/doc/$PKG/CHANGELOG.md"
+install -m 0644 THIRD_PARTY_NOTICES.md "$STAGE/usr/share/doc/$PKG/THIRD_PARTY_NOTICES.md"
 install -m 0644 packaging/copyright "$STAGE/usr/share/doc/$PKG/copyright"
 chmod 0644 "$STAGE/usr/share/doc/$PKG/"*
 

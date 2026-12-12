@@ -70,7 +70,7 @@
         "name": "Do I need Wallpaper Engine or Steam installed?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No for playback: Wallpaper Hub reads scene.pkg projects directly. The optional workshop downloader uses your own Steam account to fetch items; it does not change subscriptions or account state."
+          "text": "No for playback: Wallpaper Hub reads scene.pkg projects directly. The optional workshop downloader uses your own Steam account to fetch items you have access to; it does not change subscriptions or account state. You are responsible for complying with Valve's Steam Subscriber Agreement and Wallpaper Engine's terms."
         }
       },
       {
@@ -397,7 +397,7 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
         <div class="faq">
           <details>
             <summary>Do I need Wallpaper Engine or Steam installed?</summary>
-            <p>No for playback: Wallpaper Hub reads <code>scene.pkg</code> projects directly. The optional workshop downloader uses your own Steam account to fetch items; it does not change subscriptions or account state.</p>
+            <p>No for playback: Wallpaper Hub reads <code>scene.pkg</code> projects directly. The optional workshop downloader uses your own Steam account to fetch items you have access to; it does not change subscriptions or account state. You are responsible for complying with Valve's Steam Subscriber Agreement and Wallpaper Engine's terms.</p>
           </details>
           <details>
             <summary>Which wallpaper types are supported?</summary>
@@ -456,7 +456,11 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
         Wallpaper Hub is an independent open-source project. It is not affiliated with
         Valve Corporation or Wallpaper Engine. Wallpaper Engine is a trademark of its
         respective owner. No wallpaper or game assets are included in this site or the
-        repository.
+        repository. Optional workshop downloads use your own Steam account and are subject
+        to Valve's Steam Subscriber Agreement and Wallpaper Engine's terms; use only
+        content you have the right to use. See the
+        <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/THIRD_PARTY_NOTICES.md">third-party notices</a>
+        for the dependency and artwork license inventory.
       </p>
     </div>
   </footer>

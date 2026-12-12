@@ -19,7 +19,7 @@ is added when the three files are collected for a release.
 - `/usr/lib/systemd/user/wallpaper-hub.service` and
   `wallpaper-native-kernel.service`.
 - desktop entry, hicolor icon, README/CHANGELOG/ARCHITECTURE/COMPATIBILITY/SECURITY
-  under `/usr/share/doc/wallpaper-hub/`.
+  and `THIRD_PARTY_NOTICES.md` under `/usr/share/doc/wallpaper-hub/`.
 - `Depends` is computed by `dpkg-shlibdeps`; `libegl1` and `libvulkan1` are added
   explicitly because they are loaded with `dlopen`.
 

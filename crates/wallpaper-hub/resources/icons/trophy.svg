@@ -1,0 +1,22 @@
+<!-- Original artwork for Wallpaper Hub (MIT). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Trophy">
+  <defs>
+    <linearGradient id="cup" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe9a8"/>
+      <stop offset=".45" stop-color="#fbbf24"/>
+      <stop offset="1" stop-color="#d97706"/>
+    </linearGradient>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a16207"/>
+      <stop offset="1" stop-color="#713f12"/>
+    </linearGradient>
+  </defs>
+  <path d="M18 9h28v16c0 8.3-6.3 14.5-14 14.5S18 33.3 18 25V9Z" fill="url(#cup)" stroke="#b45309" stroke-width="1.5"/>
+  <path d="M18 13H11c0 8.5 3.4 12.9 10 14" fill="none" stroke="#fbbf24" stroke-width="4" stroke-linecap="round"/>
+  <path d="M46 13h7c0 8.5-3.4 12.9-10 14" fill="none" stroke="#fbbf24" stroke-width="4" stroke-linecap="round"/>
+  <path d="M29 38h6v8h-6z" fill="url(#cup)" stroke="#b45309" stroke-width="1.2"/>
+  <path d="M23 46h18l3 8H20l3-8Z" fill="url(#base)"/>
+  <rect x="16" y="54" width="32" height="5" rx="2" fill="#4a2c16"/>
+  <path d="m32 15.5 1.5 3.6 3.9.3-3 2.6.9 3.8-3.3-2-3.3 2 .9-3.8-3-2.6 3.9-.3 1.5-3.6Z" fill="#fff7d6" opacity=".92"/>
+  <path d="M23 15c1.8 5 4.8 7.8 8.5 8.8" fill="none" stroke="#fff7d6" stroke-width="2" stroke-linecap="round" opacity=".5"/>
+</svg>
